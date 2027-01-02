@@ -339,17 +339,6 @@ pub(crate) fn run_or_warn(script: &benilla_ui::script::UiScript, chunk: &str) {
     }
 }
 
-/// `UIParent`'s scale, resolved from [`UiScaleSetting`] ([`resolve_ui_scale`]) and written to the
-/// in-game VM's frame ([`UiScript::set_ui_scale`]). Tests pin the `Default` 1.0.
-#[derive(Resource, PartialEq)]
-pub(crate) struct UiScaleCvar(pub(crate) f32);
-
-impl Default for UiScaleCvar {
-    fn default() -> Self {
-        Self(1.0)
-    }
-}
-
 /// The two rows the UI parent's scale follows: `uiScale` (registered "1.0", callback `0x518b60`)
 /// and `useUiScale` ("0", callback `0x5237e0`). `$WOW_UI_SCALE` sets the scale for the session.
 #[derive(Resource, Clone, Copy, PartialEq, Debug)]
@@ -387,29 +376,7 @@ impl UiScaleSetting {
     }
 }
 
-/// Re-derive [`UiScaleCvar`] when either row or the window's size moves, as the reference's two
-/// callbacks and its mode-set path (the screen-size scale on a new screen size) do.
-pub(crate) fn resolve_ui_scale(
-    setting: Res<UiScaleSetting>,
-    windows: Query<Ref<Window>, With<bevy::window::PrimaryWindow>>,
-    mut scale: ResMut<UiScaleCvar>,
-) {
-    let Ok(window) = windows.single() else {
-        return;
-    };
-    if !setting.is_changed() && !window.is_changed() {
-        return;
-    }
-    let res = &window.resolution;
-    // A minimized window reports no size on Windows; 12340's minimize resizes nothing (`0x690319`).
-    if res.physical_height() == 0 {
-        return;
-    }
-    let want = setting.resolve(res.physical_width() as f32, res.physical_height() as f32);
-    scale.set_if_neq(UiScaleCvar(want));
-}
-
-/// The scale the setting and the window resolve to now; [`UiScaleCvar`]'s where either is absent.
+/// The scale the setting and the window resolve to now; 1.0 where either is absent.
 pub(crate) fn current_ui_scale(world: &mut World) -> f32 {
     let mut windows = world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>();
     let size = windows
@@ -418,7 +385,7 @@ pub(crate) fn current_ui_scale(world: &mut World) -> f32 {
         .map(|w| (w.physical_width() as f32, w.physical_height() as f32));
     match (world.get_resource::<UiScaleSetting>(), size) {
         (Some(setting), Some((width, height))) => setting.resolve(width, height),
-        _ => world.get_resource::<UiScaleCvar>().map_or(1.0, |c| c.0),
+        _ => 1.0,
     }
 }
 
@@ -435,30 +402,38 @@ pub(crate) fn seam_scale(window_h: f32) -> f32 {
 /// The Lua UI host (a `NonSend` resource: an mlua VM is `!Send`) and its per-frame passes.
 pub(crate) struct UiScriptPlugin;
 
-/// `uiScale`'s and `useUiScale`'s change callbacks, into the setting [`resolve_ui_scale`] reads.
+/// `uiScale`'s and `useUiScale`'s change callbacks (`0x518b60`, `0x5237e0`): the setting, and
+/// `UIParent` scaled by it inside the set (`0x513240`). A script's own write has scaled it in the
+/// VM already.
 pub(crate) fn on_cvar(
     ev: On<crate::runtime::cvars::CvarChanged>,
     mut setting: ResMut<UiScaleSetting>,
+    mut commands: Commands,
 ) {
     if ev.is("uiScale") {
         setting.ui_scale = ev.num();
     } else if ev.is("useUiScale") {
         setting.use_ui_scale = benilla_ui::script::sstr_to_int(&ev.new) != 0;
+    } else {
+        return;
+    }
+    if !ev.from_vm {
+        commands.queue(|world: &mut World| {
+            let scale = current_ui_scale(world);
+            live::with_live_world(world, |script| {
+                // The glue lays out on the root alone.
+                if script.vm_kind() == benilla_ui::script::VmKind::InGame {
+                    script.set_ui_scale(scale);
+                }
+            });
+        });
     }
 }
 
 impl Plugin for UiScriptPlugin {
     fn build(&self, app: &mut App) {
         app.add_observer(on_cvar)
-            .init_resource::<UiScaleCvar>()
             .init_resource::<UiScaleSetting>()
-            // Before anything reads the scale: at boot after the file's rows land, then each frame
-            // first, so a resize or a row write reaches this frame's seam.
-            .add_systems(
-                Startup,
-                resolve_ui_scale.after(crate::runtime::cvars::CvarLoad),
-            )
-            .add_systems(PreUpdate, resolve_ui_scale)
             .init_resource::<UiFrameCost>()
             .init_resource::<UiCostWanted>()
             .init_resource::<PointerOverUi>()

@@ -1212,7 +1212,8 @@ pub(crate) mod schedule_tests {
         }
     }
 
-    /// The main-world schedules an in-world frame passes through.
+    /// The main-world schedules an in-world frame passes through, the loop's own behind Bevy's; each
+    /// idle handler's comes under the one name.
     fn frame_censuses(app: &mut App) -> Vec<(&'static str, Census)> {
         let mut out = Vec::new();
         macro_rules! take {
@@ -1222,6 +1223,14 @@ pub(crate) mod schedule_tests {
         }
         // `Update` first: its systems register the resources every census's classes read.
         take!(Update, PostUpdate, PreUpdate, First, RunFixedMainLoop, Last);
+        use crate::game_loop::{IdleHandler, IdleWork, WorldFrameWork};
+        take!(WorldFrameWork);
+        for handler in IdleHandler::ALL {
+            out.push((
+                "IdleWork",
+                census(app, IdleWork(handler), SyncPoints::Built),
+            ));
+        }
         out
     }
 
@@ -1260,35 +1269,37 @@ pub(crate) mod schedule_tests {
     /// Each system costs its dispatch and parameter fetch even with nothing to do, about a
     /// microsecond apiece, so the count is a frame-time cost in its own right. `every_frame` is the
     /// number that matters: a system with a real trigger in its run condition skips on quiet frames.
-    // The stock CVar frame limiter adds its change observer to `Update` (four dispatch entries
-    // in Bevy's observer graph) and its mandatory once-per-frame deadline sleeper to `Last`.
-    // Both are intentional: the observer reacts only to CVar changes, while the limiter must run
-    // every frame to enforce the reference client's sleep-based cap.
+    ///
+    /// Counted on macOS, Linux and Windows; where they differ the ceiling is the highest. Each
+    /// platform has its own system for the modifier keys (`PreUpdate`) and for the drawn cursor
+    /// (`PostUpdate`).
     const FRAME_FLOOR: &[(&str, usize, usize)] = &[
-        // Counts `gate_doodad_anim`, every frame: a doodad's animation follows the culls' list.
-        // Counts the four destructible-building systems, each gated on its component.
-        ("Update", 273, 194),
-        // Counts `spin_wheels` (the wheel spin), gated on any unit with wheels.
-        // Counts `run_object_effects`, every frame: a live loop is re-armed per frame, as the
-        // reference updates each unit's playing effects (`0x6f39b0`).
-        ("PostUpdate", 300, 244),
-        ("PreUpdate", 56, 56),
-        ("First", 10, 7),
+        // `gate_doodad_anim` runs every frame: a doodad's animation follows the culls' list. The
+        // four destructible-building systems are each gated on their component.
+        ("Update", 259, 174),
+        // `spin_wheels` is gated on any unit with wheels. `run_object_effects` runs every frame: a
+        // live loop is re-armed per frame, as the reference updates each unit's playing effects
+        // (`0x6f39b0`). `feed_portrait_subjects` runs every frame: a portrait slot's token resolves to
+        // another unit without an event.
+        ("PostUpdate", 302, 237),
+        // The one over Linux and Windows is `poll_macos_mouse_delta`.
+        ("PreUpdate", 41, 40),
+        ("First", 9, 8),
         ("RunFixedMainLoop", 7, 7),
-        ("Last", 30, 24),
+        // The stock CVar frame limiter's sleep to the frame's deadline runs every frame, as the
+        // reference's cap does.
+        ("Last", 26, 21),
+        // The world frame's own work in the paint. The one over macOS is `cursor::other::drive`.
+        ("WorldFrameWork", 20, 19),
+        // Every idle handler's work, most of it the movement's.
+        ("IdleWork", 48, 41),
     ];
     /// How far a count may sit under its ceiling before the ceiling must come down with it.
     const FRAME_FLOOR_SLACK: usize = 8;
-
-    /// Whether the frame floor fails or only warns. Off while #1245 moves the verbs onto the live
-    /// view: its pieces add and fold systems in parallel, each edits these ceilings, and the count
-    /// differs by platform (`CursorPlugin` registers one more `Update` system off macOS). #1333
-    /// turns it back on once the epic lands.
-    const FRAME_FLOOR_ENFORCED: bool = false;
+    const FRAME_FLOOR_ENFORCED: bool = true;
 
     /// The gate on the frame floor: a new per-frame system fails here until it has a real trigger
     /// in its run condition (`on_message`, `resource_changed`, a set gated on one) or replaces one.
-    /// It only warns while [`FRAME_FLOOR_ENFORCED`] is off.
     #[test]
     fn the_frame_runs_no_more_systems_than_the_ceilings_say() {
         let mut app = headless_client();
@@ -1299,18 +1310,14 @@ pub(crate) mod schedule_tests {
         }
         let dump = std::env::var_os("WOW_FRAME_FLOOR_DUMP").is_some();
         let mut failures = Vec::new();
-        for ((name, census), (ceiling_name, systems_ceiling, every_ceiling)) in
-            censuses.iter().zip(FRAME_FLOOR)
-        {
-            assert_eq!(
-                name, ceiling_name,
-                "FRAME_FLOOR lists the schedules in order"
-            );
+        // Each schedule's count, the idle handlers' one.
+        let mut counts: Vec<(&str, usize, usize)> = Vec::new();
+        for (name, census) in &censuses {
             let (systems, every_frame) = frame_floor(census);
-            eprintln!(
-                "{name}: {systems} systems (ceiling {systems_ceiling}), {every_frame} every frame \
-                 (ceiling {every_ceiling})"
-            );
+            match counts.last_mut().filter(|(last, ..)| last == name) {
+                Some((_, s, e)) => (*s, *e) = (*s + systems, *e + every_frame),
+                None => counts.push((name, systems, every_frame)),
+            }
             if dump {
                 let mut rows: Vec<_> = census
                     .systems
@@ -1321,6 +1328,19 @@ pub(crate) mod schedule_tests {
                 rows.sort();
                 rows.iter().for_each(|r| eprintln!("{r}"));
             }
+        }
+        assert_eq!(
+            counts.iter().map(|(n, ..)| *n).collect::<Vec<_>>(),
+            FRAME_FLOOR.iter().map(|(n, ..)| *n).collect::<Vec<_>>(),
+            "FRAME_FLOOR lists the schedules in order"
+        );
+        for ((name, systems, every_frame), (_, systems_ceiling, every_ceiling)) in
+            counts.into_iter().zip(FRAME_FLOOR)
+        {
+            eprintln!(
+                "{name}: {systems} systems (ceiling {systems_ceiling}), {every_frame} every frame \
+                 (ceiling {every_ceiling})"
+            );
             for (what, n, ceiling) in [
                 ("systems", systems, *systems_ceiling),
                 ("every-frame systems", every_frame, *every_ceiling),
@@ -1345,7 +1365,7 @@ pub(crate) mod schedule_tests {
             assert!(failures.is_empty(), "{}", failures.join("\n"));
         }
         for message in failures {
-            eprintln!("warning (not enforced, #1333): {message}");
+            eprintln!("warning (not enforced): {message}");
         }
     }
 

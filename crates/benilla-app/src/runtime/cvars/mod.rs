@@ -8,7 +8,9 @@
 //! - [`REGISTERED`] holds only vars something reads, a host knob or a Lua consumer. A row's default
 //!   is the reference's, and [`table::Registered::reference`] says where it stands against it.
 //! - The change callback is a Bevy observer on [`CvarChanged`], beside the knob it writes; the
-//!   registry applies nothing itself.
+//!   registry applies nothing itself. It runs inside the write, whoever makes it, as 12340's set
+//!   calls a row's callback before it returns (`0x7668c0` -> `0x7668ec`): Lua's through
+//!   [`set_in_call`], the engine's through [`set`].
 //! - A latched row's write is staged in [`Row::pending`] until [`Cvars::commit_latched`], the
 //!   reference's commit inside `RestartGx`; the archive writes the stage, as the reference's
 //!   archive walk (`0x767030`) prefers the latched value.
@@ -34,6 +36,8 @@ pub(crate) mod camera_tuning;
 #[cfg(test)]
 mod stock_census_tests;
 mod table;
+#[cfg(test)]
+mod writer_tests;
 pub(crate) mod wtf;
 #[cfg(test)]
 use table::Reference;
@@ -136,7 +140,7 @@ pub(crate) enum SetOutcome {
     Unchanged,
     /// A latched row: staged, not applied; nothing fires until the commit.
     Staged,
-    /// Applied: a [`CvarChanged`] is queued for the next flush and the config is dirty.
+    /// Applied: the row moved, its callbacks ran and the config is dirty.
     Changed,
 }
 
@@ -155,9 +159,8 @@ pub(crate) struct Cvars {
     /// Lowercased names the session owns rather than the player: the env levers, and `gxApi`, the
     /// render backend. Never saved; the file's entry is left as found.
     session_owned: HashSet<String>,
-    /// Accepted moves not yet triggered, fired inside the call that made them ([`set_in_call`],
-    /// [`after_host_step`]), by [`fire_cvar_changes`], the boot load, the session-edge fold, or a
-    /// caller of [`Cvars::take_events`].
+    /// Accepted moves whose callbacks have not run: none outlives the write that made it
+    /// ([`run_callbacks`]).
     events: Vec<CvarChanged>,
     /// Host-side writes the VM's mirror has not seen, handed to it before Lua runs again
     /// ([`reach_vm`]); cleared by a seed.
@@ -285,7 +288,8 @@ impl Cvars {
         true
     }
 
-    /// A write from either side of the VM boundary. A `from_vm` write is not echoed back, but a
+    /// The write itself (`0x7667b0`), from either side of the VM boundary; [`set`] and
+    /// [`set_in_call`] run its callbacks. A `from_vm` write is not echoed back, but a
     /// refusal is, because the mirror already stored the refused value.
     fn write(&mut self, name: &str, value: &str, from_vm: bool) -> SetOutcome {
         let Some(i) = self.slot(name) else {
@@ -303,7 +307,7 @@ impl Cvars {
                 row.name, row.value
             );
             if from_vm {
-                self.outbox.push((row.name.clone(), row.value.clone()));
+                owe_mirror(&mut self.outbox, row.name.clone(), row.value.clone());
             }
             return SetOutcome::Refused;
         }
@@ -336,27 +340,25 @@ impl Cvars {
             from_vm,
         });
         if !from_vm && !self.rows[i].hidden {
-            self.outbox.push((name, value.to_string()));
+            owe_mirror(&mut self.outbox, name, value.to_string());
         }
         self.touch();
         SetOutcome::Changed
     }
 
-    /// A host-side write (minimap zoom, camera views, the remembered character, the tip cursor):
-    /// mirrored into the VM, persisted and observed.
-    pub(crate) fn set(&mut self, name: &str, value: &str) -> SetOutcome {
+    /// An engine write's row, mirrored into the VM and persisted; its callbacks are [`set`]'s.
+    fn set(&mut self, name: &str, value: &str) -> SetOutcome {
         self.write(name, value, false)
     }
 
-    /// A write the VM's mirror already made, drained from its change queue.
-    pub(crate) fn set_from_vm(&mut self, name: &str, value: &str) -> SetOutcome {
+    /// A script's write, which the VM's mirror already took.
+    fn set_from_vm(&mut self, name: &str, value: &str) -> SetOutcome {
         self.write(name, value, true)
     }
 
     /// Follow a value the engine already applied, for a second spelling of one knob
-    /// (`WorldDetail`/`frillDensity`): the row moves, persists and reaches the mirror, but no
-    /// observer fires, since a full write would queue an event that lands a flush late and wins
-    /// stale. Returns whether the row moved.
+    /// (`WorldDetail`/`frillDensity`) or a value put back: the row moves, persists and reaches the
+    /// mirror, but no observer fires. Returns whether the row moved.
     pub(crate) fn mirror(&mut self, name: &str, value: &str) -> bool {
         let Some(i) = self.slot(name) else {
             warn!("cvar {name}: not registered — mirror ignored");
@@ -368,7 +370,7 @@ impl Cvars {
         }
         row.value = value.to_string();
         row.pending = None;
-        self.outbox.push((row.name.clone(), value.to_string()));
+        owe_mirror(&mut self.outbox, row.name.clone(), value.to_string());
         self.touch();
         true
     }
@@ -380,7 +382,7 @@ impl Cvars {
     /// Only `gx*` rows: `SoundBufferSize`'s register site discards its record, so nothing commits
     /// it and its stage is lost at exit, as in the reference. The reference runs a gx callback at
     /// `SetCVar` time; ours fire here, before the device rebuild reads them.
-    pub(crate) fn commit_latched(&mut self) -> usize {
+    fn commit_latched(&mut self) -> usize {
         let mut moved = 0;
         for row in &mut self.rows {
             if !row.name.starts_with("gx") {
@@ -399,7 +401,7 @@ impl Cvars {
                 new: staged.clone(),
                 from_vm: false,
             });
-            self.outbox.push((row.name.clone(), staged));
+            owe_mirror(&mut self.outbox, row.name.clone(), staged);
             moved += 1;
         }
         if moved > 0 {
@@ -425,7 +427,7 @@ impl Cvars {
         if row.value != value {
             row.value = value.to_string();
             row.pending = None;
-            self.outbox.push((row.name.clone(), value.to_string()));
+            owe_mirror(&mut self.outbox, row.name.clone(), value.to_string());
         }
     }
 
@@ -538,43 +540,58 @@ impl Cvars {
         self.scoped_orphans.retain(|(s, _, _)| *s != scope);
     }
 
-    /// A slot's `config-cache.wtf` run in, its `SET`s in order: a row takes the value and fires;
-    /// a name no row claims is kept for the same file, where 12340's registered row would save it.
+    /// One `SET` of a slot's `config-cache.wtf`: a row takes the value and fires; a name no row
+    /// claims is kept for the same file, where 12340's registered row would save it.
+    fn load_scope_row(&mut self, scope: Scope, name: String, value: String) {
+        let Some(i) = self.slot(&name) else {
+            let kept = self
+                .scoped_orphans
+                .iter_mut()
+                .find(|(s, k, _)| *s == scope && k.eq_ignore_ascii_case(&name));
+            match kept {
+                Some((_, _, v)) => *v = value,
+                None => self.scoped_orphans.push((scope, name, value)),
+            }
+            return;
+        };
+        if self.refused(&name, &value) {
+            return;
+        }
+        let row = &mut self.rows[i];
+        if row.numeric() && value.trim().parse::<f32>().is_err() {
+            warn!("config-cache: {name}: unparseable value '{value}' ignored");
+            return;
+        }
+        if row.value == value {
+            return;
+        }
+        let old = std::mem::replace(&mut row.value, value.clone());
+        row.pending = None;
+        let name = row.name.clone();
+        owe_mirror(&mut self.outbox, name.clone(), value.clone());
+        self.events.push(CvarChanged {
+            name,
+            old,
+            new: value,
+            from_vm: false,
+        });
+    }
+
+    /// A slot's file run in with no callback, for a test of the rows alone.
+    #[cfg(test)]
     pub(crate) fn load_scope(&mut self, scope: Scope, text: &str) {
         for (name, value) in wtf::parse(text) {
-            match self.slot(&name) {
-                Some(_) if self.refused(&name, &value) => {}
-                Some(i) if self.rows[i].numeric() && value.trim().parse::<f32>().is_err() => {
-                    warn!("config-cache: {name}: unparseable value '{value}' ignored");
-                }
-                Some(i) => {
-                    let row = &mut self.rows[i];
-                    if row.value == value {
-                        continue;
-                    }
-                    let old = std::mem::replace(&mut row.value, value.clone());
-                    row.pending = None;
-                    let name = row.name.clone();
-                    self.outbox.push((name.clone(), value.clone()));
-                    self.events.push(CvarChanged {
-                        name,
-                        old,
-                        new: value,
-                        from_vm: false,
-                    });
-                }
-                None => {
-                    let kept = self
-                        .scoped_orphans
-                        .iter_mut()
-                        .find(|(s, k, _)| *s == scope && k.eq_ignore_ascii_case(&name));
-                    match kept {
-                        Some((_, _, v)) => *v = value,
-                        None => self.scoped_orphans.push((scope, name, value)),
-                    }
-                }
-            }
+            self.load_scope_row(scope, name, value);
         }
+        self.events.clear();
+    }
+
+    /// A row written with no callback, for a test of what reads the table alone.
+    #[cfg(test)]
+    pub(crate) fn set_for_test(&mut self, name: &str, value: &str) -> SetOutcome {
+        let outcome = self.set(name, value);
+        self.events.clear();
+        outcome
     }
 
     /// A scoped file's body (`0x512890`): the scope's rows off their default, in creation order,
@@ -627,13 +644,11 @@ impl Cvars {
             .collect()
     }
 
-    /// Read before taking, so a quiet frame never deref-muts the registry.
-    pub(crate) fn has_events(&self) -> bool {
+    fn has_events(&self) -> bool {
         !self.events.is_empty()
     }
 
-    /// The accepted moves since the last flush, for the caller to trigger.
-    pub(crate) fn take_events(&mut self) -> Vec<CvarChanged> {
+    fn take_events(&mut self) -> Vec<CvarChanged> {
         std::mem::take(&mut self.events)
     }
 
@@ -641,7 +656,7 @@ impl Cvars {
         !self.outbox.is_empty()
     }
 
-    pub(crate) fn take_outbox(&mut self) -> Vec<(String, String)> {
+    fn take_outbox(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.outbox)
     }
 
@@ -694,32 +709,16 @@ impl Cvars {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CvarLoad;
 
-/// The per-frame flush of the engine's own writes' callbacks ([`fire_cvar_changes`]); a script's
-/// write is in the table and its callbacks ran inside its call.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct CvarSync;
-
 pub(crate) struct CvarPlugin;
 
 impl Plugin for CvarPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Cvars>()
-            .add_systems(
-                Startup,
-                (load_config, publish_filter_policy)
-                    .chain()
-                    .in_set(CvarLoad),
-            )
-            // In the layer update (`PaintStep::LayerUpdate`), after the tick: the engine writes made
-            // outside a call fire before the frame's drains. 12340 has no such step: a row's
-            // callback runs inside its set (`0x7668ec`); this flush stands in until each writer
-            // fires its own (#1707). A texture-policy write is published the same frame.
-            .add_systems(
-                Update,
-                (fire_cvar_changes.in_set(CvarSync), follow_filter_policy)
-                    .chain()
-                    .in_set(crate::game_loop::LayerDrain::Cvars),
-            );
+        app.init_resource::<Cvars>().add_systems(
+            Startup,
+            (load_config, publish_filter_policy)
+                .chain()
+                .in_set(CvarLoad),
+        );
         // The exit flush runs on the exit edge: the close button's `AppExit` is written in
         // `PostUpdate`, so an `Update` save never sees it.
         crate::runtime::shutdown::on_app_exit(app, save_config_on_exit.into_configs());
@@ -805,14 +804,18 @@ fn load_config(world: &mut World) {
     #[cfg(not(test))]
     let install = true;
     let extra = startup_extras(install);
-    let events = {
+    // The render backend, which the renderer's own build found before any startup system.
+    let backend = world
+        .get_resource::<bevy::render::renderer::RenderAdapterInfo>()
+        .map(|adapter| adapter.backend.to_str());
+    {
         let mut cvars = world.resource_mut::<Cvars>();
         for (name, value) in session {
             cvars.own_for_session(name, value.as_deref());
         }
-        // `gxApi` is the render backend, a fact about the machine that `fire_cvar_changes` sets live, so
-        // it is never persisted.
-        cvars.own_for_session("gxApi", None);
+        // `gxApi` is the render backend, a fact about the machine, so it is never persisted; with no
+        // renderer the registered `""` stands.
+        cvars.own_for_session("gxApi", backend);
         match stored {
             StoredConfig::Absent => {} // no file, hermetic capture, or no install
             StoredConfig::Bad(msg) => {
@@ -851,11 +854,8 @@ fn load_config(world: &mut World) {
             }
         }
         cvars.first_run_defaults();
-        cvars.take_events()
-    };
-    for event in events {
-        world.trigger(event);
     }
+    run_callbacks(world);
 }
 
 /// The client's defaults callback's rows on its device and stereo pages (`0x402530`), which the
@@ -995,31 +995,76 @@ pub(crate) fn reach_vm(world: &mut World, script: &UiScript) {
     }
 }
 
-/// The callbacks of the writes a host step made inside a call fire before the call goes on, and
-/// the mirror takes the moved rows, as 12340's set runs its callback in the call (`0x7668c0`): the
-/// view verbs' `cameraView` write (`0x603330` -> `0x6033f6`), an observer's own write.
-pub(crate) fn after_host_step(world: &mut World, lua: &mlua::Lua) {
-    echo_refusals(world);
-    let Some(cvars) = world.get_resource::<Cvars>() else {
-        return;
+/// An engine write of a row, its callbacks run before it returns, as 12340's set runs them for
+/// every writer (`0x7668c0` -> `0x7668ec`). The VM's mirror takes the row before Lua runs again
+/// ([`reach_vm`]). [`SetOutcome::Unknown`] in a world with no table.
+pub(crate) fn set(world: &mut World, name: &str, value: &str) -> SetOutcome {
+    let Some(mut cvars) = world.get_resource_mut::<Cvars>() else {
+        return SetOutcome::Unknown;
     };
-    if cvars.has_events() {
-        let events = world.resource_mut::<Cvars>().take_events();
-        crate::ui_host::script_calls::in_call_step(world, |w| {
-            for event in events {
-                w.trigger(event);
-            }
-        });
+    let outcome = cvars.set(name, value);
+    run_callbacks(world);
+    outcome
+}
+
+/// A slot's `config-cache.wtf` run in: its `SET`s in order, each with its callbacks, as the file's
+/// lines are console commands (`0x518bf0`). `script`, the VM the load runs for, takes each row too.
+pub(crate) fn load_scope(world: &mut World, script: &mut UiScript, scope: Scope, text: &str) {
+    for (name, value) in wtf::parse(text) {
+        let Some(mut cvars) = world.get_resource_mut::<Cvars>() else {
+            return;
+        };
+        cvars.load_scope_row(scope, name, value);
+        reach_vm(world, script);
+        run_callbacks(world);
     }
+    reach_vm(world, script);
+}
+
+/// `RestartGx`'s commit of the staged `gx*` rows ([`Cvars::commit_latched`]), their callbacks run
+/// before it returns; how many moved.
+pub(crate) fn commit_latched(world: &mut World) -> usize {
+    let Some(mut cvars) = world.get_resource_mut::<Cvars>() else {
+        return 0;
+    };
+    let moved = cvars.commit_latched();
+    run_callbacks(world);
+    moved
+}
+
+/// The callbacks of what a write just moved, and the lines of what it refused. What a callback
+/// raises fires as the callbacks return, and a callback's own write runs its own.
+fn run_callbacks(world: &mut World) {
+    echo_refusals(world);
+    if !world.get_resource::<Cvars>().is_some_and(Cvars::has_events) {
+        return;
+    }
+    let events = world.resource_mut::<Cvars>().take_events();
+    crate::ui_host::script_calls::in_call_step(world, |w| {
+        for event in events {
+            w.trigger(event);
+            // What its observers queued is the callback's work too: a trigger leaves it unrun.
+            w.flush();
+        }
+    });
+}
+
+/// After a host step inside a call, the mirror takes the rows it moved before the call goes on, as
+/// 12340's one table answers the next `GetCVar`: the view verbs' `cameraView` write (`0x603330` ->
+/// `0x6033f6`).
+pub(crate) fn after_host_step(world: &mut World, lua: &mlua::Lua) {
     reach_vm(world, &UiScript::in_call(lua));
 }
 
 /// Print the refused writes' lines to the console, as the callback does inside the set.
-pub(crate) fn echo_refusals(world: &mut World) {
-    let Some(mut cvars) = world.get_resource_mut::<Cvars>() else {
+fn echo_refusals(world: &mut World) {
+    if world
+        .get_resource::<Cvars>()
+        .is_none_or(|cvars| cvars.refusals.is_empty())
+    {
         return;
-    };
-    let lines = std::mem::take(&mut cvars.refusals);
+    }
+    let lines = std::mem::take(&mut world.resource_mut::<Cvars>().refusals);
     if let Some(mut console) = world.get_resource_mut::<crate::runtime::console::ConsoleEcho>() {
         for line in lines {
             console.print(line);
@@ -1036,6 +1081,7 @@ pub(crate) fn set_in_call(world: &mut World, lua: &mlua::Lua, name: &str, value:
         return;
     };
     cvars.set_from_vm(name, value);
+    run_callbacks(world);
     after_host_step(world, lua);
 }
 
@@ -1046,81 +1092,15 @@ pub(crate) fn register_in_call(world: &mut World, name: &str, default: &str) {
     }
 }
 
-/// Per frame, with no VM: the live render backend into `gxApi`, and the callbacks of the engine's
-/// own writes made outside a Lua call (the camera's saved distance, the game tip, the minimap
-/// zoom). 12340 runs a row's callback inside its set (`0x7668c0`); these fire here until each
-/// writer fires its own (#1707), and a write inside a call fires in it ([`after_host_step`]).
-pub(crate) fn fire_cvar_changes(
-    mut cvars: ResMut<Cvars>,
-    adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
-    console: Option<ResMut<crate::runtime::console::ConsoleEcho>>,
-    mut commands: Commands,
-) {
-    // The refusals of writes outside a call, the boot load's among them.
-    if !cvars.refusals.is_empty() {
-        let lines = std::mem::take(&mut cvars.refusals);
-        if let Some(mut console) = console {
-            for line in lines {
-                console.print(line);
-            }
-        }
-    }
-    // The live render backend; absent headless, where the registered `""` stands.
-    if let Some(adapter) = adapter.as_deref() {
-        let backend = adapter.backend.to_str();
-        if cvars.get("gxApi") != Some(backend) {
-            cvars.own_for_session("gxApi", Some(backend));
-        }
-    }
-    // With no VM to take them, the mirror's writes keep only the last per row.
-    if cvars.outbox.len() > OUTBOX_KEEP {
-        let mut seen = HashSet::new();
-        let mut kept: Vec<(String, String)> = Vec::new();
-        for (name, value) in cvars.take_outbox().into_iter().rev() {
-            if seen.insert(name.to_ascii_lowercase()) {
-                kept.push((name, value));
-            }
-        }
-        kept.reverse();
-        cvars.outbox = kept;
-    }
-    if cvars.has_events() {
-        for event in cvars.take_events() {
-            commands.trigger(event);
-        }
-    }
+/// Owe the VM's mirror a row's value, the last one written standing for the row, so a run with no
+/// VM to take them holds one per row.
+fn owe_mirror(outbox: &mut Vec<(String, String)>, name: String, value: String) {
+    outbox.retain(|(owed, _)| *owed != name);
+    outbox.push((name, value));
 }
 
-/// How many mirror writes wait before [`fire_cvar_changes`] folds them to the last per row.
-const OUTBOX_KEEP: usize = 256;
-
-/// Fold the dying VM's last writes into the registry. Called from
-/// [`crate::frames::lifecycle::end_ui_session`] after the shutdown events (a `PLAYER_LOGOUT`
-/// handler may `SetCVar`, and the reference keeps that write, made in its call) and before the VM
-/// is replaced. The observers fire here.
-pub(crate) fn fold_dying_vm_cvars(world: &mut World) {
-    // No registry: a test or stripped world without the plugin.
-    if !world.contains_resource::<Cvars>() {
-        return;
-    }
-    let events = {
-        let mut cvars = world.resource_mut::<Cvars>();
-        if cvars.has_outbox() {
-            cvars.take_outbox(); // the VM this was for is going away
-        }
-        if cvars.has_events() {
-            cvars.take_events()
-        } else {
-            Vec::new()
-        }
-    };
-    for event in events {
-        world.trigger(event);
-    }
-}
-
-/// The UI shutdown's delete of the character rows (`0x767350`), after the fold kept the dying VM's
-/// last writes and the character's file took them, so the next character starts from the defaults.
+/// The UI shutdown's delete of the character rows (`0x767350`), after the character's file
+/// took the dying VM's last writes, so the next character starts from the defaults.
 pub(crate) fn drop_character_cvars(world: &mut World) {
     if let Some(mut cvars) = world.get_resource_mut::<Cvars>() {
         cvars.reset_scope(Scope::Character);
@@ -1171,17 +1151,16 @@ fn write_config(cvars: &mut Cvars) {
     }
 }
 
-/// A `textureFilteringMode` or `baseMip` write after boot: publish it, which re-samples the world.
-fn follow_filter_policy(filter: Res<benilla_assets::TexFilterSetting>) {
-    if filter.is_changed() && !filter.is_added() {
-        publish_filter_policy(filter);
-    }
+/// Publish the texture policy the file held, which no callback ran for where it is the default.
+/// Its own system after [`load_config`], before any texture loads.
+fn publish_filter_policy(filter: Res<benilla_assets::TexFilterSetting>) {
+    publish_filter(*filter);
 }
 
-/// Publish the texture policy the file held and log it, so a player's log says which mode the run
-/// was in. Its own system after [`load_config`], before any texture loads.
-fn publish_filter_policy(filter: Res<benilla_assets::TexFilterSetting>) {
-    benilla_assets::publish_tex_filter(*filter);
+/// Publish a texture policy, which re-samples the world where it moved, and log it, so a player's
+/// log says which mode the run was in.
+pub(crate) fn publish_filter(filter: benilla_assets::TexFilterSetting) {
+    benilla_assets::publish_tex_filter(filter);
     info!(
         "texture filter: textureFilteringMode {} (anisotropy {}), baseMip {}",
         filter.mode,
@@ -1202,7 +1181,7 @@ mod tests {
     use crate::runtime::video::VideoConfig;
     use crate::sound::SoundConfig;
     use crate::target::ClickConfig;
-    use crate::ui_host::script::{UiScaleCvar, UiScaleSetting};
+    use crate::ui_host::script::UiScaleSetting;
     use crate::ui_host::world_backdrop::{RenderScale, RENDER_SCALE_RANGE};
     use crate::units::chat_bubble::BubbleConfig;
     use crate::units::nameplates::NameConfig;
@@ -1533,19 +1512,12 @@ mod tests {
     #[test]
     fn gx_maximize_waits_for_the_restart_commit() {
         let mut app = cvar_app();
-        let outcome = app
-            .world_mut()
-            .resource_mut::<Cvars>()
-            .set("gxMaximize", "1");
-        assert_eq!(outcome, SetOutcome::Staged);
-        let events = app.world_mut().resource_mut::<Cvars>().take_events();
-        assert!(events.is_empty(), "a staged write fires no callback");
-        assert!(!res::<VideoConfig>(&app).maximize);
-        assert_eq!(app.world_mut().resource_mut::<Cvars>().commit_latched(), 1);
-        let events = app.world_mut().resource_mut::<Cvars>().take_events();
-        for event in events {
-            app.world_mut().trigger(event);
-        }
+        assert_eq!(set(app.world_mut(), "gxMaximize", "1"), SetOutcome::Staged);
+        assert!(
+            !res::<VideoConfig>(&app).maximize,
+            "a staged write fires no callback"
+        );
+        assert_eq!(commit_latched(app.world_mut()), 1);
         assert!(res::<VideoConfig>(&app).maximize, "the commit applies it");
     }
 
@@ -2302,12 +2274,11 @@ mod tests {
     #[derive(Resource)]
     pub(super) struct NoInstallRealmlist;
 
-    fn cvar_app() -> App {
+    pub(super) fn cvar_app() -> App {
         let mut app = App::new();
         app.add_plugins(bevy::MinimalPlugins)
             .insert_resource(NoInstallRealmlist)
             .insert_resource(SoundConfig::default())
-            .insert_resource(UiScaleCvar(1.0))
             .insert_resource(UiScaleSetting {
                 ui_scale: 1.0,
                 use_ui_scale: false,
@@ -2374,10 +2345,7 @@ mod tests {
             .add_plugins(CvarPlugin)
             // The calls a test's chunk made where no `World` was lent, which the fixture recorded,
             // each through the in-call applier with the `World` lent; its lend seeds the VM.
-            .add_systems(
-                Update,
-                crate::frames::lua_api::calls::apply_recorded_calls.before(CvarSync),
-            );
+            .add_systems(Update, crate::frames::lua_api::calls::apply_recorded_calls);
         for observer in ALL_OBSERVERS {
             observer(&mut app);
         }
@@ -2453,15 +2421,8 @@ mod tests {
     /// A host write, its latch committed at once, and its observers run before this returns.
     fn apply(app: &mut App, name: &str, value: &str) -> SetOutcome {
         let world = app.world_mut();
-        let (outcome, events) = {
-            let mut cvars = world.resource_mut::<Cvars>();
-            let outcome = cvars.set(name, value);
-            cvars.commit_latched();
-            (outcome, cvars.take_events())
-        };
-        for event in events {
-            world.trigger(event);
-        }
+        let outcome = set(world, name, value);
+        commit_latched(world);
         outcome
     }
 
@@ -2554,15 +2515,9 @@ mod tests {
         let mut app = cvar_app();
         app.update();
         // The character's file says the outdoor map was zoomed right in.
-        let events = {
-            let mut cvars = app.world_mut().resource_mut::<Cvars>();
-            cvars.load_scope(Scope::Character, "SET minimapZoom \"5\"\n");
-            cvars.take_events()
-        };
-        for e in events {
-            app.world_mut().trigger(e);
-        }
-        app.update();
+        crate::ui_host::script::with_vm_out(app.world_mut(), |world, script| {
+            load_scope(world, script, Scope::Character, "SET minimapZoom \"5\"\n");
+        });
         assert_eq!(app.world().resource::<MinimapZoom>().outdoor, 5);
         assert_eq!(app.world().resource::<MinimapZoom>().inside, 3);
         {

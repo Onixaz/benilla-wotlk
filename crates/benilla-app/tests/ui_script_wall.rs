@@ -67,19 +67,17 @@ fn family(rel: &str) -> Family {
 
 /// The standing count of `Game` files; raise it only with the reason written down.
 ///
-/// - The vehicle (#632) adds 3: `units/vehicle.rs`, `units/vehicle/aim.rs` and
-///   `units/vehicle/control.rs` fire `VEHICLE_UPDATE`, `VEHICLE_ANGLE_SHOW`, `VEHICLE_POWER_SHOW`
-///   and `VEHICLE_ANGLE_UPDATE` on the mover change and on each pitch step, the frame the reference
-///   fires them (`0x747f40`, `0x5fa910`), where a model value would land them a feed pass later.
-const CEILING: usize = 35;
+/// A verb acts inside its call, and an engine step raises its events inside the code that raises
+/// them, whose listeners run before it goes on (`0x81b530`). So these files hold the VM: the key
+/// bindings, the CVars and the video settings, the casts and the combat log, the target's clicks
+/// and verbs, the vehicles and nameplates, the minimap, and the harnesses that drive a client.
+const CEILING: usize = 54;
 
 /// How far under [`CEILING`] the count may sit before the test asks for the ceiling to follow it.
 const SLACK: usize = 4;
 
-/// Whether the ceiling fails or only warns. Off while #1245 moves the verbs onto the live view:
-/// its pieces move this count in parallel and each edits [`CEILING`]. #1333 turns it back on once
-/// the epic lands.
-const ENFORCED: bool = false;
+/// Whether the ceiling fails or only warns.
+const ENFORCED: bool = true;
 
 #[test]
 fn the_vm_is_named_by_no_more_files_than_the_ceiling_says() {
@@ -137,7 +135,7 @@ fn the_vm_is_named_by_no_more_files_than_the_ceiling_says() {
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
     for message in problems {
-        eprintln!("warning (not enforced, #1333): {message}");
+        eprintln!("warning (not enforced): {message}");
     }
 }
 

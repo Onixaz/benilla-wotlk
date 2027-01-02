@@ -494,8 +494,7 @@ pub(crate) fn drive_display_facing(
     // `Option<Res<_>>` throughout: a headless test mounts this system without the UI plugins.
     interact: Option<Res<crate::frames::session::InteractTarget>>,
     emotes: Option<Res<crate::sound::EmoteSounds>>,
-    // A parked rig is drawn nowhere: its display facing resumes from its state when it wakes, as
-    // the reference ticks no pass-2 unit.
+    // In view or not: the walk tests no cull (`0x739630` over every held object, `0x7395c0`).
     candidates: Query<
         (
             Entity,
@@ -511,7 +510,6 @@ pub(crate) fn drive_display_facing(
             Without<Spline>,
             Without<RemoteMotion>,
             Without<ActiveMover>,
-            Without<benilla_world::rig_anim::AnimParked>,
             // A fading model's transform is detached (`0x783630`).
             Without<benilla_world::model_fade::DespawnFade>,
         ),
@@ -537,7 +535,6 @@ pub(crate) fn drive_display_facing(
         (
             Or<(With<Spline>, With<RemoteMotion>)>,
             Without<ActiveMover>,
-            Without<benilla_world::rig_anim::AnimParked>,
             Without<benilla_world::model_fade::DespawnFade>,
         ),
     >,
@@ -1214,6 +1211,46 @@ mod tests {
             app.update();
         }
         assert!((yaw(&app) - 2.5).abs() < 1.0e-5, "{}", yaw(&app));
+    }
+
+    /// A unit out of view turns as one in view does (`0x7395c0` tests no cull), so it stands at
+    /// its goal when the camera finds it again.
+    #[test]
+    fn a_unit_out_of_view_turns_to_its_goal() {
+        use benilla_world::rig_anim::AnimParked;
+        let mut app = App::new();
+        app.init_resource::<GuidIndex>()
+            .add_systems(Update, drive_display_facing);
+        let unit = |app: &mut App| {
+            app.world_mut()
+                .spawn((
+                    NetEntity {
+                        kind: EntityKind::Unit,
+                        display_id: None,
+                        scale: 1.0,
+                    },
+                    ObjectStore::default(),
+                    Transform::from_rotation(Quat::from_rotation_y(1.0)),
+                ))
+                .id()
+        };
+        let (seen, parked) = (unit(&mut app), unit(&mut app));
+        let yaw = |app: &App, e| yaw_of(app.world().get::<Transform>(e).unwrap().rotation);
+        app.update();
+        app.update();
+        app.world_mut().entity_mut(parked).insert(AnimParked);
+        for e in [seen, parked] {
+            app.world_mut().get_mut::<DisplayFacing>(e).unwrap().wire = 2.5;
+        }
+        app.update();
+        assert!(yaw(&app, parked) > 1.0, "it turns from the first frame");
+        for _ in 0..16 {
+            app.update();
+            assert_eq!(yaw(&app, parked), yaw(&app, seen), "step for step");
+        }
+        app.world_mut().entity_mut(parked).remove::<AnimParked>();
+        app.update();
+        assert!((yaw(&app, parked) - 2.5).abs() < 1.0e-5);
     }
 
     /// Row 7 sits above row 9: a fighting vendor keeps facing its victim.

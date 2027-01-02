@@ -411,7 +411,7 @@ impl Plugin for WorldMapUiPlugin {
             dev_map_jump
                 .run_if(crate::runtime::run_mode::dev_affordances)
                 .in_set(crate::ui_host::script::UiDrain)
-                .after(crate::game_loop::LayerDrain::Cvars)
+                .after(crate::game_loop::LayerDrain::Cursor)
                 .before(crate::game_loop::LayerDrain::Barber),
         );
     }

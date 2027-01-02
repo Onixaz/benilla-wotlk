@@ -144,6 +144,12 @@ pub(crate) struct Tutorials {
 }
 
 impl Tutorials {
+    /// Put a tutorial on the completed list, for a test of its save.
+    #[cfg(test)]
+    pub(crate) fn complete_for_test(&mut self, id: u32) {
+        self.completed.push(id + 1);
+    }
+
     /// `SMSG_TUTORIAL_FLAGS` (`0x530920`): both banks copied from the payload.
     pub(crate) fn apply_flags(&mut self, bytes: &[u8]) {
         self.fire_once = Some(bytes.to_vec());
@@ -460,9 +466,7 @@ pub(crate) fn save_flagged(world: &mut World) {
     else {
         return;
     };
-    if let Some(mut cvars) = world.get_resource_mut::<crate::runtime::cvars::Cvars>() {
-        cvars.set("flaggedTutorials", &list);
-    }
+    crate::runtime::cvars::set(world, "flaggedTutorials", &list);
 }
 
 pub(crate) struct TutorialPlugin;

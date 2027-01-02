@@ -508,7 +508,6 @@ pub(crate) struct TickInputs<'w, 's> {
     // The booth seam's DPI, and the pane map cleared when the VM or the window is gone.
     booths: crate::ui_host::portrait::BoothBridge<'w>,
     ui_cost_wanted: Res<'w, super::UiCostWanted>,
-    ui_scale: Option<ResMut<'w, super::UiScaleCvar>>,
     ui_scale_setting: Option<Res<'w, super::UiScaleSetting>>,
     minimized: Option<Res<'w, crate::runtime::video::WindowMinimized>>,
 }
@@ -573,19 +572,11 @@ pub(crate) fn tick_script(
                     locals.shown = Some(size);
                 }
                 let (w, h, physical) = size;
-                // The scale follows the same window read, so a resolution written earlier in this
-                // `Update` reaches this frame's layout (`0x513240`, `0x51fb80`).
-                let ui_scale = match (i.ui_scale.as_mut(), i.ui_scale_setting.as_deref()) {
-                    (Some(cvar), Some(setting)) => {
-                        let want = setting.resolve(physical.x as f32, physical.y as f32);
-                        if cvar.0 != want {
-                            cvar.0 = want;
-                        }
-                        want
-                    }
-                    (Some(cvar), None) => cvar.0,
-                    (None, _) => 1.0,
-                };
+                // The scale follows the same window read, so a new size reaches this frame's layout
+                // (`0x5240e0` -> `0x513240`, `0x51fb80`).
+                let ui_scale = i.ui_scale_setting.as_deref().map_or(1.0, |setting| {
+                    setting.resolve(physical.x as f32, physical.y as f32)
+                });
                 let out = (
                     w,
                     h,
@@ -2241,7 +2232,6 @@ mod clip_plumb_tests {
         app.init_resource::<Time<Real>>();
         app.init_resource::<crate::ui_host::script::UiClock>();
         // The uiScale dial at 1.0, the identity.
-        app.init_resource::<crate::ui_host::script::UiScaleCvar>();
         app.world_mut().spawn((
             Window {
                 resolution: UVec2::new(1024, 768).into(),
@@ -2282,7 +2272,11 @@ mod clip_plumb_tests {
             .run(r#"CreateFrame("Frame", "UIParent"):SetAllPoints()"#)
             .unwrap();
         script.run(chunk).unwrap();
-        app.insert_resource(crate::ui_host::script::UiScaleCvar(0.5));
+        app.insert_resource(crate::ui_host::script::UiScaleSetting {
+            ui_scale: 1.0,
+            use_ui_scale: false,
+            env: Some(0.5),
+        });
         app.update();
 
         let quads = &app.world().resource::<UiQuads>().quads;
@@ -2333,10 +2327,11 @@ mod clip_plumb_tests {
             .before(tick_script),
         );
         app.update();
-        let scale = app
+        let scale: f32 = app
             .world()
-            .resource::<crate::ui_host::script::UiScaleCvar>()
-            .0;
+            .non_send_resource::<UiScript>()
+            .eval("return UIParent:GetScale()")
+            .unwrap();
         assert!(
             (scale - 0.9).abs() < 1e-4,
             "768/900 resolves to 0.9 in the same tick, got {scale}"
@@ -2417,7 +2412,6 @@ mod clip_plumb_tests {
         app.init_resource::<Time>();
         app.init_resource::<Time<Real>>();
         app.init_resource::<crate::ui_host::script::UiClock>();
-        app.init_resource::<crate::ui_host::script::UiScaleCvar>();
         app.world_mut().spawn((
             Window {
                 resolution: UVec2::new(1024, 768).into(),
@@ -2618,7 +2612,6 @@ mod extract_gate_tests {
         app.init_resource::<Time>();
         app.init_resource::<Time<Real>>();
         app.init_resource::<crate::ui_host::script::UiClock>();
-        app.init_resource::<crate::ui_host::script::UiScaleCvar>();
         app.world_mut().spawn((
             Window {
                 resolution: UVec2::new(1024, 768).into(),

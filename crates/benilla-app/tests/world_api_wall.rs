@@ -312,17 +312,17 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
     ("wmo_portal::WmoPvsSet", "CLOSE/absorb"),
 ];
 
-/// The gate on the leak count. Lower it when a leak closes.
-const LEAK_CEILING: usize = 107;
+/// The gate on the leak count. Lower it when a leak closes. [`SORTED_LEAKS`] holds 77 of them; the
+/// other 125 have no row yet, the most in `rig_anim`, `scene_list`, `terrain_stream` and
+/// `camera_step`, which the units, the doodads and the camera are built on.
+const LEAK_CEILING: usize = 202;
 
 /// How far under [`LEAK_CEILING`] the count may sit before the test asks for the ceiling to be
 /// lowered: one closure does not fail the gate, a whole stage of work cannot go unrecorded.
 const LEAK_SLACK: usize = 10;
 
-/// Whether the leak ceiling fails or only warns. Off while #1245 moves the verbs onto the live
-/// view: its pieces move this count in parallel and each edits [`LEAK_CEILING`]. #1333 turns it
-/// back on once the epic lands.
-const LEAK_ENFORCED: bool = false;
+/// Whether the leak ceiling fails or only warns.
+const LEAK_ENFORCED: bool = true;
 
 #[test]
 fn the_world_api_doorway_stays_shut() {
@@ -434,7 +434,7 @@ fn the_world_api_doorway_stays_shut() {
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
     for message in problems {
-        eprintln!("warning (not enforced, #1333): {message}");
+        eprintln!("warning (not enforced): {message}");
     }
 }
 

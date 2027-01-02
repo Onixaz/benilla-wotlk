@@ -292,9 +292,7 @@ pub(crate) fn pick_for_entry(world: &mut World) {
     if let Some(mut setting) = world.get_resource_mut::<GameTipSetting>() {
         setting.next = i64::from(next);
     }
-    if let Some(mut cvars) = world.get_resource_mut::<crate::runtime::cvars::Cvars>() {
-        cvars.set("gameTip", &next.to_string());
-    }
+    crate::runtime::cvars::set(world, "gameTip", &next.to_string());
 }
 
 /// The dismiss takes its screen's tip with it.
