@@ -46,6 +46,7 @@ fn roster_named(name: &str, guid: u64) -> Roster {
         },
         flags: 0,
         customize_flags: 0,
+        first_login: 0,
         equipment: [benilla_protocol::CharEnumItem::default(); 19],
         bags: [benilla_protocol::CharEnumItem::default(); 4],
         pet_display_id: 0,

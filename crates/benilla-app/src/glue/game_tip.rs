@@ -5,8 +5,8 @@
 //! Selection: `gameTip` holds the next index, not the shown one, so stored values run 1..=count and
 //! never 0. The walk is sequential and wraps by clamping (`i < 0 || i >= count` gives 0), not by
 //! modulo; `count <= 0` bails. `showGameTips` off skips the CVar write as well as the draw, so it
-//! freezes the index; so does `[selChar+0x10a]`, which the reference sets when `SMSG_CHAR_ENUM`
-//! reports level 0 (unreachable against vmangos, honoured anyway).
+//! freezes the index; so does a nonzero first-login byte in the picked character's
+//! `SMSG_CHAR_ENUM` entry.
 //!
 //! Only the glue-to-world load shows a tip: the setter has one caller, and neither
 //! `SMSG_TRANSFER_PENDING` arm sets it. The tip is picked at the entry raise and cleared only at
@@ -271,16 +271,16 @@ impl Plugin for GameTipPlugin {
 /// (`0x4d9bd0`): the row at the `gameTip` cursor, which moves past it, once per entry; the loading
 /// screen's paint draws it every frame ([`GameTips::quads`]).
 pub(crate) fn pick_for_entry(world: &mut World) {
-    let fresh = world
+    let first_login = world
         .get_resource::<benilla_session::char_select::Roster>()
-        .is_some_and(|r| r.pending_level() == Some(0));
+        .is_some_and(|r| r.pending_first_login() == Some(true));
     let Some(setting) = world.get_resource::<GameTipSetting>().copied() else {
         return;
     };
     let Some(mut tips) = world.get_resource_mut::<GameTips>() else {
         return;
     };
-    let Some(next) = raise(&mut tips, setting.show, fresh, setting.next) else {
+    let Some(next) = raise(&mut tips, setting.show, first_login, setting.next) else {
         return;
     };
     info!(
@@ -324,14 +324,15 @@ fn load_game_tips(mut tips: ResMut<GameTips>, assets: Option<Res<benilla_assets:
 }
 
 /// Picks the row for a rising screen and returns the index to store. `show` is `showGameTips` and
-/// `level_is_zero` is `[selChar+0x10a]`; either suppresses the tip and the advance.
+/// `first_login` is the roster entry's nonzero first-login flag; either guard skips the tip
+/// and the advance.
 pub(crate) fn raise(
     tips: &mut GameTips,
     show: bool,
-    level_is_zero: bool,
+    first_login: bool,
     stored: i64,
 ) -> Option<u32> {
-    if !show || level_is_zero {
+    if !show || first_login {
         tips.show(None);
         return None;
     }
@@ -393,11 +394,52 @@ mod tests {
         let mut t = tips(&["a", "b", "c"]);
         assert_eq!(raise(&mut t, false, false, 1), None, "showGameTips off");
         assert_eq!(t.shown(), None);
-        assert_eq!(raise(&mut t, true, true, 1), None, "the level-zero guard");
+        assert_eq!(raise(&mut t, true, true, 1), None, "first login");
         assert_eq!(t.shown(), None);
         // The next armed raise still reads 1.
         assert_eq!(raise(&mut t, true, false, 1), Some(2));
         assert_eq!(t.shown(), Some("b"));
+    }
+
+    /// The roster's first-login byte, not its level, gates the world entry's tip and cursor.
+    #[test]
+    fn first_login_skips_the_entry_tip_and_leaves_the_cursor() {
+        use benilla_protocol::{messages, ServerPacket};
+        use benilla_session::char_select::Roster;
+        let mut world = World::new();
+        world.init_resource::<crate::host::cvars::Cvars>();
+        world.insert_resource(GameTipSetting {
+            show: true,
+            next: 1,
+        });
+        world
+            .resource_mut::<crate::host::cvars::Cvars>()
+            .set("gameTip", "1");
+        world.insert_resource(tips(&["a", "b", "c"]));
+        world.init_resource::<crate::glue::loading_screen::LoadingScreen>();
+        // The very same level-1 character, with a nonzero first-login byte, then without it.
+        let mut row = crate::glue::char_select::test_character(7, "New");
+        for (byte, shown, next, cvar) in [
+            (1, None, 1, "1"),
+            (0x80, None, 1, "1"),
+            (0, Some("b"), 2, "2"),
+        ] {
+            row.first_login = byte;
+            let body = crate::net::io::fake::char_enum_body(std::slice::from_ref(&row));
+            let ServerPacket::CharEnum { characters } =
+                messages::parse_server(messages::opcode::SMSG_CHAR_ENUM, &body).unwrap()
+            else {
+                panic!("char enum")
+            };
+            world.insert_resource(Roster::with_pending_pick(characters, row.guid));
+            crate::glue::loading_screen::raise_for_entry(&mut world);
+            assert_eq!(world.resource::<GameTips>().shown(), shown);
+            assert_eq!(world.resource::<GameTipSetting>().next, next);
+            assert_eq!(
+                world.resource::<crate::host::cvars::Cvars>().get("gameTip"),
+                Some(cvar)
+            );
+        }
     }
 
     /// An empty table bails (`count <= 0`) rather than showing a blank line.

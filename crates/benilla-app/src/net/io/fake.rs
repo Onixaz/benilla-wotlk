@@ -319,7 +319,7 @@ pub(crate) fn char_enum_body(characters: &[benilla_protocol::Character]) -> Vec<
         b.extend_from_slice(&0u32.to_le_bytes()); // guild
         b.extend_from_slice(&c.flags.to_le_bytes());
         b.extend_from_slice(&0u32.to_le_bytes()); // customize flags
-        b.push(0); // first login
+        b.push(c.first_login);
         for v in [c.pet_display_id, c.pet_level, c.pet_family] {
             b.extend_from_slice(&v.to_le_bytes());
         }
