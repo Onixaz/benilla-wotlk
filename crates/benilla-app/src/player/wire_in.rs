@@ -62,7 +62,7 @@ fn flush_queue(world: &mut World, halt_always: bool, unit: Option<u64>) {
         .run_system_cached(|t: super::TransportQuery| super::driven::decks(&t))
         .unwrap_or_default();
     // The packet clock less the clock now (`0x86ae20`).
-    let now_ms = crate::host::async_clock::now(world);
+    let now_ms = crate::runtime::async_clock::now(world);
     let packet_offset = benilla_protocol::client_uptime_ms().wrapping_sub(now_ms);
     let sender = world.get_resource::<NetCommands>().map(|n| n.0.clone());
     // The loop reads the queue's head afresh each pass (`0x6ed832`), so what a sync queues
@@ -156,7 +156,7 @@ fn flush_events(
 /// The snap of a flushed teleport that waited on its transport ([`flush_events`]).
 fn snap_flushed_teleport(
     In(t): In<TeleportMessage>,
-    clock: crate::host::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
     mut player: ResMut<Player>,
     mut cameras: Query<&mut FlyCam, With<Camera>>,
     transports: super::TransportQuery,
@@ -1305,7 +1305,7 @@ pub(super) fn apply_server_moves(
                 },
                 player.pos,
                 yaw.rem_euclid(std::f32::consts::TAU),
-                crate::run_mode::free_fly_hint()
+                crate::runtime::run_mode::free_fly_hint()
             );
         }
     }
@@ -1541,7 +1541,7 @@ pub(crate) fn receive_server_moves(world: &mut World) {
 /// [`receive_server_moves`]'s step.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn receive(
-    clock: crate::host::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
     mut commands: Commands,
     mut player: ResMut<Player>,
     mut cameras: Query<&mut FlyCam, With<Camera>>,
@@ -1815,6 +1815,11 @@ fn apply_self_create(player: &mut Player, c: &SelfCreateMover, now_ms: u32) {
     // The block's word zeroed (`0x6f1584`), then the create's forced in (`0x6eb730` at `0x6f161c`):
     // a key held into a far worldport leaves no move behind it.
     player.driven.block.flags = c.flags.bits() & CREATE_FLAG_MASK;
+    // A block left still by the apply is decided there (`0x6eb9a6`), in the constructor, over no
+    // liquid: dry, it runs the splash line with no sound yet ([`super::swim::DryDecision`]);
+    // swimming, it stops the swim. Our first decision makes it, ahead of the init's.
+    let still = player.driven.block.flags & benilla_movement::flags::KEEPS_LISTED == 0;
+    player.created_still = still;
     // The pitch goes into the block as it is, a write from outside the move.
     player.mover_pitch = c.pitch;
     player.driven.block.pitch = c.pitch;
@@ -2178,6 +2183,33 @@ mod self_move_tests {
             0,
         );
         assert!(!p.modes.can_fly && !p.flying && !p.modes.hover && !p.modes.rooted);
+    }
+
+    /// A create block left still is swim-decided in the constructor (`0x6eb98f` -> `0x6eb9a6`),
+    /// swimming or not; a moving one (`0xc010ff`) is not.
+    #[test]
+    fn our_still_create_owes_its_constructor_decision() {
+        for (flags, want) in [
+            (MoveFlags::empty(), true),
+            (f::ROOT, true),
+            (f::FORWARD, false),
+            (f::FALLING, false),
+            (f::SWIMMING, true),
+            (f::SWIMMING | f::FORWARD, false),
+        ] {
+            let mut p = super::Player::default();
+            super::apply_self_create(
+                &mut p,
+                &benilla_session::net::SelfCreateMover {
+                    transport: None,
+                    flags,
+                    flags2: 0,
+                    pitch: 0.0,
+                },
+                0,
+            );
+            assert_eq!(p.created_still, want, "{flags:?}");
+        }
     }
 
     /// The create zeroes the block's word (`0x6f1584`) and forces its own in (`0x6eb8f3`): a move

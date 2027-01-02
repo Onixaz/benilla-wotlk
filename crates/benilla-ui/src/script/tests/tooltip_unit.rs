@@ -1055,3 +1055,137 @@ fn beast_lore_tameable_line_by_kind() {
     assert_eq!(tail(Some(false), &[]), ["[TAMEABLE]"]);
     assert_eq!(tail(None, &["Bite"]), ["[NOT]"]);
 }
+
+/// A level 41 party or raid member off their group record, online or not, in `zone`.
+fn unheld_member(online: bool, zone: Option<&str>) -> UnitState {
+    UnitState {
+        exists: true,
+        guid: 7,
+        name: Some("Brisca".into()),
+        level: 41,
+        is_player: true,
+        is_connected: online,
+        unheld_member: Some(UnheldMember {
+            zone: zone.map(str::to_string),
+        }),
+        ..Default::default()
+    }
+}
+
+/// The lines `SetUnit` builds for `unit`, joined by `|`, and what `OnTooltipSetUnit` saw.
+fn unit_lines(s: &mut UiScript, unit: UnitState, args: &str) -> String {
+    s.set_unit("target", Some(unit));
+    s.run(&format!(
+        r#"
+        if not TT then
+            local a = CreateFrame("Button", "Own"); a:SetPoint("CENTER", 0, 0)
+            a:SetWidth(10); a:SetHeight(10)
+            CreateFrame("GameTooltip", "TT")
+            TT:SetScript("OnTooltipSetUnit", function(self) Seen = self:NumLines() end)
+        end
+        Seen = nil
+        TT:SetOwner(Own, "ANCHOR_RIGHT")
+        assert(TT:SetUnit("target"{args}) == 1)
+        assert(Seen == TT:NumLines(), "OnTooltipSetUnit ran on the built lines")
+        assert(TT:IsShown())
+    "#
+    ))
+    .unwrap();
+    assert!(s.take_errors().is_empty());
+    s.eval(
+        r#"local t = {}
+        for i = 1, TT:NumLines() do t[i] = _G["TTTextLeft" .. i]:GetText() end
+        return table.concat(t, "|")"#,
+    )
+    .unwrap()
+}
+
+fn member_strings() -> UiScript {
+    let mut s = script();
+    seed_level_strings(&mut s);
+    s.set_screen_size(800.0, 600.0);
+    s.run(r#"PLAYER_OFFLINE = "[OFFLINE]"; RESURRECTABLE = "[RESURRECTABLE]""#)
+        .unwrap();
+    s
+}
+
+/// An unheld member ends with their zone (`0x621ddd`), or with "Offline" right under the level
+/// line (`0x621b4b`) unless `SetUnit`'s `hideStatus` is set; no "PvP" either way (`0x621bbb`).
+#[test]
+fn an_unheld_member_reads_their_zone_or_offline() {
+    let mut s = member_strings();
+    let level = "Brisca|[LEVEL_TYPE 41 [PLAYER]]";
+    let flagged = |online, zone| UnitState {
+        pvp: true,
+        ..unheld_member(online, zone)
+    };
+    assert_eq!(
+        unit_lines(&mut s, flagged(true, Some("Darnassus")), ""),
+        format!("{level}|Darnassus")
+    );
+    assert_eq!(unit_lines(&mut s, unheld_member(true, None), ""), level);
+    // Nothing the later lines would print follows "Offline".
+    let offline = flagged(false, Some("Darnassus"));
+    assert_eq!(
+        unit_lines(&mut s, offline.clone(), ""),
+        format!("{level}|[OFFLINE]")
+    );
+    assert_eq!(
+        unit_lines(&mut s, offline, ", true"),
+        format!("{level}|Darnassus")
+    );
+    // A held unit reads no record: no zone, and a held "not connected" no "Offline".
+    let held = UnitState {
+        has_object: true,
+        unheld_member: None,
+        health: 10,
+        ..unheld_member(false, None)
+    };
+    assert_eq!(unit_lines(&mut s, held, ""), level);
+}
+
+/// A held player at 0 health whom we may assist reads "Resurrectable" under "PvP"
+/// (`0x621d30`-`0x621d7f`).
+#[test]
+fn a_dead_friendly_player_is_resurrectable() {
+    let mut s = member_strings();
+    let dead = UnitState {
+        exists: true,
+        has_object: true,
+        guid: 7,
+        name: Some("Brisca".into()),
+        level: 41,
+        is_player: true,
+        can_assist: true,
+        dead: true,
+        pvp: true,
+        racial_leader: true,
+        field_health: Some(0),
+        ..Default::default()
+    };
+    let lines = |s: &mut UiScript, u| unit_lines(s, u, "");
+    let top = "Brisca|[LEVEL_CLASS_TYPE 41 [CORPSE] [PLAYER]]|PvP";
+    assert_eq!(
+        lines(&mut s, dead.clone()),
+        format!("{top}|[RESURRECTABLE]|Leader")
+    );
+    let (r, g, b): (f32, f32, f32) = s.eval("return TTTextLeft4:GetTextColor()").unwrap();
+    assert_eq!((r, g, b), (0.0, 1.0, 0.0));
+    let hostile = UnitState {
+        can_assist: false,
+        ..dead.clone()
+    };
+    assert_eq!(lines(&mut s, hostile), format!("{top}|Leader"));
+    let creature = UnitState {
+        is_player: false,
+        ..dead.clone()
+    };
+    assert!(!lines(&mut s, creature).contains("[RESURRECTABLE]"));
+    // Alive, and a ghost, whose health is 1.
+    let living = UnitState {
+        dead: false,
+        field_health: Some(1),
+        ..dead
+    };
+    assert!(!lines(&mut s, living).contains("[RESURRECTABLE]"));
+}

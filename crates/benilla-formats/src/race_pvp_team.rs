@@ -1,7 +1,7 @@
 //! `ChrRaces.dbc` → the PvP team digit, the second `%d` of `PVP_RANK_<rank>_<team>`: race →
 //! `ChrRaces` column 2 → that FactionTemplate's group mask; mask & 4 is 0 (Horde), mask & 2 is 1
 //! (Alliance), else -1. It reads the race, not the live template, so GM mode keeps the side. The
-//! runtime uses a frozen copy, `windows::unit::race_pvp_team`; this loader backs the test that pins
+//! runtime uses a frozen copy, `frames::unit::race_pvp_team`; this loader backs the test that pins
 //! it.
 
 use std::collections::HashMap;

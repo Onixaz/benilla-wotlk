@@ -8,9 +8,9 @@ use benilla_formats::{
 };
 
 use super::*;
+use crate::frames::action::Spells;
 use crate::units::creature_anim::spell_visual::{self, SpellVisuals};
 use crate::units::creature_anim::{AnimKitEffect, AnimKitEffectAdd, CastEvent, CastEventKind};
-use crate::windows::action::Spells;
 
 /// A timed cast of a held anim and a cast anim, and the same as an instant.
 const TIMED: u32 = 101;

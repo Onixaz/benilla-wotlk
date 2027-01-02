@@ -162,7 +162,7 @@ mod tests {
     /// `(path under src/, parameter name)`.
     const EXEMPT: &[(&str, &str)] = &[
         // The accept callback's count (`0xc9eb08`) is process-wide in the reference, not the VM's.
-        ("windows/quest/lines.rs", "accepts"),
+        ("frames/quest/lines.rs", "accepts"),
         // The glue instruments' own progress, which crosses the glue VM's swaps by design.
         ("dev/capture/glue_create.rs", "step"),
         ("dev/capture/realm_list.rs", "step"),
@@ -176,9 +176,9 @@ mod tests {
         // Pushed unconditionally every frame; there is nothing remembered to go stale.
         ("ui_host/script/mod.rs", "smoothed"),
         // The containment verdict's world inputs, not memory about the VM.
-        ("windows/minimap/mod.rs", "probed"),
+        ("frames/minimap/mod.rs", "probed"),
         // The PvP toggle stamp, a fact about our PLAYER_FLAGS pushed every frame.
-        ("windows/honor.rs", "timer"),
+        ("frames/honor.rs", "timer"),
         // The cursor systems on both platforms track OS cursor state, which outlives the VM.
         ("ui_host/cursor.rs", "was_looking"),
         ("ui_host/cursor.rs", "rects_disabled"),
@@ -186,12 +186,12 @@ mod tests {
         ("ui_host/cursor.rs", "last_set"),
         ("ui_host/cursor.rs", "last_ptr"),
         // The wheel's fraction toward its next notch, a fact about the device, not the VM.
-        ("host/bindings.rs", "notches"),
+        ("runtime/bindings.rs", "notches"),
         // The spell `/castvis` last started on a unit, a fact about the world, not the VM.
-        ("windows/chat/input/mod.rs", "vis_started"),
+        ("frames/chat/input/mod.rs", "vis_started"),
     ];
 
-    use crate::test_support::{fn_parameter_lists, rust_files};
+    use crate::game_test_support::{fn_parameter_lists, rust_files};
 
     /// Every `name: Local<Ty>` in a parameter list as `(name, Ty)`, nested generics whole.
     fn locals_in(params: &str) -> Vec<(String, String)> {

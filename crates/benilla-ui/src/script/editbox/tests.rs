@@ -451,6 +451,59 @@ fn set_cursor_position_clamps_and_inserts_there() {
     assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "aXéc");
 }
 
+/// `SetCursorPosition` and `SetMaxLetters` both take `_ftol2` (`0x9769e5`, `0x97663b`): NaN and
+/// every number past the i32 range are -2^31. The caret setter puts a negative at 0 (`0x963356`),
+/// where a 64-bit truncation put 2^31 at the end; `SetMaxLetters` stores its dword as it is
+/// (`0x976640`), so `GetMaxLetters` answers a negative one.
+#[test]
+fn the_cursor_and_the_letter_cap_take_12340s_ftol() {
+    let mut s = script();
+    s.run(r#"E = CreateFrame("EditBox", "E") E:SetText("abcd")"#)
+        .unwrap();
+    let at = |s: &mut UiScript, arg: &str| -> i64 {
+        s.eval(&format!(
+            "E:SetCursorPosition(2) E:SetCursorPosition({arg}) return E:GetCursorPosition()"
+        ))
+        .unwrap()
+    };
+    for (arg, want) in [
+        ("3.9", 3),
+        ("'0x1'", 1),
+        ("2 ^ 31", 0),
+        ("2 ^ 32 + 1", 0),
+        ("0 / 0", 0),
+        ("-2 ^ 32 + 1", 0),
+        ("2 ^ 31 - 1", 4),
+    ] {
+        assert_eq!(at(&mut s, arg), want, "SetCursorPosition({arg})");
+    }
+    let max = |s: &UiScript, arg: &str| -> i64 {
+        s.eval(&format!("E:SetMaxLetters({arg}) return E:GetMaxLetters()"))
+            .unwrap()
+    };
+    for (arg, want) in [
+        ("5.9", 5),
+        ("-3", -3),
+        ("2 ^ 31", -2_147_483_648),
+        ("2 ^ 32 + 2", -2_147_483_648),
+        ("0 / 0", -2_147_483_648),
+        ("'0x2'", 2),
+    ] {
+        assert_eq!(max(&s, arg), want, "SetMaxLetters({arg})");
+    }
+}
+
+/// A negative letter cap trims nothing: Benilla's choice, not the reference's, whose trim
+/// (`0x965b1a`, signed compare `0x965b4e`) deletes toward a negative cap and never leaves its loop
+/// (`0x965c09`).
+#[test]
+fn a_negative_letter_cap_is_no_cap() {
+    let s = script();
+    s.run(r#"E = CreateFrame("EditBox", "E") E:SetMaxLetters(-3) E:SetText("abcdefgh")"#)
+        .unwrap();
+    assert_eq!(s.eval::<String>("return E:GetText()").unwrap(), "abcdefgh");
+}
+
 /// `SetCursorPosition` keeps a byte inside a character, as the setter (`0x963350`) does, and the
 /// next `Insert` lands before that character instead of splitting it.
 #[test]

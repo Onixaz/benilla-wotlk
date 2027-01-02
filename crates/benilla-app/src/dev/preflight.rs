@@ -234,12 +234,12 @@ fn report_session(
     let race = store
         .0
         .unit_race()
-        .and_then(|r| crate::windows::unit::race_names(r).map(|(d, _)| d))
+        .and_then(|r| crate::runtime::locale_names::race_names(r).map(|(d, _)| d))
         .unwrap_or("?");
     let class = store
         .0
         .unit_class()
-        .and_then(|c| crate::windows::unit::class_names(c).map(|(d, _)| d))
+        .and_then(|c| crate::runtime::locale_names::class_names(c).map(|(d, _)| d))
         .unwrap_or("?");
     let zone = zone.unwrap_or_default();
     // The raw WoW triple, as `.go xyz <x> <y> <z> <map>` takes it.

@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 
-use crate::windows::party::GroupState;
+use crate::frames::party::GroupState;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// The selected unit as the use reads it: its guid, and its level when its object is in view.
@@ -67,8 +67,8 @@ fn use_stone_body(
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     stores: Query<&ObjectStore>,
     commands: Res<NetCommands>,
-    mut signals: crate::windows::action::signals::QueuedSignals,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    mut signals: crate::frames::action::signals::QueuedSignals,
+    spells: Option<Res<crate::frames::action::Spells>>,
     auras: Query<&crate::units::unit_auras::UnitAuras, With<SelfPlayer>>,
     mut ecs: Commands,
 ) {
@@ -88,7 +88,7 @@ fn use_stone_body(
     let stone = templates.get(go_guid).and_then(|t| t.meeting_stone);
     if let Some(key) = meeting_stone_refusal(group.as_deref(), target, level, stone) {
         trace_use(&format!("meeting stone {go_guid:#x} refused: {key}"));
-        crate::windows::action::signals::SignalSink::line(
+        crate::frames::action::signals::SignalSink::line(
             &mut signals,
             benilla_ui::frames::action::errors::UiError::key(key),
         );
@@ -103,7 +103,7 @@ fn use_stone_body(
     if let (Some(spells), Ok(auras)) = (spells.as_deref(), auras.single()) {
         let flags = spells.forms.get(&u32::from(form)).map_or(0, |f| f.flags);
         if crate::spell::validator::form_blocks_interact(form, flags) {
-            cancels = crate::windows::shapeshift::form_auras(form, auras, &spells.catalog);
+            cancels = crate::frames::shapeshift::form_auras(form, auras, &spells.catalog);
         }
     }
     trace_use(&format!("SEND CMSG_GAMEOBJ_USE guid={go_guid:#x}"));
@@ -114,9 +114,9 @@ fn use_stone_body(
         // Each aura cancel's drop and its listeners, its send, then the use (`0x80324d`, `0x803458`).
         ecs.queue(move |w: &mut World| {
             for id in cancels {
-                crate::windows::shapeshift::cancel_aura_step(w, id);
+                crate::frames::shapeshift::cancel_aura_step(w, id);
             }
-            crate::windows::shapeshift::send_after_raises(w, use_go);
+            crate::frames::shapeshift::send_after_raises(w, use_go);
             crate::ui_host::script::live::fire_handler_events(w);
         });
     }

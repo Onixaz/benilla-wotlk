@@ -446,7 +446,7 @@ struct MainChain {
 /// `SoundBufferSize`, the mix-ahead in ms, read once from the stored config at sound init, as
 /// the reference reads it.
 fn mix_ahead_ms() -> u32 {
-    crate::host::cvars::boot_cvar("SoundBufferSize")
+    crate::runtime::cvars::boot_cvar("SoundBufferSize")
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|ms| ms.is_finite())
         .map_or(output::MIX_AHEAD_MS, |ms| {

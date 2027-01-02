@@ -22,8 +22,8 @@ use benilla_protocol::messages::mail_flags;
 use benilla_protocol::EntityKind;
 use benilla_ui::script::UiScript;
 
+use crate::frames::mail::MailOpen;
 use crate::player::Player;
-use crate::windows::mail::MailOpen;
 use benilla_session::net::{ChatKind, ClientCommand, NetCommands};
 
 /// The Goldshire mailbox (map 0).
@@ -269,7 +269,7 @@ fn mail_probe(world: &mut World) {
     }
     let clock = f64::from(super::probes::probe_secs(world));
     if world
-        .resource::<crate::glue::loading_screen::LoadingScreen>()
+        .resource::<crate::ui_host::loading_screen::LoadingScreen>()
         .covering()
     {
         world.resource_mut::<MailProbe>().clear_since = None;
@@ -308,7 +308,7 @@ fn mail_probe(world: &mut World) {
     });
     world.insert_resource(probe);
     for mailbox in clicks {
-        crate::windows::mail::talk_to_mailbox(world, mailbox);
+        crate::frames::mail::talk_to_mailbox(world, mailbox);
         crate::ui_host::script::live::fire_handler_events(world);
     }
     for e in exit {
@@ -348,7 +348,7 @@ fn mail_step(
     match step {
         Step::Init => {
             probe.role = Role::from_env();
-            probe.me = crate::run_mode::fast_path_character().unwrap_or_default();
+            probe.me = crate::runtime::run_mode::fast_path_character().unwrap_or_default();
             if probe.me.is_empty() {
                 probe.fail("(init) — WOW_CHAR is unset");
                 probe.go(Step::Done, now);

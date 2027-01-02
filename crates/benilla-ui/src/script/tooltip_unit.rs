@@ -5,9 +5,10 @@
 //! for, with health on the `<name>StatusBar` child. The world mouseover drives it through
 //! [`super::UiScript::world_tooltip_unit`]; unit-frame hovers call `SetUnit` from Lua.
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 
 use super::object::frame_handle_of;
+use super::palette::{GOLD, GREEN, PURE_RED, RED, SKILL_COLOURS, WHITE};
 use super::tooltip::{
     add_texture, append_line, clear_content, fire_cleared, set_owner_core, show_or_hide_empty,
 };
@@ -16,20 +17,6 @@ use super::{KindState, UnitState};
 use crate::strings::{fill, Arg};
 use crate::widget::{FrameHandle, TooltipAnchor};
 
-const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-const RED: [f32; 4] = [1.0, 32.0 / 255.0, 32.0 / 255.0, 1.0];
-/// `(1, 0, 0)`, the unknown opener's line (`0x6269a6`).
-const PURE_RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
-/// The skill colour table (`0xad2d54`): grey, green, yellow, orange, red.
-const SKILL_RAMP: [[f32; 4]; 5] = [
-    [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0],
-    [64.0 / 255.0, 192.0 / 255.0, 64.0 / 255.0, 1.0],
-    [1.0, 1.0, 0.0, 1.0],
-    [1.0, 128.0 / 255.0, 64.0 / 255.0, 1.0],
-    RED,
-];
-/// `0xffffd200`, the unit name's colour until FrameXML recolours it by reaction.
-const GOLD: [f32; 4] = [1.0, 210.0 / 255.0, 0.0, 1.0];
 /// The threat line's mark, tinted by status.
 const THREAT_MARK: &str = "Interface\\RaidFrame\\UI-RaidFrame-Threat";
 
@@ -217,11 +204,12 @@ fn level_line(lua: &Lua, u: &UnitState, player_level: u32) -> Option<String> {
 }
 
 /// Render the unit tooltip for the unit `token` names at the call; returns whether it existed.
-fn render_unit(lua: &Lua, this: &Table, token: &str) -> mlua::Result<bool> {
+/// `hide_status` is `SetUnit`'s second argument.
+fn render_unit(lua: &Lua, this: &Table, token: &str, hide_status: bool) -> mlua::Result<bool> {
     let unit = crate::script::model_mut_of(lua)
         .unit(token)
         .map(std::borrow::Cow::into_owned);
-    render_unit_state(lua, this, unit)
+    render_unit_state(lua, this, unit, hide_status)
 }
 
 /// Render the unit tooltip for `guid` itself, as the builder's callers that pass the held guid do
@@ -230,12 +218,17 @@ fn render_unit_guid(lua: &Lua, this: &Table, guid: u64) -> mlua::Result<bool> {
     let unit = crate::script::model_mut_of(lua)
         .unit_of_guid(guid)
         .map(std::borrow::Cow::into_owned);
-    render_unit_state(lua, this, unit)
+    render_unit_state(lua, this, unit, false)
 }
 
 /// Build the unit tooltip from `unit`; with no unit, clear and hide (`0x621206`). Not built: the
 /// leg that builds from a cached name or creature record alone (#1657).
-fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::Result<bool> {
+fn render_unit_state(
+    lua: &Lua,
+    this: &Table,
+    unit: Option<UnitState>,
+    hide_status: bool,
+) -> mlua::Result<bool> {
     let h = frame_handle_of(lua, this)?;
     let unit = unit.filter(|u| u.exists);
     let player_level = crate::script::item_stats::player_level();
@@ -300,12 +293,45 @@ fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::
     if let Some(level) = level_line(lua, &u, player_level) {
         append_line(lua, this, (level, WHITE), None, false)?;
     }
+    // An unheld member who is offline ends here (`0x621b4b`-`0x621bac`).
+    let offline = u.unheld_member.is_some() && !u.is_connected && !hide_status;
+    if offline {
+        if let Some(text) = crate::strings::global(lua, "PLAYER_OFFLINE") {
+            append_line(lua, this, (text, WHITE), None, false)?;
+        }
+    } else {
+        append_status_lines(lua, this, &u)?;
+    }
+    // An unresolved guid (0) is no subject: nothing can push for it.
+    set_subject(lua, h, Some(u.guid).filter(|&g| g != 0));
+    update_bar(lua, h, Some(&u));
+    // `OnTooltipSetUnit` (slot `+0x4ec`) runs once the lines are built, before the show
+    // (`0x621b85`): the stock handler re-tints the name line by `GameTooltip_UnitColor`.
+    let id = crate::script::model_mut_of(lua).frame_id(h);
+    if let Err(e) = super::event::fire_widget_handler(lua, id, "OnTooltipSetUnit", Vec::new()) {
+        crate::script::model_mut_of(lua).record_lua_error(&e);
+    }
+    show_or_hide_empty(lua, h);
+    Ok(true)
+}
+
+/// The lines under the level line, which the "Offline" leg skips.
+fn append_status_lines(lua: &Lua, this: &Table, u: &UnitState) -> mlua::Result<()> {
     // The faction name, between the level line and "PvP"; the app applied its gates.
     if let Some(faction) = &u.faction_name {
         append_line(lua, this, (faction.clone(), WHITE), None, false)?;
     }
-    if u.pvp {
+    // An unheld unit has no "PvP" line: `0x621bbb` jumps past it to the zone.
+    if u.pvp && u.unheld_member.is_none() {
         append_line(lua, this, ("PvP".into(), WHITE), None, false)?;
+    }
+    // "Resurrectable" (`0x621d30`-`0x621d7f`): a held player at 0 health or below whom our player
+    // may assist (`0x7293d0`); no resurrection spell is asked for.
+    let health = u.field_health.unwrap_or(u.health) as i32;
+    if u.has_object && u.is_player && health <= 0 && u.can_assist {
+        if let Some(text) = crate::strings::global(lua, "RESURRECTABLE") {
+            append_line(lua, this, (text, GREEN), None, false)?;
+        }
     }
     // Beast Lore's lines while the dynamic flag is set (`0x621d84`-`0x621da2`).
     if u.dynamic_flags & 0x10 != 0 {
@@ -317,6 +343,10 @@ fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::
     // set.
     if let Some(text) = u.skinnable.and_then(|key| crate::strings::global(lua, key)) {
         append_line(lua, this, (text, RED), None, false)?;
+    }
+    // An unheld member's zone, in the "Leader" line's seat (`0x621ddd`-`0x621e2e`).
+    if let Some(zone) = u.unheld_member.as_ref().and_then(|m| m.zone.clone()) {
+        append_line(lua, this, (zone, WHITE), None, false)?;
     }
     // "Leader": PvP-flagged and a racial leader, no other gate.
     if u.racial_leader && u.pvp {
@@ -352,17 +382,7 @@ fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::
             )?;
         }
     }
-    // An unresolved guid (0) is no subject: nothing can push for it.
-    set_subject(lua, h, Some(u.guid).filter(|&g| g != 0));
-    update_bar(lua, h, Some(&u));
-    // `OnTooltipSetUnit` (slot `+0x4ec`) runs once the lines are built, before the show
-    // (`0x621b85`): the stock handler re-tints the name line by `GameTooltip_UnitColor`.
-    let id = crate::script::model_mut_of(lua).frame_id(h);
-    if let Err(e) = super::event::fire_widget_handler(lua, id, "OnTooltipSetUnit", Vec::new()) {
-        crate::script::model_mut_of(lua).record_lua_error(&e);
-    }
-    show_or_hide_empty(lua, h);
-    Ok(true)
+    Ok(())
 }
 
 /// Mark the tooltip as world-hover-owned (the fade-on-loss gate).
@@ -443,7 +463,7 @@ impl super::UiScript {
                 return false;
             }
         };
-        let shown = match render_unit(&self.lua, &wrapper, token) {
+        let shown = match render_unit(&self.lua, &wrapper, token, false) {
             Ok(s) => s,
             Err(e) => {
                 self.push_error(e);
@@ -577,14 +597,18 @@ impl super::UiScript {
                 clear_content(&mut model, h);
             }
             fire_cleared(&self.lua, h);
+            // Gold, the unit name's colour until FrameXML recolours it by reaction.
             append_line(&self.lua, &wrapper, (name.to_string(), GOLD), None, false)?;
             for (text, tint) in lines {
                 let colour = match tint {
                     TooltipTint::Title => GOLD,
                     TooltipTint::White => WHITE,
                     TooltipTint::Red => RED,
+                    // The unknown opener's line: `(1, 0, 0)` from floats (`0x6269a6`), the pure
+                    // red's word.
                     TooltipTint::PureRed => PURE_RED,
-                    TooltipTint::Skill(rung) => SKILL_RAMP[usize::from((*rung).min(4))],
+                    // The skill colour table (`0xad2d54`).
+                    TooltipTint::Skill(rung) => SKILL_COLOURS[usize::from((*rung).min(4))],
                 };
                 append_line(&self.lua, &wrapper, (text.clone(), colour), None, false)?;
             }
@@ -889,7 +913,7 @@ pub(super) fn set_unit_link(
     if same {
         crate::script::tooltip::hide_tooltip(lua, h);
     } else if let Some(token) = token {
-        render_unit(lua, this, &token)?;
+        render_unit(lua, this, &token, false)?;
     }
     Ok(())
 }
@@ -967,13 +991,15 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             ]))
         })?,
     )?;
-    // GameTooltip:SetUnit(token) → 1 or nil, which `UnitFrame_OnEnter` reads to arm its re-poll.
+    // GameTooltip:SetUnit(token[, hideStatus]) → 1 or nil, which `UnitFrame_OnEnter` reads to arm
+    // its re-poll; `hideStatus` (`0x625e92`, absent off) drops the "Offline" leg.
     m.set(
         "SetUnit",
-        lua.create_function(|lua, (this, token): (Table, String)| {
+        lua.create_function(|lua, (this, token, hide): (Table, String, Option<Value>)| {
             // The token gate every `Unit*` verb uses: an unknown token raises. Not in
             // `render_unit`, which the app calls with canonical tokens.
-            let ok = render_unit(lua, &this, &token)?;
+            let hide = super::binding_abi::bool_or_default(hide.as_ref(), false);
+            let ok = render_unit(lua, &this, &token, hide)?;
             Ok(if ok {
                 mlua::Value::Integer(1)
             } else {

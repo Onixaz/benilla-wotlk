@@ -8,10 +8,10 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 
 use super::test_ui::{bag_open, bag_slot_button, world_click};
+use crate::frames::action::drop_item::drop_on_world_click;
 use crate::target::{
     latch_press_pick, Hovered, HoveredObject, PickOcclusion, PressPick, WorldDropClick,
 };
-use crate::windows::action::drop_item::drop_on_world_click;
 
 /// A backpack holding a 5-stack of `item_id` at `quality`, the parameter the popup forks on.
 fn one_item_backpack(item_id: u32, name: &str, quality: u32) -> ContainerState {

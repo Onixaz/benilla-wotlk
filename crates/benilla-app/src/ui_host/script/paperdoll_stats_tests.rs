@@ -83,7 +83,7 @@ fn pane_rows(s: &mut UiScript, prefix: &str) -> Vec<(Option<String>, Option<Stri
 #[test]
 fn the_stock_defense_row_shows_the_rated_skill() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -109,7 +109,7 @@ fn the_stock_defense_row_shows_the_rated_skill() {
 #[test]
 fn the_stock_stat_panes_fill_every_row_for_each_dropdown_choice() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =

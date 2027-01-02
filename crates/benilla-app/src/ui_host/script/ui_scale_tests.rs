@@ -60,7 +60,7 @@ fn the_tick_leaves_the_scale_set_cvar_and_a_script_wrote() {
     let cvars = rig
         .app
         .world_mut()
-        .resource_mut::<crate::host::cvars::Cvars>();
+        .resource_mut::<crate::runtime::cvars::Cvars>();
     cvars.into_inner().set("uiScale", "0.9");
     rig.run(3);
     near(scale(&mut rig), 0.9);

@@ -260,20 +260,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?;
     }
 
-    // `FrameXML_Debug([v])`: get-or-set of the XML loader's trace flag, which gates
-    // `crate::loader::LoadReport::traces`. A Lua-truthy argument sets it, truncated toward zero, so
-    // `FrameXML_Debug(0)` clears it; nil or false only reads. It returns the flag after the call.
+    // `FrameXML_Debug([v])` (`0x50f830`): get-or-set of the XML loader's trace flag, which gates
+    // `crate::loader::LoadReport::traces`. A number or numeric string (`lua_isnumber`) sets it
+    // through `_ftol2` (`0x50f857`), so `FrameXML_Debug(0)` clears it and NaN or a number past the
+    // i32 range stores `0x8000_0000`, which is off; anything else only reads. It returns the flag
+    // after the call.
     g.set(
         "FrameXML_Debug",
         lua.create_function(|lua, v: Value| {
+            let n = super::binding_abi::number_of(lua, v)?;
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            let truthy = !matches!(v, Value::Nil | Value::Boolean(false));
-            if truthy {
-                // A value that will not coerce is 0, as `lua_tonumber` answers.
-                let n = lua.coerce_number(v)?.unwrap_or(0.0);
-                model.framexml_debug.set(n.trunc() as i32);
+            if let Some(n) = n {
+                model.framexml_debug.set(super::binding_abi::ftol(n));
             }
             Ok(model.framexml_debug.get())
         })?,

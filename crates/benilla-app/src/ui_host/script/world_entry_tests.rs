@@ -1,10 +1,10 @@
-//! World entry and exit through [`super::load_ingame_ui_on_world_entry`] and
+//! World entry and exit through [`crate::frames::lifecycle::load_ingame_ui_on_world_entry`] and
 //! [`crate::game_destroy::destroy_game`]: each login runs addon file scope in a fresh VM, and each exit root
 //! writes what the session owes. Each test writes its probe addon into a hermetic `BENILLA_HOME`.
 
 use bevy::prelude::*;
 
-use crate::host::local_state::test_env::{EnvGuard, ENV_LOCK};
+use crate::runtime::local_state::test_env::{EnvGuard, ENV_LOCK};
 use benilla_session::char_select::Roster;
 
 /// The corpus idiom: the character's name read once at file scope. `SwitchProbeLoads` counts
@@ -23,7 +23,8 @@ const PROBE_TOC: &str = "\
 SwitchProbe.lua
 ";
 
-/// A roster with a pending pick named `name`, the state [`super::seat_from_roster`] reads.
+/// A roster with a pending pick named `name`, the state
+/// [`crate::frames::lifecycle::seat_from_roster`] reads.
 fn roster_named(name: &str, guid: u64) -> Roster {
     let row = benilla_protocol::Character {
         guid,
@@ -82,30 +83,32 @@ fn hermetic_addon(
     (tmp, capture, benilla_home)
 }
 
-/// The world after `Startup` ([`super::setup_script`]): the stock glue VM, or a boot VM with no
-/// install.
+/// The world after `Startup` ([`crate::frames::lifecycle::setup_script`]): the stock glue VM, or a
+/// boot VM with no install.
 fn booted_world() -> World {
     let mut world = World::new();
-    world.init_resource::<crate::host::cvars::Cvars>();
-    world.init_resource::<crate::host::account_data::AccountData>();
+    world.init_resource::<crate::runtime::cvars::Cvars>();
+    world.init_resource::<crate::runtime::account_data::AccountData>();
     world.init_resource::<crate::ui_host::layout::LayoutFile>();
-    world.init_resource::<super::AddOnIdentity>();
-    world.init_resource::<crate::windows::minimap::MinimapZoom>();
-    world.init_resource::<super::ReloadUiPending>();
-    super::setup_script(&mut world);
+    world.init_resource::<crate::frames::lifecycle::AddOnIdentity>();
+    world.init_resource::<crate::frames::minimap::MinimapZoom>();
+    world.init_resource::<crate::frames::lifecycle::ReloadUiPending>();
+    crate::frames::lifecycle::setup_script(&mut world);
     world
 }
 
-/// Queue and run a `ReloadUI()` as the app does; [`super::run_pending_reload`] checks the client
-/// state, so the caller gives it.
+/// Queue and run a `ReloadUI()` as the app does; [`crate::frames::lifecycle::run_pending_reload`]
+/// checks the client state, so the caller gives it.
 fn reload(world: &mut World, state: benilla_session::char_select::ClientState) {
     world.insert_resource(State::new(state));
-    world.resource_mut::<super::ReloadUiPending>().0 = true;
-    super::run_pending_reload(world);
+    world
+        .resource_mut::<crate::frames::lifecycle::ReloadUiPending>()
+        .0 = true;
+    crate::frames::lifecycle::run_pending_reload(world);
 }
 
 /// The test account the harness logs in on.
-const ACCOUNT: &str = crate::host::local_state::TEST_ACCOUNT;
+const ACCOUNT: &str = crate::runtime::local_state::TEST_ACCOUNT;
 
 /// One login as the app drives it: the roster carries the pick, the account data opens and hears
 /// the server's times (sync off), and the world-entry edge runs, whose UI init restores the placed
@@ -113,11 +116,11 @@ const ACCOUNT: &str = crate::host::local_state::TEST_ACCOUNT;
 fn log_in_as(world: &mut World, name: &str, guid: u64) {
     world.insert_resource(roster_named(name, guid));
     {
-        let mut data = world.resource_mut::<crate::host::account_data::AccountData>();
-        data.initialize(true, crate::host::local_state::account_dir(ACCOUNT));
+        let mut data = world.resource_mut::<crate::runtime::account_data::AccountData>();
+        data.initialize(true, crate::runtime::local_state::account_dir(ACCOUNT));
         data.initialize(
             false,
-            crate::host::local_state::character_dir(ACCOUNT, "Realm", name),
+            crate::runtime::local_state::character_dir(ACCOUNT, "Realm", name),
         );
         let times = benilla_protocol::messages::AccountDataTimes {
             server_time: 1,
@@ -125,9 +128,9 @@ fn log_in_as(world: &mut World, name: &str, guid: u64) {
             mask: 0xff,
             times: [Some(0); 8],
         };
-        data.on_times(&times, &|_: &crate::host::account_data::SlotDef| false);
+        data.on_times(&times, &|_: &crate::runtime::account_data::SlotDef| false);
     }
-    super::load_ingame_ui_on_world_entry(world);
+    crate::frames::lifecycle::load_ingame_ui_on_world_entry(world);
 }
 
 /// One logout as its handler drives it: the game's destroy, the glue back up behind it.
@@ -206,10 +209,16 @@ fn the_addon_identity_follows_the_character() {
     let mut world = booted_world();
 
     log_in_as(&mut world, "Onehunter", 1);
-    let first = world.resource::<super::AddOnIdentity>().0.clone();
+    let first = world
+        .resource::<crate::frames::lifecycle::AddOnIdentity>()
+        .0
+        .clone();
     log_out(&mut world);
     log_in_as(&mut world, "Onewarrior", 2);
-    let second = world.resource::<super::AddOnIdentity>().0.clone();
+    let second = world
+        .resource::<crate::frames::lifecycle::AddOnIdentity>()
+        .0
+        .clone();
 
     assert_ne!(
         first, second,
@@ -238,7 +247,7 @@ fn quitting_from_the_character_screen_does_not_blank_the_session_it_wrote() {
     log_in_as(&mut world, "Onehunter", 1);
     log_out(&mut world);
 
-    let saved = crate::host::local_state::addon_saved_character_dir("Realm", "Onehunter")
+    let saved = crate::runtime::local_state::addon_saved_character_dir("Realm", "Onehunter")
         .expect("a hermetic home resolves the per-character saved dir")
         .join("SwitchProbe.lua");
     let after_logout = std::fs::read_to_string(&saved).expect("the logout wrote the addon's file");
@@ -251,8 +260,8 @@ fn quitting_from_the_character_screen_does_not_blank_the_session_it_wrote() {
     world.insert_resource(State::new(
         benilla_session::char_select::ClientState::CharSelect,
     ));
-    world.init_resource::<super::LeavingWorldArmed>();
-    world.init_resource::<Messages<super::WorldLeaveSweepMessage>>();
+    world.init_resource::<crate::frames::lifecycle::LeavingWorldArmed>();
+    world.init_resource::<Messages<crate::frames::lifecycle::WorldLeaveSweepMessage>>();
     world.init_resource::<Messages<AppExit>>();
     world
         .non_send_resource::<benilla_ui::script::UiScript>()
@@ -262,7 +271,7 @@ fn quitting_from_the_character_screen_does_not_blank_the_session_it_wrote() {
         )
         .expect("the probe frame registers");
     world.write_message(AppExit::Success);
-    super::shutdown_on_exit(&mut world);
+    crate::frames::lifecycle::shutdown_on_exit(&mut world);
     assert_eq!(
         world
             .non_send_resource::<benilla_ui::script::UiScript>()
@@ -293,11 +302,11 @@ fn only_a_quit_from_the_world_saves_the_tracked_achievements() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_probe("tracked");
     let mut world = World::new();
-    world.init_resource::<super::AddOnIdentity>();
-    world.init_resource::<super::LeavingWorldArmed>();
-    world.init_resource::<Messages<super::WorldLeaveSweepMessage>>();
+    world.init_resource::<crate::frames::lifecycle::AddOnIdentity>();
+    world.init_resource::<crate::frames::lifecycle::LeavingWorldArmed>();
+    world.init_resource::<Messages<crate::frames::lifecycle::WorldLeaveSweepMessage>>();
     world.init_resource::<Messages<AppExit>>();
-    let mut book = crate::windows::achievement::PlayerAchievements::default();
+    let mut book = crate::frames::achievement::PlayerAchievements::default();
     book.0.add_tracked(6);
     world.insert_resource(book);
     let script = benilla_ui::script::UiScript::new().expect("a VM");
@@ -310,7 +319,7 @@ fn only_a_quit_from_the_world_saves_the_tracked_achievements() {
     ] {
         world.insert_resource(State::new(state));
         world.write_message(AppExit::Success);
-        super::shutdown_on_exit(&mut world);
+        crate::frames::lifecycle::shutdown_on_exit(&mut world);
         assert_eq!(
             world
                 .non_send_resource::<benilla_ui::script::UiScript>()
@@ -335,16 +344,20 @@ fn the_login_arms_the_world_latch_and_the_logout_spends_it() {
     let (tmp, _c, _h) = hermetic_probe("latch");
     let mut world = booted_world();
     // `booted_world` is not the whole `UiScriptPlugin`, so the latch is declared here.
-    world.init_resource::<super::LeavingWorldArmed>();
+    world.init_resource::<crate::frames::lifecycle::LeavingWorldArmed>();
 
     assert!(
-        !world.resource::<super::LeavingWorldArmed>().is_armed(),
+        !world
+            .resource::<crate::frames::lifecycle::LeavingWorldArmed>()
+            .is_armed(),
         "the character screen is not a world — nothing has armed the latch yet"
     );
 
     log_in_as(&mut world, "Onehunter", 1);
     assert!(
-        !world.resource::<super::LeavingWorldArmed>().is_armed(),
+        !world
+            .resource::<crate::frames::lifecycle::LeavingWorldArmed>()
+            .is_armed(),
         "a fresh login's UI init has no active player, so it skips the world-enter (`0x52ae82`)"
     );
 
@@ -353,15 +366,19 @@ fn the_login_arms_the_world_latch_and_the_logout_spends_it() {
         benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::default()),
     ));
     world
-        .run_system_once(super::lifecycle::arm_leaving_world_on_self_create)
+        .run_system_once(crate::frames::lifecycle::arm_leaving_world_on_self_create)
         .expect("the create's arm ran");
     assert!(
-        world.resource::<super::LeavingWorldArmed>().is_armed(),
+        world
+            .resource::<crate::frames::lifecycle::LeavingWorldArmed>()
+            .is_armed(),
         "the player's create arms the latch, or no logout ever fires PLAYER_LEAVING_WORLD"
     );
     log_out(&mut world);
     assert!(
-        !world.resource::<super::LeavingWorldArmed>().is_armed(),
+        !world
+            .resource::<crate::frames::lifecycle::LeavingWorldArmed>()
+            .is_armed(),
         "the shutdown tail must SPEND it — an unspent latch lets the following quit fire again"
     );
 
@@ -379,12 +396,12 @@ fn the_realm_cvars_are_read_only_to_lua_only_in_the_world() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_probe("readonly");
     let mut world = booted_world();
-    world.init_resource::<super::LeavingWorldArmed>();
+    world.init_resource::<crate::frames::lifecycle::LeavingWorldArmed>();
     // The client lends the `World` into every call, so the write reaches the host inside it.
     let set = |world: &mut World, chunk: &str| {
         super::safe_world::lend(world, |s| {
             // A bare test world has no registry to seed the VM from.
-            s.register_cvars(crate::host::cvars::registered_pairs());
+            s.register_cvars(crate::runtime::cvars::registered_pairs());
             s.run(chunk).map_err(|e| e.to_string())
         })
         .expect("the VM")
@@ -504,7 +521,9 @@ fn reload_ui_is_a_fresh_login_in_place() {
         "and the in-game UI is back up"
     );
     assert!(
-        !world.resource::<super::ReloadUiPending>().0,
+        !world
+            .resource::<crate::frames::lifecycle::ReloadUiPending>()
+            .0,
         "the request was consumed"
     );
 
@@ -623,7 +642,9 @@ fn reload_outside_the_world_is_dropped() {
         "and no in-game UI appeared behind the character screen"
     );
     assert!(
-        !world.resource::<super::ReloadUiPending>().0,
+        !world
+            .resource::<crate::frames::lifecycle::ReloadUiPending>()
+            .0,
         "the stale request is consumed, so it cannot fire on the NEXT login's first frame"
     );
 
@@ -722,7 +743,7 @@ fn a_looping_addon_cannot_freeze_world_entry() {
 
 // ─────────────────── The deferred entry load ───────────────────
 
-/// With the loading cover up, the armed load waits [`super::lifecycle::run_pending_entry_load`]'s
+/// With the loading cover up, the armed load waits [`crate::game_start::run_pending_start`]'s
 /// covered frames, so its burst runs behind a presented cover.
 #[test]
 fn the_entry_load_waits_for_the_cover_to_present() {
@@ -734,17 +755,17 @@ fn the_entry_load_waits_for_the_cover_to_present() {
     world.insert_resource(State::new(
         benilla_session::char_select::ClientState::InWorld,
     ));
-    world.insert_resource(crate::glue::loading_screen::LoadingScreen::test_covering());
-    world.insert_resource(crate::glue::loading_screen::EntryCover::default());
+    world.insert_resource(crate::ui_host::loading_screen::LoadingScreen::test_covering());
+    world.insert_resource(crate::ui_host::loading_screen::EntryCover::default());
     world.insert_resource(roster_named("Onehunter", 1));
     world.insert_resource(super::PendingEntryUiLoad);
 
     // Covered frames 1 and 2: the cover has not presented yet.
     for frame in 1..=2 {
         world
-            .resource_mut::<crate::glue::loading_screen::EntryCover>()
+            .resource_mut::<crate::ui_host::loading_screen::EntryCover>()
             .tick(true);
-        super::lifecycle::run_pending_entry_load(&mut world);
+        crate::game_start::run_pending_start(&mut world);
         assert_eq!(
             probe_saw(&world),
             None,
@@ -753,9 +774,9 @@ fn the_entry_load_waits_for_the_cover_to_present() {
     }
     // Covered frame 3: two cover renders have committed, so the load runs.
     world
-        .resource_mut::<crate::glue::loading_screen::EntryCover>()
+        .resource_mut::<crate::ui_host::loading_screen::EntryCover>()
         .tick(true);
-    super::lifecycle::run_pending_entry_load(&mut world);
+    crate::game_start::run_pending_start(&mut world);
     assert_eq!(
         probe_saw(&world).as_deref(),
         Some("Onehunter"),
@@ -782,11 +803,11 @@ fn no_cover_means_the_entry_load_runs_at_once() {
     world.insert_resource(State::new(
         benilla_session::char_select::ClientState::InWorld,
     ));
-    world.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+    world.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
     world.insert_resource(roster_named("Onehunter", 1));
     world.insert_resource(super::PendingEntryUiLoad);
 
-    super::lifecycle::run_pending_entry_load(&mut world);
+    crate::game_start::run_pending_start(&mut world);
     assert_eq!(
         probe_saw(&world).as_deref(),
         Some("Onehunter"),
@@ -813,16 +834,16 @@ fn the_entry_load_owes_the_login_to_the_next_pass() {
         world.insert_resource(State::new(
             benilla_session::char_select::ClientState::InWorld,
         ));
-        world.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+        world.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
         world.insert_resource(roster_named("Onehunter", 7));
         world.insert_resource(benilla_session::net::CharPick(tx.into()));
-        world.init_resource::<crate::host::account_data::AccountData>();
-        world.init_resource::<crate::host::account_data::ActiveCharacter>();
+        world.init_resource::<crate::runtime::account_data::AccountData>();
+        world.init_resource::<crate::runtime::account_data::ActiveCharacter>();
         world.insert_resource(super::PendingEntryUiLoad);
 
         // The load's own pass sends nothing.
-        super::lifecycle::send_owed_login(&mut world);
-        super::lifecycle::run_pending_entry_load(&mut world);
+        crate::game_start::send_owed_login(&mut world);
+        crate::game_start::run_pending_start(&mut world);
         assert_eq!(
             probe_saw(&world).as_deref(),
             Some("Onehunter"),
@@ -831,7 +852,7 @@ fn the_entry_load_owes_the_login_to_the_next_pass() {
         assert!(rx.try_recv().is_err(), "no login on the load's own pass");
         assert_eq!(
             world
-                .resource::<crate::host::account_data::ActiveCharacter>()
+                .resource::<crate::runtime::account_data::ActiveCharacter>()
                 .0,
             7,
             "the character's scope opened ahead of the UI"
@@ -842,7 +863,7 @@ fn the_entry_load_owes_the_login_to_the_next_pass() {
             ));
         }
         // The next pass.
-        super::lifecycle::send_owed_login(&mut world);
+        crate::game_start::send_owed_login(&mut world);
         let sent: Vec<_> = rx
             .try_iter()
             .map(|r: benilla_session::net::CharRequest| match r {
@@ -869,15 +890,15 @@ fn leaving_inside_the_deferral_window_drops_the_load_and_writes_nothing() {
     world.insert_resource(State::new(
         benilla_session::char_select::ClientState::InWorld,
     ));
-    world.insert_resource(crate::glue::loading_screen::LoadingScreen::test_covering());
+    world.insert_resource(crate::ui_host::loading_screen::LoadingScreen::test_covering());
     world.insert_resource(roster_named("Onehunter", 1));
-    world.insert_resource(crate::glue::loading_screen::EntryCover::default());
+    world.insert_resource(crate::ui_host::loading_screen::EntryCover::default());
     world.insert_resource(super::PendingEntryUiLoad);
 
     world
-        .resource_mut::<crate::glue::loading_screen::EntryCover>()
+        .resource_mut::<crate::ui_host::loading_screen::EntryCover>()
         .tick(true);
-    super::lifecycle::run_pending_entry_load(&mut world); // covered frame 1: still pending
+    crate::game_start::run_pending_start(&mut world); // covered frame 1: still pending
     log_out(&mut world);
 
     assert_eq!(probe_saw(&world), None, "no UI ever loaded");
@@ -885,7 +906,7 @@ fn leaving_inside_the_deferral_window_drops_the_load_and_writes_nothing() {
         world.get_resource::<super::PendingEntryUiLoad>().is_none(),
         "the latch died with the session — it must not fire on the glue"
     );
-    let flat = crate::host::local_state::saved_variables_path()
+    let flat = crate::runtime::local_state::saved_variables_path()
         .expect("hermetic home resolves the flat saved path");
     assert!(
         !flat.exists(),
@@ -909,26 +930,26 @@ fn player_login_fires_once_at_the_first_world_entry_ahead_of_entering_world() {
     let (tmp, _c, _h) = hermetic_probe("login_edge");
 
     let mut app = App::new();
-    app.add_plugins(crate::windows::unit::UiUnitPlugin);
-    app.init_resource::<super::AddOnIdentity>();
-    app.init_resource::<crate::windows::minimap::MinimapZoom>();
-    app.init_resource::<super::ReloadUiPending>();
+    app.add_plugins(crate::frames::unit::UiUnitPlugin);
+    app.init_resource::<crate::frames::lifecycle::AddOnIdentity>();
+    app.init_resource::<crate::frames::minimap::MinimapZoom>();
+    app.init_resource::<crate::frames::lifecycle::ReloadUiPending>();
     app.init_resource::<crate::target::Selection>();
     app.init_resource::<crate::units::names::NameCache>();
     let (tx, _rx) = crossbeam_channel::unbounded();
     app.insert_resource(benilla_session::net::NetCommands(tx));
     app.init_resource::<benilla_session::net::Reputations>();
-    app.init_resource::<crate::windows::party::GroupState>();
-    app.init_resource::<crate::windows::chat::ChatLog>();
-    app.init_resource::<crate::windows::guild::GuildState>();
-    app.init_resource::<crate::windows::guild::GuildCache>();
+    app.init_resource::<crate::frames::party::GroupState>();
+    app.init_resource::<crate::frames::chat::ChatLog>();
+    app.init_resource::<crate::frames::guild::GuildState>();
+    app.init_resource::<crate::frames::guild::GuildCache>();
     app.add_message::<crate::units::creature_anim::SwingImpact>();
     app.add_message::<crate::units::creature_anim::UnansweredHit>();
     app.insert_resource(State::new(
         benilla_session::char_select::ClientState::InWorld,
     ));
-    super::setup_script(app.world_mut());
-    super::install_boot_vm(app.world_mut());
+    crate::frames::lifecycle::setup_script(app.world_mut());
+    crate::frames::lifecycle::install_boot_vm(app.world_mut());
     {
         let mut script = app
             .world_mut()
@@ -976,7 +997,7 @@ fn player_login_fires_once_at_the_first_world_entry_ahead_of_entering_world() {
         seen(&app).is_empty(),
         "the entry runs at the create's step, not by frame"
     );
-    crate::windows::unit::world_entry(app.world_mut());
+    crate::frames::unit::world_entry(app.world_mut());
     assert_eq!(seen(&app), ["PLAYER_LOGIN", "PLAYER_ENTERING_WORLD"]);
     assert_eq!(
         app.world()
@@ -990,7 +1011,7 @@ fn player_login_fires_once_at_the_first_world_entry_ahead_of_entering_world() {
     app.world_mut().despawn(me);
     app.update();
     spawn(&mut app);
-    crate::windows::unit::world_entry(app.world_mut());
+    crate::frames::unit::world_entry(app.world_mut());
     assert_eq!(
         seen(&app),
         [
@@ -1015,23 +1036,23 @@ fn the_login_one_shots_wait_for_the_in_game_ui() {
     let (tmp, _c, _h) = hermetic_probe("oneshot");
 
     let mut app = App::new();
-    app.add_plugins(crate::windows::unit::UiUnitPlugin);
-    app.init_resource::<super::AddOnIdentity>();
-    app.init_resource::<crate::windows::minimap::MinimapZoom>();
-    app.init_resource::<super::ReloadUiPending>();
+    app.add_plugins(crate::frames::unit::UiUnitPlugin);
+    app.init_resource::<crate::frames::lifecycle::AddOnIdentity>();
+    app.init_resource::<crate::frames::minimap::MinimapZoom>();
+    app.init_resource::<crate::frames::lifecycle::ReloadUiPending>();
     app.init_resource::<crate::target::Selection>();
     app.init_resource::<crate::units::names::NameCache>();
     let (tx, _rx) = crossbeam_channel::unbounded();
     app.insert_resource(benilla_session::net::NetCommands(tx));
     app.init_resource::<benilla_session::net::Reputations>();
-    app.init_resource::<crate::windows::party::GroupState>();
-    app.init_resource::<crate::windows::chat::ChatLog>();
-    app.init_resource::<crate::windows::guild::GuildState>();
-    app.init_resource::<crate::windows::guild::GuildCache>();
+    app.init_resource::<crate::frames::party::GroupState>();
+    app.init_resource::<crate::frames::chat::ChatLog>();
+    app.init_resource::<crate::frames::guild::GuildState>();
+    app.init_resource::<crate::frames::guild::GuildCache>();
     app.add_message::<crate::units::creature_anim::SwingImpact>();
     app.add_message::<crate::units::creature_anim::UnansweredHit>();
-    super::setup_script(app.world_mut());
-    super::install_boot_vm(app.world_mut());
+    crate::frames::lifecycle::setup_script(app.world_mut());
+    crate::frames::lifecycle::install_boot_vm(app.world_mut());
 
     // A frame registered as FrameXML registers, in the VM that exists before the entry load.
     app.world()
@@ -1112,7 +1133,7 @@ fn an_addon_that_fails_to_load_without_raising_is_readable_in_the_error_log() {
     .expect("toc");
     // …and no such file is written.
     let mut world = booted_world();
-    world.init_resource::<crate::windows::chat::ChatLog>();
+    world.init_resource::<crate::frames::chat::ChatLog>();
 
     log_in_as(&mut world, "Onehunter", 1);
 
@@ -1172,7 +1193,7 @@ fn an_addon_that_fails_to_load_without_raising_is_readable_in_the_error_log() {
     // stamped `M/D HH:MM:SS.mmm` and ended `\r\n`: the add-on's banner, its toc's, then each miss
     // by its arm. The clean core and probe add nothing.
     let lines = world
-        .resource::<crate::windows::chat::ChatLog>()
+        .resource::<crate::frames::chat::ChatLog>()
         .pending_lines();
     assert!(
         !lines.iter().any(|l| l.contains("AaMissing")),
@@ -1261,7 +1282,7 @@ fn place_a_window(world: &mut World) {
 
 /// The `layout-local.txt` the shutdown left for this character.
 fn layout_cache(character: &str) -> Option<String> {
-    let dir = crate::host::local_state::character_dir(ACCOUNT, "Realm", character)?;
+    let dir = crate::runtime::local_state::character_dir(ACCOUNT, "Realm", character)?;
     std::fs::read_to_string(dir.join("layout-local.txt")).ok()
 }
 
@@ -1437,7 +1458,7 @@ fn a_clean_world_entry_raises_only_the_warnings_we_have_named() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (_tmp, _c, _h) = hermetic_probe("clean-entry-warnings");
     let mut world = booted_world();
-    world.init_resource::<crate::windows::chat::ChatLog>();
+    world.init_resource::<crate::frames::chat::ChatLog>();
     log_in_as(&mut world, "Onehunter", 1);
     let script = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
@@ -1462,9 +1483,9 @@ fn a_clean_world_entry_raises_only_the_warnings_we_have_named() {
 
 // ─────────────────── The predicate every in-world feed runs on ───────────────────
 
-/// The UI is up only in `InWorld` with no [`super::lifecycle::PendingEntryUiLoad`]: the latch is
-/// armed at `OnEnter(InWorld)`, a frame after `apply_net_updates` drains `Connected` and the login
-/// burst, so for that one frame the wire is in-world while the VM is still the boot one.
+/// The UI is up only in `InWorld` with no [`crate::ui_host::script::PendingEntryUiLoad`]: the latch
+/// is armed at `OnEnter(InWorld)`, a frame after `apply_net_updates` drains `Connected` and the
+/// login burst, so for that one frame the wire is in-world while the VM is still the boot one.
 #[test]
 fn the_ui_is_not_up_in_the_frame_between_the_wire_and_the_state() {
     let mut world = World::new();
@@ -1505,7 +1526,7 @@ fn the_ui_is_not_up_in_the_frame_between_the_wire_and_the_state() {
 fn run_ingame_ui_up(world: &mut World) -> bool {
     use bevy::ecs::system::RunSystemOnce;
     world
-        .run_system_once(super::lifecycle::ingame_ui_up)
+        .run_system_once(crate::ui_host::script::ingame_ui_up)
         .expect("the condition runs")
 }
 
@@ -1528,7 +1549,7 @@ MapProbeZones = table.getn({ GetMapZones(1) })
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_addon("mapcatalog", "MapProbe", MAP_PROBE_TOC, MAP_PROBE_LUA);
     let mut world = booted_world();
-    world.insert_resource(crate::windows::world_map::WorldMapCatalogRes(
+    world.insert_resource(crate::frames::world_map::WorldMapCatalogRes(
         benilla_ui::script::WorldMapCatalog {
             continents: vec![benilla_ui::script::WorldMapContinentView {
                 name: "Kalimdor".into(),
@@ -1630,7 +1651,7 @@ JoinProbe.lua
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_addon("joinprobe", "JoinProbe", TOC, LUA);
     let mut world = booted_world();
-    world.insert_resource(crate::windows::chat::ChannelState {
+    world.insert_resource(crate::frames::chat::ChannelState {
         channels: benilla_formats::ChatChannelsCatalog::from_rows(vec![
             // Row 1 as `ChatChannels.dbc` has it: auto-joined, its `%s` the zone's name.
             benilla_formats::ChatChannelRow {
@@ -1682,7 +1703,7 @@ end)
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_addon("loadjoin", "LoadJoin", TOC, LUA);
     let mut world = booted_world();
-    world.init_resource::<crate::windows::chat::ChannelState>();
+    world.init_resource::<crate::frames::chat::ChannelState>();
     let (tx, rx) = crossbeam_channel::unbounded();
     world.insert_resource(benilla_session::net::NetCommands(tx));
 
@@ -1762,9 +1783,9 @@ ScreenProbeHeight = GetScreenHeight()
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// [`super::seat_from_roster`]'s `"player"` push is replaced when the descriptor streams in, but
-/// `UnitName("player")` reads only the record seeded beside it, which neither a nameless snapshot
-/// nor a despawn clears, as the reference never clears.
+/// [`crate::frames::lifecycle::seat_from_roster`]'s `"player"` push is replaced when the descriptor
+/// streams in, but `UnitName("player")` reads only the record seeded beside it, which neither a
+/// nameless snapshot nor a despawn clears, as the reference never clears.
 #[test]
 fn the_entry_load_seeds_a_record_the_feed_cannot_take_away() {
     let _l = ENV_LOCK
@@ -1910,17 +1931,19 @@ fn a_sliced_entry_load_spreads_over_frames_under_its_latch() {
     world.insert_resource(State::new(
         benilla_session::char_select::ClientState::InWorld,
     ));
-    world.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+    world.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
     world.insert_resource(roster_named("Onehunter", 7));
     world.insert_resource(benilla_session::net::CharPick(tx.into()));
-    world.init_resource::<crate::host::account_data::ActiveCharacter>();
+    world.init_resource::<crate::runtime::account_data::ActiveCharacter>();
     world.insert_resource(super::PendingEntryUiLoad);
     // A zero budget: one step a frame.
-    world.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::ZERO));
+    world.insert_resource(crate::frames::lifecycle::EntryLoadSlice(
+        std::time::Duration::ZERO,
+    ));
 
     let mut progress = Vec::new();
     loop {
-        super::lifecycle::run_pending_entry_load(&mut world);
+        crate::game_start::run_pending_start(&mut world);
         if world.get_resource::<super::PendingEntryUiLoad>().is_none() {
             break;
         }
@@ -1970,7 +1993,7 @@ fn a_sliced_entry_load_spreads_over_frames_under_its_latch() {
         world.get_resource::<super::LoginOwed>(),
         Some(&super::LoginOwed(7))
     );
-    super::lifecycle::send_owed_login(&mut world);
+    crate::game_start::send_owed_login(&mut world);
     assert!(rx.try_recv().is_ok(), "the login goes on the next pass");
 
     drop(world);
@@ -1989,13 +2012,15 @@ fn leaving_the_world_mid_load_drops_the_load() {
     world.insert_resource(State::new(
         benilla_session::char_select::ClientState::InWorld,
     ));
-    world.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+    world.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
     world.insert_resource(roster_named("Onehunter", 7));
-    world.init_resource::<crate::host::account_data::ActiveCharacter>();
+    world.init_resource::<crate::runtime::account_data::ActiveCharacter>();
     world.insert_resource(super::PendingEntryUiLoad);
-    world.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::ZERO));
+    world.insert_resource(crate::frames::lifecycle::EntryLoadSlice(
+        std::time::Duration::ZERO,
+    ));
 
-    super::lifecycle::run_pending_entry_load(&mut world);
+    crate::game_start::run_pending_start(&mut world);
     assert!(
         world.get_resource::<super::UiLoadProgress>().is_some(),
         "the load is between slices"
@@ -2003,7 +2028,7 @@ fn leaving_the_world_mid_load_drops_the_load() {
     world.insert_resource(State::new(
         benilla_session::char_select::ClientState::CharSelect,
     ));
-    super::lifecycle::run_pending_entry_load(&mut world);
+    crate::game_start::run_pending_start(&mut world);
     assert!(world.get_resource::<super::PendingEntryUiLoad>().is_none());
     assert!(world.get_resource::<super::UiLoadProgress>().is_none());
     assert!(world
@@ -2042,15 +2067,17 @@ fn a_sliced_reload_raises_the_screen_and_holds_the_loop_until_its_ui_is_up() {
     world
         .non_send_resource_mut::<benilla_ui::script::UiScript>()
         .set_logging_flags(true, false);
-    world.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+    world.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
     world.insert_resource(benilla_world::world_map::CurrentMap(530));
-    world.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::ZERO));
+    world.insert_resource(crate::frames::lifecycle::EntryLoadSlice(
+        std::time::Duration::ZERO,
+    ));
 
     reload(
         &mut world,
         benilla_session::char_select::ClientState::InWorld,
     );
-    let screen = world.resource::<crate::glue::loading_screen::LoadingScreen>();
+    let screen = world.resource::<crate::ui_host::loading_screen::LoadingScreen>();
     assert!(screen.covering(), "the screen is up over the reload");
     assert_eq!(screen.map(), Some(530), "over the current map");
     assert_eq!(
@@ -2076,14 +2103,20 @@ fn a_sliced_reload_raises_the_screen_and_holds_the_loop_until_its_ui_is_up() {
                 .is_none(),
             "between slices the new VM is out of the world"
         );
-        assert!(!super::lifecycle::ingame_ui_up_in(&world), "the feeds wait");
-        super::lifecycle::continue_reload_load(&mut world);
+        assert!(
+            !crate::ui_host::script::ingame_ui_up_in(&world),
+            "the feeds wait"
+        );
+        crate::frames::lifecycle::continue_reload_load(&mut world);
         slices += 1;
         assert!(slices < 100_000, "the load ends");
     }
     assert!(slices > 2, "the load spread over frames: {slices}");
     assert!(world.get_resource::<super::UiLoadProgress>().is_none());
-    assert!(super::lifecycle::ingame_ui_up_in(&world), "the UI is up");
+    assert!(
+        crate::ui_host::script::ingame_ui_up_in(&world),
+        "the UI is up"
+    );
     let script = world.non_send_resource::<benilla_ui::script::UiScript>();
     assert_ne!(script.session(), first_session, "a fresh VM");
     assert_eq!(
@@ -2110,12 +2143,14 @@ fn a_session_ending_mid_reload_drops_the_load_and_releases_the_loop() {
         benilla_session::char_select::ClientState::InWorld,
     ));
     log_in_as(&mut world, "Onehunter", 1);
-    world.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::ZERO));
+    world.insert_resource(crate::frames::lifecycle::EntryLoadSlice(
+        std::time::Duration::ZERO,
+    ));
     reload(
         &mut world,
         benilla_session::char_select::ClientState::InWorld,
     );
-    super::lifecycle::continue_reload_load(&mut world);
+    crate::frames::lifecycle::continue_reload_load(&mut world);
     assert!(world
         .get_resource::<crate::game_loop::UiInitInFlight>()
         .is_some());
