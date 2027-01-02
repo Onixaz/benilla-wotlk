@@ -628,6 +628,23 @@ mod tests {
             assert_eq!(ask(&typed(PLAYER, &[])), up, "a living player");
         }
 
+        /// A word of both the plain unit and the ally corpse bit (Gan'jo's Resurrection, 51035,
+        /// `Targets 0x8002`) binds any dead unit: the plain bit's leg clears both (`0x80bfed`).
+        #[test]
+        fn the_plain_unit_word_clears_the_corpse_word_of_a_dead_unit() {
+            let revive = spell_at(0x8002, 0);
+            let ask = |template, health| {
+                let unit = typed(CREATURE, &[(TEMPLATE, template), (HEALTH, health)]);
+                press(&revive, &unit, false, false)
+            };
+            assert_eq!(ask(1, 0), CastWireTarget::Unit(THEM), "a dead friend");
+            assert_eq!(ask(2, 0), CastWireTarget::Unit(THEM), "a dead enemy");
+            assert!(
+                matches!(ask(1, 100), CastWireTarget::Targeting(_)),
+                "a living unit leaves the corpse word"
+            );
+        }
+
         /// The enemy corpse word takes a dead player the caster cannot assist, and nothing else
         /// (`0x80c06f`-`0x80c096`).
         #[test]

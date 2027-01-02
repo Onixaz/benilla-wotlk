@@ -48,6 +48,13 @@ const UNIT_FLAG_IMMUNE_TO_PC: u32 = 0x0000_0100;
 /// unit (`0x80bfae`, `0x80bfba`; hover `0x803ca1`, `0x803cad`).
 const ATTR_EX3_UNIT_IGNORES_IMMUNE: u32 = 0x1000_0000;
 const ATTR_EX5_UNIT_IGNORES_IMMUNE: u32 = 0x0020_0000;
+
+/// Whether the plain unit word of `def` takes a unit immune to players (`0x80bfae`, `0x80bfba`).
+pub(super) fn takes_immune_unit(def: &SpellDisplay) -> bool {
+    def.attributes_ex3 & ATTR_EX3_UNIT_IGNORES_IMMUNE != 0
+        || def.attributes_ex5 & ATTR_EX5_UNIT_IGNORES_IMMUNE != 0
+}
+
 /// The corpse words, `0x8600`: the target bind's dead-unit gate lets a dead unit through for any of
 /// them.
 pub(super) const CORPSE_WORD_BITS: u32 = TF_CORPSE_ENEMY | TF_EXPLICIT_GATE | TF_CORPSE_ALLY;
@@ -718,12 +725,13 @@ fn clear_satisfied_bits(
     // Bit 1 has no relation check. A dead unit's bind clears bit 10; the gate refuses a living
     // unit under that word before it gets here.
     let immune = fields.is_some_and(|f| f.unit_flags() & UNIT_FLAG_IMMUNE_TO_PC != 0)
-        && !def.is_some_and(|d| {
-            d.attributes_ex3 & ATTR_EX3_UNIT_IGNORES_IMMUNE != 0
-                || d.attributes_ex5 & ATTR_EX5_UNIT_IGNORES_IMMUNE != 0
-        });
+        && !def.is_some_and(takes_immune_unit);
     if word & TF_UNIT != 0 && !immune {
         word &= !TF_UNIT;
+        // A dead unit bound by the plain word leaves no corpse word (`0x80bfed`).
+        if dead {
+            word &= !CORPSE_WORD_BITS;
+        }
     }
     if word & TF_EXPLICIT_GATE != 0 && dead {
         word &= !TF_EXPLICIT_GATE;
