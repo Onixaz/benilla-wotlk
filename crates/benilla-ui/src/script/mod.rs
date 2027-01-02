@@ -376,6 +376,7 @@ pub use combat_log::{
     CombatLogEntry, CombatLogEvent, CombatLogInfo, CombatLogItem, CombatLogSpell, CombatLogStore,
     CombatLogUnit, Damage, Drain, Heal, Miss, MissType, OBJECT_NONE, RETENTION_CVAR,
 };
+pub use container::player_array_bag;
 pub use container::{
     BagAutoStore, ContainerMove, ContainerSlot, ContainerState, CursorWrite, EnchantConditionTest,
     EnchantConditionView, EnchantRequirementView, EnchantView, PendingWrap, PetitionSlotView,

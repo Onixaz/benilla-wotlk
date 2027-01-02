@@ -700,7 +700,7 @@ pub(crate) fn split_container_item(
     slot: u32,
     count: i64,
 ) -> bool {
-    let Some(s) = super::container::index_slot(model, bag, slot) else {
+    let Some(s) = super::container::acting_slot(model, bag, slot) else {
         return false;
     };
     if s.item_id == 0

@@ -1153,6 +1153,11 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 return Ok(MultiValue::new());
             };
             let bag = i64::from(super::binding_abi::ftol(bag));
+            // The tooltip resolves its own bags, none of them the player's slot array
+            // (`0x62f4a1`-`0x62f4b1`): such a bag answers nothing.
+            if crate::script::container::player_array_bag(bag) {
+                return Ok(MultiValue::new());
+            }
             let slot = super::binding_abi::ftol(slot) as u32;
             let h = frame_handle_of(lua, &this)?;
             let (item_id, count, cooldown, inst, repair_cost) = {

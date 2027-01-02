@@ -259,7 +259,9 @@ impl ContainerLive<'_, '_> {
 
     /// The item guid in 1-based slot `slot` of container `bag`, 0 for none. By Lua index, the
     /// bank's slots (player slots 39-66) hold no item without a banker set: the slot's item read
-    /// (`0x754390`) refuses our player's bank bands then (`0x75439c`-`0x7543ba`).
+    /// (`0x754390`) refuses our player's bank bands then (`0x75439c`-`0x7543ba`). A player-array
+    /// bag reads player slot `slot - 1` of the 150 (`0x5d746f`), under the same gate for its bank
+    /// bands, 39-66 and 67-73.
     fn slot_guid(
         &self,
         me: &ObjectFields,
@@ -270,6 +272,14 @@ impl ContainerLive<'_, '_> {
     ) -> u64 {
         if read == BagRead::Index && bag == BANK_CONTAINER && !lent.banker {
             return 0;
+        }
+        if read == BagRead::Index && benilla_ui::script::player_array_bag(bag) {
+            return slot
+                .checked_sub(1)
+                .and_then(|j| u8::try_from(j).ok())
+                .filter(|j| lent.banker || !(39..=73).contains(j))
+                .and_then(|j| me.player_slot(j))
+                .unwrap_or(0);
         }
         slot.checked_sub(1)
             .and_then(|j| {

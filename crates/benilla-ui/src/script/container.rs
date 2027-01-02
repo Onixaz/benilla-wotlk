@@ -220,6 +220,24 @@ pub(crate) fn live_slot(model: &super::Model, bag: i64, slot: u32) -> Option<Con
     }
 }
 
+/// Whether Lua bag `bag` names the player's own slot array to the bag slot resolver (`0x5d7380`):
+/// -3 (the second case of the table at `0x5d748c`) and every id below -4 (`0x5d7401`) read player
+/// slot `slot - 1` as it is (`0x5d746f`), within the array's 150 slots (`0x5d747e`). `i32::MIN` is
+/// not one: its `bag - 1` wraps to `i32::MAX`, past the bags (`0x5d73d7`, `0x5d742e`).
+pub fn player_array_bag(bag: i64) -> bool {
+    bag == -3 || (bag < -4 && bag > i64::from(i32::MIN))
+}
+
+/// A slot as the verbs that pick up, split or use its item read it: [`index_slot`], but empty for
+/// a player-array bag ([`player_array_bag`]). 12340 acts on that player slot's item; here the moves
+/// and uses have no position for it, so these verbs find the slot empty, as before.
+pub(crate) fn acting_slot(model: &super::Model, bag: i64, slot: u32) -> Option<ContainerSlot> {
+    if player_array_bag(bag) {
+        return None;
+    }
+    index_slot(model, bag, slot)
+}
+
 /// The `(bag, slot)` pair of the container bindings, read by 12340's shared helper (`0x5d73a0`)
 /// after each binding's own `is-number` tests, which raise its usage error: both `_ftol2`
 /// (`0x5d73ca`, `0x5d73e2`). The bag is compared signed; the slot's 32 bits go on as they are, so a
@@ -482,7 +500,7 @@ pub(super) fn bag_slot_locked(
 
 /// The slot's item taken with no item and no virtual item held (`0x5d8110`-`0x5d822f`): an empty slot does nothing; a targeting cursor stops (`0x5d811f`); repair mode repairs the item (`0x5d812c`); an armed gift wrap wraps it (`0x5d81e1`); else an unlocked item goes up through the setter and locks (`0x5d8208`, `0x5d8228`, `0x5d822f`).
 fn take_slot_item(model: &mut crate::script::ModelGuard<'_>, bag: i64, slot: u32) {
-    let Some(s) = index_slot(model, bag, slot).filter(|s| s.item_id != 0) else {
+    let Some(s) = acting_slot(model, bag, slot).filter(|s| s.item_id != 0) else {
         return;
     };
     if super::spellbook::targeting().active {
@@ -570,7 +588,7 @@ pub(super) fn pickup_container_item(
         }
         Some(CursorPayload::Item(held)) => {
             // A locked item in the slot refuses the swap, the cursor as it was (`0x5d82a4`).
-            let refused = index_slot(model, bag, slot)
+            let refused = acting_slot(model, bag, slot)
                 .is_some_and(|d| d.item_id != 0 && bag_slot_locked(model, bag, slot, &d));
             if refused {
                 return;
@@ -1058,7 +1076,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 cursor::clear_cursor(&mut model);
                 // The item lookup and its lock test (`0x5d86fc`, `0x5d8713`): an empty or locked slot
                 // returns before every arm.
-                let Some(s) = index_slot(&model, bag, slot) else {
+                let Some(s) = acting_slot(&model, bag, slot) else {
                     return Ok(());
                 };
                 if bag_slot_locked(&model, bag, slot, &s) {
