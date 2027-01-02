@@ -738,6 +738,10 @@ pub(crate) fn update_dynamic(world: &mut World) {
     let any = crate::ui_script::live::lend_world(world, &mut script, |script| {
         let mut any = false;
         for index in dynamic {
+            // A handler the earlier macro's signal ran may have unlinked this one (`0x5673fd`-`0x567407`); 12340 walks the live list (`0x566692`-`0x566698`).
+            if !bound.is_dynamic(index) {
+                continue;
+            }
             if resolve_staged(script, &mut bound, index) {
                 // The signal's handlers read the records, so the World holds them again.
                 crate::ui_script::safe_world::with_world(|world| {

@@ -1271,10 +1271,12 @@ fn apply_one(
             ScriptCall::UseInventoryItem(id) => appliers.p5().use_inventory_item(ui.0, id),
             ScriptCall::UseItemAt { bag, slot, at } => {
                 let cast = appliers.p3();
-                let aim =
+                if let Some(aim) =
                     cast.targeting
-                        .aim(&cast.tokens, &at, crate::ui_unit::VmUnits::of(script));
-                appliers.p5().use_item_at(ui.0, bag, slot, aim);
+                        .aim(&cast.tokens, &at, crate::ui_unit::VmUnits::of(script))
+                {
+                    appliers.p5().use_item_at(ui.0, bag, slot, aim);
+                }
             }
             ScriptCall::EquipItem { bag, slot, dst } => {
                 appliers.p5().equip_item(ui.0, bag, slot, dst);

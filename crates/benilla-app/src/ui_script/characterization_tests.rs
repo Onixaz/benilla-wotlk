@@ -10531,6 +10531,58 @@ fn a_macro_target_change_with_no_line_signal_its_slots() {
     assert_eq!(slot_signals(&rig.take()), vec!["ACTIONBAR_SLOT_CHANGED 1"]);
 }
 
+/// A token the resolver refuses (`0x60b021`) makes the cast verb return at once (`0x540383`-`0x540385`): no error line and no cast sent, not a cast at the locked target's place.
+#[test]
+fn bug_a_cast_at_a_refused_token_casts_nothing() {
+    let Some((mut rig, rx)) = Rig::login_tapped(vec![book(&[FIREBALL_1])], &macro_self_fields())
+    else {
+        return;
+    };
+    lua(
+        &mut rig,
+        "CAST_ERR = {} local f = CreateFrame('Frame') \
+         f:RegisterEvent('UI_ERROR_MESSAGE') \
+         f:SetScript('OnEvent', function(_, _, m) CAST_ERR[#CAST_ERR + 1] = m end)",
+    );
+    let casts = |rig: &mut Rig, unit: &str| {
+        rx.try_iter().for_each(drop);
+        lua(rig, &format!("CastSpellByName('Fireball', '{unit}')"));
+        rig.run(1);
+        let sent = rx
+            .try_iter()
+            .filter(|c| matches!(c, crate::net::ClientCommand::CastSpell { .. }))
+            .count();
+        let errors = answer(rig, "return table.concat(CAST_ERR, '|')");
+        (sent, errors)
+    };
+    assert_eq!(casts(&mut rig, "targettarget"), (0, String::new()));
+    assert_eq!(casts(&mut rig, "focustarget"), (0, String::new()));
+}
+
+/// The dynamic pass walks the live list (`0x566692`-`0x566698`): a macro a handler unlinks with `SetMacroSpell` (`0x5673fd`-`0x567407`) during an earlier macro's slot signal is not resolved, so the spell it set stays.
+#[test]
+fn a_macro_unlinked_by_an_earlier_signal_in_the_pass_keeps_its_set_spell() {
+    let Some(mut rig) = option_rig(&[FIREBALL_1, FROSTBOLT_1]) else {
+        return;
+    };
+    let first = create_macro(&mut rig, "/cast [mod:shift] Fireball; Frostbolt");
+    let second = create_macro(&mut rig, "/cast [mod:shift] Fireball; Frostbolt");
+    set_macro_slots(&mut rig, &[(0, first), (1, second)]);
+    rig.run(2);
+    assert_eq!(macro_spell(&mut rig, first), "Frostbolt");
+    assert_eq!(macro_spell(&mut rig, second), "Frostbolt");
+    lua(
+        &mut rig,
+        "local f = CreateFrame('Frame') f:RegisterEvent('ACTIONBAR_SLOT_CHANGED') \
+         f:SetScript('OnEvent', function(_, _, slot) \
+           if slot == 1 then SetMacroSpell(2, 'Frostbolt') end end)",
+    );
+    shift_key(&mut rig, true);
+    rig.run(1);
+    assert_eq!(macro_spell(&mut rig, first), "Fireball");
+    assert_eq!(macro_spell(&mut rig, second), "Frostbolt");
+}
+
 // ── The cast bar (#1281) ─────────────────────────────────────────────────────────────────────────
 
 /// `SMSG_SPELL_START` for our own cast of `spell_id` lasting `ms`.

@@ -477,16 +477,14 @@ impl CastTargeting<'_, '_> {
         ctx
     }
 
-    /// Resolve a cast verb's target where its call takes effect, after the calls before it
-    /// committed: the selection, the active player, or the unit a token names (`None`, nobody),
-    /// `vm` answering the focus and a name.
+    /// Resolve a cast verb's target where its call takes effect, after the calls before it committed: the selection, the active player, or the unit a token names (`None`, nobody); `None` when the token resolver refuses it (`0x60b021`), where the verb casts nothing.
     pub(crate) fn aim(
         &self,
         tokens: &crate::ui_unit::UnitTokens,
         at: &CastAt,
         vm: crate::ui_unit::VmUnits<'_>,
-    ) -> Aim {
-        match at {
+    ) -> Option<Aim> {
+        Some(match at {
             CastAt::Selection => Aim::Selection,
             CastAt::Player => Aim::Unit(self.self_guid.0.unwrap_or(0)),
             CastAt::Unit(token) => {
@@ -497,13 +495,13 @@ impl CastTargeting<'_, '_> {
                         Ok(Some(guid)) => guid,
                         Ok(None) if token.eq_ignore_ascii_case("none") => GUID_NONE,
                         Ok(None) => GUID_NOBODY,
-                        Err(()) => 0,
+                        Err(()) => return None,
                     }
                 };
                 Aim::Unit(guid)
             }
             CastAt::Guid(guid) => Aim::Unit(*guid),
-        }
+        })
     }
 }
 
