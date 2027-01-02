@@ -1412,14 +1412,7 @@ pub(crate) mod tests {
             ("Last", "benilla_world::ext_shadow::check_no_cascade_layers", "a check of the drawn frame, dev builds only"),
             ("Last", "benilla_world::ext_shadow::cover_late_views", "the renderer's own, no 12340 step"),
             ("Last", "benilla_world::particles::buffer::clear_effect_frame_flag", "the renderer's own, no 12340 step"),
-            ("OnEnter(InWorld)", "benilla_app::frames::minimap::init_game_mask", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: `0x52b7ce`"),
-            ("OnEnter(InWorld)", "benilla_app::game_world::area_trigger::arm_area_triggers", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: `0x6d2f70`"),
-            ("OnEnter(InWorld)", "benilla_app::sound::zone::reset_intro_cooldowns", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: `0x4055ec`"),
-            ("OnEnter(InWorld)", "benilla_app::spell::combo::clear_combo_points", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: `0x52b550`"),
-            ("OnEnter(InWorld)", "benilla_app::spell::mods::clear_on_world_enter", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: `0x8100e0`"),
-            ("OnEnter(InWorld)", "benilla_app::spell::swing_refusal::on_world_enter", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: the latch with the rest of the UI's game state"),
             ("OnEnter(InWorld)", "benilla_app::ui_host::script::lifecycle::arm_entry_ui_load", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: the UI load (`0x4db8f5`), which the glue idle runs once the cover has been drawn"),
-            ("OnEnter(InWorld)", "benilla_app::units::entities::seen_as::start_session_vision", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: `0x6e45f2`"),
             ("OnTransition { exited: InWorld, entered: InWorld }", "benilla_app::game_destroy::destroy_kept_game", "no 12340 step: an unattended run reconnects a lost link with its game still up, and its next entry destroys that game first (`0x406510`), ahead of the init's own steps"),
             ("PreUpdate", "benilla_app::dev::capture::probe_taxi::hold_w_post_land", "an instrument: a probe's key"),
             ("PreUpdate", "benilla_app::dev::capture::probes::act::fire_probe_key", "an instrument: a probe's key"),
@@ -2643,14 +2636,8 @@ pub(crate) mod tests {
             IdleHandler::Glue,
         ),
         ("::glue::login::to_select_on_auth", IdleHandler::Glue),
-        (
-            "::ui_host::script::lifecycle::send_owed_login",
-            IdleHandler::Glue,
-        ),
-        (
-            "::ui_host::script::lifecycle::run_pending_entry_load",
-            IdleHandler::Glue,
-        ),
+        ("::game_start::send_owed_login", IdleHandler::Glue),
+        ("::game_start::run_pending_start", IdleHandler::Glue),
         // The client idle (`0x403340`): the game time's tick at `0x40334a`, the zone update at
         // `0x403352`.
         ("::frames::minimap::tick_game_clock", IdleHandler::Client),
@@ -3465,7 +3452,7 @@ pub(crate) mod tests {
             benilla_session::char_select::ClientState::InWorld,
         ));
         world.insert_resource(crate::ui_host::script::PendingEntryUiLoad);
-        crate::ui_host::script::run_pending_entry_load(&mut world);
+        crate::game_start::run_pending_start(&mut world);
         assert_eq!(
             world.resource::<IdleList>().order(),
             [

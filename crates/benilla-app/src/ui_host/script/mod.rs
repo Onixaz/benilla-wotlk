@@ -495,19 +495,6 @@ impl Plugin for UiScriptPlugin {
                     .after(crate::runtime::cvars::CvarLoad)
                     .after(resolve_ui_scale),
             )
-            // The in-game UI loads on world entry, as the reference's does, once the loading cover
-            // has presented, so its ~0.5 s never stalls the cover's first frame.
-            .add_systems(
-                OnEnter(benilla_session::char_select::ClientState::InWorld),
-                lifecycle::arm_entry_ui_load,
-            )
-            .add_systems(
-                OnTransition {
-                    exited: benilla_session::char_select::ClientState::InWorld,
-                    entered: benilla_session::char_select::ClientState::InWorld,
-                },
-                crate::game_destroy::destroy_kept_game,
-            )
             // `init_` here and in `UiUnitPlugin`: either plugin may be built alone in a test.
             .init_resource::<LeavingWorldArmed>()
             .add_message::<WorldLeaveSweepMessage>()
@@ -523,17 +510,14 @@ impl Plugin for UiScriptPlugin {
             .init_resource::<ReloadEntry>()
             // The glue idle (`0x4dab40`), after the frame's packets: the alert, the native
             // login's news and the screen state's arm, each raise with the `World` lent; the
-            // status poll's screen move (`0x4dacd1`, `0x4dacf6`); then its world-entry leg, the login the last frame's load owes (`0x4db95a`), or the game
-            // init with the UI load (`0x4db8f5`), one per call. Exclusive edges on the VM.
-            // The world-entry load runs a slice a frame, so the loading screen repaints over it.
+            // status poll's screen move (`0x4dacd1`, `0x4dacf6`). Its world-entry leg is the game's
+            // start ([`crate::game_start`]).
             .init_resource::<lifecycle::EntryLoadSlice>()
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Glue),
                 (
                     glue_mgr::drive_glue_mgr,
                     crate::glue::login::to_select_on_auth,
-                    lifecycle::send_owed_login,
-                    lifecycle::run_pending_entry_load,
                 )
                     .chain(),
             )
@@ -596,20 +580,20 @@ impl Plugin for UiScriptPlugin {
 /// The session lifecycle: the VM's birth, identity, death and reload.
 mod lifecycle;
 pub(crate) use lifecycle::{
-    end_ui_session, fire_armed_player_login, ingame_ui_up, ingame_ui_up_in, resume_glue,
-    run_leave_world_sweep, run_pending_reload, setup_script, strings_vm, with_vm_out,
-    AddOnIdentity, LeavingWorldArmed, LoginOwed, PendingEntryUiLoad, ReloadEntry, ReloadUiPending,
-    UiLoadProgress, WorldLeaveSweepMessage,
+    arm_entry_ui_load, begin_entry_load, end_ui_session, entry_load_turn, fire_armed_player_login,
+    ingame_ui_up, ingame_ui_up_in, resume_glue, run_leave_world_sweep, run_pending_reload,
+    setup_script, strings_vm, with_vm_out, AddOnIdentity, EntryLoad, EntryLoaded,
+    LeavingWorldArmed, LoginOwed, PendingEntryUiLoad, ReloadEntry, ReloadUiPending, UiLoadProgress,
+    WorldLeaveSweepMessage,
 };
 // Test-only: other modules' tests consume these, and a plain re-export would warn unused.
+#[cfg(test)]
+pub(crate) use lifecycle::load_ingame_ui_on_world_entry;
 pub(crate) use lifecycle::shutdown_on_exit;
 #[cfg(test)]
 pub(crate) use lifecycle::{
-    finish_ui_load, initialize_game, install_boot_vm, is_emote_token_line, seat_from_roster,
-    shutdown_ui_state,
+    finish_ui_load, install_boot_vm, is_emote_token_line, seat_from_roster, shutdown_ui_state,
 };
-#[cfg(test)]
-pub(crate) use lifecycle::{load_ingame_ui_on_world_entry, run_pending_entry_load};
 
 /// `SetUIVisibility`'s flag (`[0xac80a8]`), which `TOGGLEUI` clears as it hides `UIParent`: each
 /// mark the world draws for the player tests it for itself. The client's own, so it outlives a VM.

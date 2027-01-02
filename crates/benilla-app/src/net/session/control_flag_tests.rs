@@ -367,7 +367,7 @@ fn a_game_start_regains_control_silently() {
     app.insert_non_send_resource(script);
     let world = app.world_mut();
     world.resource_mut::<ControlFlag>().0 = false;
-    crate::ui_host::script::initialize_game(world);
+    crate::game_start::initialize_game_ui(world);
     dispatch(
         world,
         vec![

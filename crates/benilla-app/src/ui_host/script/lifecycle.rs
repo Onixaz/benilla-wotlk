@@ -348,8 +348,8 @@ fn ui_wanted(world: &World) -> bool {
     !world.contains_resource::<crate::runtime::run_mode::CaptureMode>()
 }
 
-/// The world-entry UI load still owed: armed at `OnEnter(InWorld)`, run by
-/// [`run_pending_entry_load`] once the loading cover is on screen. `OnEnter(InWorld)` runs on the
+/// The world-entry UI load still owed: armed at `OnEnter(InWorld)`, due
+/// ([`entry_load_turn`]) once the loading cover is on screen. `OnEnter(InWorld)` runs on the
 /// frame that first presents the cover, so a load there would freeze the character screen for its
 /// whole duration. The wait is [`crate::glue::loading_screen::EntryCover`]'s, and the loading
 /// screen does not clear while this exists, so the reveal never precedes the UI.
@@ -427,21 +427,38 @@ pub(crate) fn ingame_ui_up_in(world: &World) -> bool {
             .is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld)
 }
 
-/// In the glue idle (`0x4dab40`, its init call `0x4db8f5`), which IDLE (`0x47f15b`) walks after the
-/// poll and behind the UI idle, so a pending reload ran earlier in the same walk: run the armed
-/// entry load once the cover has presented (`0x4db864`), at once when there is no cover (a capture
-/// booting straight `InWorld`), then owe the login to the next pass. It waits for
-/// no server: the character's account-data slots load when their times arrive, after the login
-/// (`0x6b9050`). Leaving the world first drops the latch unrun, and
-/// [`end_ui_session`] then skips the shutdown writes, so a UI-less VM never overwrites the saved
-/// files.
-pub(crate) fn run_pending_entry_load(world: &mut World) {
+/// Where a world entry's UI load stands this frame.
+pub(crate) enum EntryLoad {
+    /// Nothing for the game start to do: no entry armed, the loading cover not yet drawn, or more
+    /// files to run next frame.
+    Waiting,
+    /// The armed entry's turn: the game start's own steps, then [`begin_entry_load`].
+    Due { covering: bool },
+    /// The in-game UI is up.
+    Up(EntryLoaded),
+}
+
+/// A world entry's UI load once done: the login it owes, and its cost for the log.
+pub(crate) struct EntryLoaded {
+    pub(crate) login: Option<u64>,
+    pub(crate) covering: bool,
+    pub(crate) started: std::time::Instant,
+    pub(crate) slices: u32,
+}
+
+/// The world entry's UI load this frame, in the glue idle (`0x4dab40`), which IDLE (`0x47f15b`)
+/// walks after the poll and behind the UI idle, so a pending reload ran earlier in the same walk:
+/// a load in flight runs its next slice; an armed one is due once the cover has presented
+/// (`0x4db864`), at once when there is no cover (a capture booting straight `InWorld`). It waits
+/// for no server: the character's account-data slots load when their times arrive, after the login
+/// (`0x6b9050`). Leaving the world first drops the latch unrun, and [`end_ui_session`] then skips
+/// the shutdown writes, so a UI-less VM never overwrites the saved files.
+pub(crate) fn entry_load_turn(world: &mut World) -> EntryLoad {
     if let Some(load) = world.remove_non_send_resource::<EntryUiLoad>() {
-        continue_entry_load(world, load);
-        return;
+        return continue_entry_load(world, load);
     }
     if world.get_resource::<PendingEntryUiLoad>().is_none() {
-        return;
+        return EntryLoad::Waiting;
     }
     let in_world = *world
         .resource::<State<benilla_session::char_select::ClientState>>()
@@ -451,7 +468,7 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
         // Left the world before the load ran: nothing to build a UI for.
         world.remove_resource::<PendingEntryUiLoad>();
         unpark_boot_vm(world);
-        return;
+        return EntryLoad::Waiting;
     }
     let covering = world
         .get_resource::<crate::glue::loading_screen::LoadingScreen>()
@@ -461,37 +478,29 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
         .get_resource::<crate::glue::loading_screen::EntryCover>()
         .is_none_or(|c| c.presented())
     {
-        return;
+        return EntryLoad::Waiting;
     }
     world.remove_resource::<PendingEntryUiLoad>();
-    // The game init with the char-enum record (`0x4db8f5` -> `0x405540`): the character's
-    // account-data scope opens (`0x4055cf`), then the UI init loads the addons onto it. Its slots
-    // wait for the character's times, which only the login brings: their loads run then.
-    let pick = world
-        .get_resource::<benilla_session::char_select::Roster>()
-        .and_then(|r| r.pending_row().map(|row| (row.guid, row.name.clone())));
-    if let Some((guid, name)) = &pick {
-        crate::runtime::account_data::open_character_scope(world, *guid, name);
-    }
-    // The game init registers the zone sounds' idle then the water sounds' at 0.0 (`0x4055e7` ->
-    // `0x4c9bd7`, `0x4c9bdf` -> `0x4d2747`), before the UI init's UI idle; equal priorities run
-    // last-registered first (`0x4804f0`), so the water sounds run ahead of the zone sounds.
-    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::ZoneSounds);
-    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::WaterSounds);
-    initialize_game(world);
-    let login = pick.map(|(guid, _)| guid);
+    EntryLoad::Due { covering }
+}
+
+/// The due entry's UI load, with its first slice; `login` is the one it owes once done.
+pub(crate) fn begin_entry_load(world: &mut World, login: Option<u64>, covering: bool) -> EntryLoad {
     let started = std::time::Instant::now();
-    match begin_ingame_ui_load(world) {
-        Some(mut load) => {
-            load.login = login;
-            load.covering = covering;
-            load.started = started;
-            // Its slices run under the latch, as the wait before them did.
-            world.insert_resource(PendingEntryUiLoad);
-            continue_entry_load(world, load);
-        }
-        None => entry_load_done(world, login, covering, started, 0),
-    }
+    let Some(mut load) = begin_ingame_ui_load(world) else {
+        return EntryLoad::Up(EntryLoaded {
+            login,
+            covering,
+            started,
+            slices: 0,
+        });
+    };
+    load.login = login;
+    load.covering = covering;
+    load.started = started;
+    // Its slices run under the latch, as the wait before them did.
+    world.insert_resource(PendingEntryUiLoad);
+    continue_entry_load(world, load)
 }
 
 /// The world-entry UI load in flight between frames: the VM out of every feed's reach, as
@@ -545,7 +554,7 @@ fn release_ui_init(world: &mut World) {
 }
 
 /// One frame's slice of the world-entry UI load, then the next frame's turn, or its end.
-fn continue_entry_load(world: &mut World, mut load: EntryUiLoad) {
+fn continue_entry_load(world: &mut World, mut load: EntryUiLoad) -> EntryLoad {
     // The session closed under the load (its close drops the latch) or the world was left: the
     // half-built UI is dropped, and the close already skipped the shutdown writes.
     let in_world = world
@@ -555,86 +564,24 @@ fn continue_entry_load(world: &mut World, mut load: EntryUiLoad) {
         world.remove_resource::<PendingEntryUiLoad>();
         release_ui_init(world);
         info!("ui_script: the world was left during the in-game UI load — dropped");
-        return;
+        return EntryLoad::Waiting;
     }
     let budget = world.get_resource::<EntryLoadSlice>().map(|s| s.0);
     if !advance_ingame_ui_load(world, &mut load, budget) {
         hold_ui_init(world, &load, false);
         world.insert_resource(PendingEntryUiLoad);
         world.insert_non_send_resource(load);
-        return;
+        return EntryLoad::Waiting;
     }
     release_ui_init(world);
-    let (login, covering, started, slices) = (load.login, load.covering, load.started, load.slices);
-    finish_ingame_ui_load(world, load);
-    entry_load_done(world, login, covering, started, slices);
-}
-
-/// The world-entry load's end: the idles it registers, then the login owed to the next pass.
-fn entry_load_done(
-    world: &mut World,
-    login: Option<u64>,
-    covering: bool,
-    started: std::time::Instant,
-    slices: u32,
-) {
-    // The movement init registers the movement idle at 2.0 (`0x405662` -> `0x4015d3`), then the
-    // world entry the client idle after the UI init (`0x4055f6`, then `0x40566e`), so after a fresh
-    // login the client idle runs ahead of the UI idle.
-    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::Movement);
-    crate::game_loop::register_idle(world, crate::game_loop::IdleHandler::Client);
-    // The login on the next pass (`0x4db95a`): every packet of the session then lands in this UI.
-    if let Some(guid) = login {
-        world.insert_resource(LoginOwed(guid));
-    }
-    if benilla_assets::trace::enabled() {
-        benilla_assets::trace::line("ui", "in-game UI up");
-    }
-    // Every entry logs the load's cost, whether the cover hid it, the frames it spread over, and
-    // the session every `VmMemo` keys on.
-    info!(
-        "ui_script: in-game UI up in {:.0} ms over {slices} frame(s) (behind the cover: {}, vm session: {})",
-        started.elapsed().as_secs_f32() * 1000.0,
-        covering,
-        world
-            .get_non_send_resource::<UiScript>()
-            .map_or(0, UiScript::session),
-    );
-}
-
-/// The game init's UI half ahead of the UI init (`0x4055f6` -> `0x52b550`), at each world entry
-/// and never on a `/reload`: the party's (`0x52b7d8`), the battlefield's (`0x54e720`) and the
-/// dungeon finder's (`0x52b85a`) inits,
-/// and the UI's control given back (`0x52b8a0`), so a session that ended without it carries no
-/// loss into the next.
-pub(crate) fn initialize_game(world: &mut World) {
-    crate::frames::party::net::initialize_game(world);
-    crate::frames::lfg::initialize_game(world);
-    crate::frames::battlefield_score::initialize_game(world);
-    if let Some(mut control) = world.get_resource_mut::<benilla_session::net::ControlFlag>() {
-        control.0 = true;
-    }
-}
-
-/// In the glue idle (`0x4dab40`), ahead of the entry load: send the login the last frame's load
-/// owes (`0x4db909`-`0x4db95a`), still in the world it was loaded for; leaving the world drops it.
-pub(crate) fn send_owed_login(world: &mut World) {
-    let Some(LoginOwed(guid)) = world.remove_resource::<LoginOwed>() else {
-        return;
+    let loaded = EntryLoaded {
+        login: load.login,
+        covering: load.covering,
+        started: load.started,
+        slices: load.slices,
     };
-    let in_world = world
-        .get_resource::<State<benilla_session::char_select::ClientState>>()
-        .is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld);
-    if !in_world {
-        return;
-    }
-    info!("ui_script: the in-game UI is up — logging in");
-    if benilla_assets::trace::enabled() {
-        benilla_assets::trace::line("ui", "login owed by the UI load");
-    }
-    if let Some(pick) = world.get_resource::<benilla_session::net::CharPick>() {
-        let _ = pick.0.send(benilla_session::net::CharRequest::Enter(guid));
-    }
+    finish_ingame_ui_load(world, load);
+    EntryLoad::Up(loaded)
 }
 
 /// Seat the VM's screen size, display modes and text measurer for the load, under the current
@@ -671,7 +618,7 @@ fn seat_raster_seam_for_load(world: &mut World, script: &mut UiScript) {
 }
 
 /// The in-game UI load whole, in one call, for tests: the game slices it
-/// ([`run_pending_entry_load`], [`run_pending_reload`]).
+/// ([`entry_load_turn`], [`run_pending_reload`]).
 #[cfg(test)]
 pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     if let Some(mut load) = begin_ingame_ui_load(world) {
