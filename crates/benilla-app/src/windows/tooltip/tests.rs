@@ -3281,6 +3281,14 @@ fn the_unlimited_and_dual_range_cells_on_real_data() {
     assert!(v.dual_range);
     assert_eq!(v.range.as_deref(), Some("Enemy: 20 yd range"));
     assert_eq!(v.friendly_range.as_deref(), Some("Friendly: 40 yd range"));
+    // Shoot's row has an enemy minimum of 40 and no friendly one: the friendly line writes its 0,
+    // as the enemy minimum decides (`0x62429b`).
+    let v = view(53332);
+    assert_eq!(v.range.as_deref(), Some("Enemy: 40-150 yd range"));
+    assert_eq!(
+        v.friendly_range.as_deref(),
+        Some("Friendly: 0-150 yd range")
+    );
     // A row with one range is not split.
     let v = view(133);
     assert!(!v.dual_range);

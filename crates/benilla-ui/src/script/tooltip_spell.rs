@@ -400,9 +400,10 @@ fn render_spell_lines(
         {
             append_line(lua, this, (totems.clone(), WHITE), None, false)?;
         }
+        // The one requirement line that wraps (`0x624ad4`).
         if let Some(req) = v.requires_item.as_ref().filter(|_| !brief || !v.item_met) {
             let color = if v.item_met { WHITE } else { RED };
-            append_line(lua, this, (req.clone(), color), None, false)?;
+            append_line(lua, this, (req.clone(), color), None, true)?;
         }
         if let Some(req) = v.requires_form.as_ref().filter(|_| !brief || !v.form_met) {
             let color = if v.form_met { WHITE } else { RED };

@@ -643,7 +643,8 @@ fn range_cells(
             return keyed(vctx.get, "SPELL_RANGE_UNLIMITED", &[]);
         }
         let yd = |v: f32| f64::from(v).round_ties_even() as i64;
-        let yards = if min > 0.0 {
+        // The friendly line too tests the enemy minimum (`0x62429b`), so it can read "0-150".
+        let yards = if enemy.0 > 0.0 {
             format!("{}-{}", yd(min), yd(max))
         } else {
             format!("{}", yd(max))

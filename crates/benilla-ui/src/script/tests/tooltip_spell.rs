@@ -1435,3 +1435,34 @@ fn a_dual_range_takes_two_lines() {
     }
     assert!(s.take_errors().is_empty());
 }
+
+/// The item requirement wraps (`0x624ad4`); the form, reputation and tools lines do not.
+#[test]
+fn only_the_item_requirement_wraps() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.set_spell_tooltip(
+        1,
+        SpellTooltipView {
+            name: "Strike".into(),
+            totems: Some("tools".into()),
+            requires_item: Some("item".into()),
+            requires_form: Some("form".into()),
+            reputation: Some("reputation".into()),
+            ..Default::default()
+        },
+    );
+    s.run(
+        "local a = CreateFrame('Button', 'AB') a:SetPoint('CENTER', 0, 0)
+         TT = CreateFrame('GameTooltip', 'TT') TT:SetOwner(a, 'ANCHOR_RIGHT')
+         TT:SetHyperlink('spell:1')",
+    )
+    .unwrap();
+    let wrapped: Vec<String> = s
+        .fontstrings_needing_measure()
+        .into_iter()
+        .filter(|r| r.wrap_width.is_some())
+        .map(|r| r.text.to_string())
+        .collect();
+    assert_eq!(wrapped, ["item"]);
+}
