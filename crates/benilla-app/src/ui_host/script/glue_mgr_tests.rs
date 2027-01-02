@@ -1028,7 +1028,7 @@ pub(super) fn stock_app() -> (
         );
     let mut s = UiScript::new_glue().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    s.register_cvars(crate::host::cvars::registered_pairs());
+    s.register_cvars(crate::runtime::cvars::registered_pairs());
     let _ = super::super::glue::load_glue(&mut s);
     seat_glue_vm(app.world_mut(), &mut s);
     super::super::glue::set_glue_screen(&mut s, super::super::glue::GlueScreen::Login);
@@ -1341,7 +1341,7 @@ fn live_app_with(
         .insert_resource(crate::units::entities::Creatures::from_catalog(
             benilla_formats::load_creature_catalog(&mut chain).expect("creatures"),
         ))
-        .insert_resource(crate::host::chr_classes::ChrClassTable(
+        .insert_resource(crate::runtime::chr_classes::ChrClassTable(
             benilla_formats::load_chr_classes(&mut chain).expect("ChrClasses"),
         ))
         .insert_resource(crate::game_world::area::AreaTableRes(
@@ -1380,7 +1380,7 @@ fn live_app_with(
         );
     let mut s = UiScript::new_glue().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    s.register_cvars(crate::host::cvars::registered_pairs());
+    s.register_cvars(crate::runtime::cvars::registered_pairs());
     s.set_cvar_host(benilla_session::realm_select::CVAR_REALM_NAME, realm_name);
     let _ = super::super::glue::load_glue(&mut s);
     super::super::glue::set_glue_screen(&mut s, super::super::glue::GlueScreen::Login);

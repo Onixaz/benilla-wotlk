@@ -160,15 +160,14 @@ fn tool_rig() -> Rig {
         ..feathered(1)
     };
     let mut r = rig(spell, &[(FIELD_PLAYER_NO_REAGENT_COST_1, 1)]);
-    r.app
-        .insert_resource(crate::windows::totem::TotemCategories(
-            benilla_formats::TotemCategoryCatalog::from_rows([benilla_formats::TotemCategory {
-                id: TOOL,
-                name: "Mining Pick".into(),
-                category_type: 0x18,
-                mask: 0x8,
-            }]),
-        ));
+    r.app.insert_resource(crate::frames::totem::TotemCategories(
+        benilla_formats::TotemCategoryCatalog::from_rows([benilla_formats::TotemCategory {
+            id: TOOL,
+            name: "Mining Pick".into(),
+            category_type: 0x18,
+            mask: 0x8,
+        }]),
+    ));
     r
 }
 

@@ -114,7 +114,7 @@ pub(super) fn read(req: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// A bare file name off the install's loose files ([`crate::host::loose_files`]), before the
+/// A bare file name off the install's loose files ([`crate::runtime::loose_files`]), before the
 /// archives: the login screen's agreements (`<SimpleHTML file="eula.html">`) are found loose in the
 /// locale's folder. Only a bare name looks on disk here; every chain path keeps reading the
 /// archives alone. A bare name never fails the open on disk: the only absolute one, `X:name`, holds
@@ -123,14 +123,14 @@ fn read_loose(req: &str) -> Option<Vec<u8>> {
     if req.contains(['\\', '/']) {
         return None;
     }
-    crate::host::loose_files::read(req)
+    crate::runtime::loose_files::read(req)
 }
 
 /// [`read`] for a file whose open takes a copy on disk at any path, as the default key set's does
-/// (`0x5643c9`, flag 1): the install's loose files ([`crate::host::loose_files`]) first, then the
+/// (`0x5643c9`, flag 1): the install's loose files ([`crate::runtime::loose_files`]) first, then the
 /// chain, unless the loose files fail the open.
 pub(super) fn read_loose_first(req: &str) -> Option<Vec<u8>> {
-    crate::host::loose_files::read_or_archives(req, || read(req))
+    crate::runtime::loose_files::read_or_archives(req, || read(req))
 }
 
 /// The player's patch chain, opened once per process and shared by every VM. Process-local, not
@@ -207,7 +207,7 @@ pub(crate) fn seat_class_names(script: &benilla_ui::script::UiScript) {
     let rows = ROWS.get_or_init(|| {
         let chain = chain()?;
         match benilla_formats::read_chr_classes(chain) {
-            Ok(table) => Some(crate::host::chr_classes::ui_class_names(&table)),
+            Ok(table) => Some(crate::runtime::chr_classes::ui_class_names(&table)),
             Err(e) => {
                 warn!("ui_script: ChrClasses.dbc unavailable: {e:#}");
                 None
@@ -2059,7 +2059,7 @@ mod tests {
         // Names built at runtime, which a literal scan cannot see; each entry is a promise that
         // something fires it.
         const CONSTRUCTED: &[&str] = &[
-            // `windows/unit.rs` builds `UNIT_{}` and `UNIT_MAX{}` over `power_token`'s six
+            // `frames/unit.rs` builds `UNIT_{}` and `UNIT_MAX{}` over `power_token`'s six
             // resources.
             "UNIT_MANA",
             "UNIT_RAGE",
@@ -2178,7 +2178,7 @@ mod tests {
                 "ZONE_UNDER_ATTACK",
                 "ChatFrame.lua — the stock frame formats the line on this event; benilla writes \
                  `SMSG_ZONE_UNDER_ATTACK`'s line straight to the channel windows \
-                 (`windows::chat::broadcast`) and fires nothing",
+                 (`frames::chat::broadcast`) and fires nothing",
             ),
         ];
 
@@ -2229,7 +2229,7 @@ mod tests {
             }
         };
         // An indirect fire names a const or a function, whose literal may live in another file
-        // (`windows::chat::event::event_name`, for the fire in `windows::chat::frames`).
+        // (`frames::chat::event::event_name`, for the fire in `frames::chat::frames`).
         let mut indirect: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut texts: Vec<String> = Vec::new();
         let mut stack = vec![root];

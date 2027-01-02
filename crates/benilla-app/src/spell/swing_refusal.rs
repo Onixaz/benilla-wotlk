@@ -97,7 +97,7 @@ pub(crate) fn show_swing_refusal(world: &mut World) {
     let Ok(Some(code)) = world.run_system_cached(line_due) else {
         return;
     };
-    crate::windows::action::show_line_in_world(world, "swing", UiError::key(code.key()));
+    crate::frames::action::show_line_in_world(world, "swing", UiError::key(code.key()));
     crate::ui_host::script::live::fire_handler_events(world);
 }
 

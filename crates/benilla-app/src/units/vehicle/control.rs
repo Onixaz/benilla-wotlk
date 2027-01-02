@@ -190,7 +190,7 @@ pub(crate) fn set_active_mover(world: &mut World, guid: u64) {
     }
     // The clock read on entry, which the incoming mover's sync runs at (`0x729032`, pushed at
     // `0x7291f8`).
-    let entry = crate::host::async_clock::now(world);
+    let entry = crate::runtime::async_clock::now(world);
     crate::player::body_acks_before_the_return(world, guid);
     // The outgoing mover, still in view, clears its tracking with the stop leg (`0x72908d`) and
     // bit 31 (`0x729092`), then hands over (`0x7290c1`-`0x7290fd`).

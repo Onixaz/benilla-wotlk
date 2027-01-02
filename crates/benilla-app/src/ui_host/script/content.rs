@@ -16,7 +16,7 @@ pub(super) fn read(req: &str) -> Option<String> {
 
 /// `assets/ui/<req>` on disk, or `None` in a player build, whose binary holds no source path.
 fn read_source_tree(req: &str) -> Option<String> {
-    let dir = crate::run_mode::dev_source_dir()?.join("assets/ui");
+    let dir = crate::runtime::run_mode::dev_source_dir()?.join("assets/ui");
     std::fs::read_to_string(dir.join(req)).ok()
 }
 
@@ -77,7 +77,8 @@ mod tests {
     #[test]
     fn the_source_tree_and_the_compiled_in_copy_agree() {
         // A player build has no source tree to disagree with.
-        let Some(dir) = crate::run_mode::dev_source_dir().map(|d| d.join("assets/ui")) else {
+        let Some(dir) = crate::runtime::run_mode::dev_source_dir().map(|d| d.join("assets/ui"))
+        else {
             return;
         };
         let mut on_disk: Vec<String> = std::fs::read_dir(dir)

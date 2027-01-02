@@ -17,7 +17,7 @@ pub(super) const LAYER_MANIFEST: &str = "layer.toc";
 /// alone under `WOW_STOCK_UI=1`.
 pub(super) fn layer_enabled() -> bool {
     layer_enabled_by(
-        crate::run_mode::dev_affordances(),
+        crate::runtime::run_mode::dev_affordances(),
         std::env::var("WOW_STOCK_UI").ok().as_deref(),
     )
 }
@@ -122,13 +122,13 @@ pub(super) fn silenced_ui_load<S: std::borrow::Borrow<UiScript>, R>(
 }
 
 /// Loads the core, then the layer unless [`layer_enabled`] says no, then the load-time repairs:
-/// [`UiLoad`] without the addons, for the tests and [`crate::addon_harness`]. Returns every
+/// [`UiLoad`] without the addons, for the tests and [`crate::dev::addon_harness`]. Returns every
 /// failure; a loader error is tagged `"<Addon>/<file>: <error>"`.
 pub(crate) fn load_default_ui(script: &UiScript) -> Vec<String> {
     // The client's CVar table first: the stock `UIOptionsFrame.xml` reads CVars in its OnLoads,
     // and a bare `UiScript::new()` has only `benilla-ui`'s own. A re-register only refreshes
     // defaults.
-    script.register_cvars(crate::host::cvars::registered_pairs());
+    script.register_cvars(crate::runtime::cvars::registered_pairs());
     let mut failures = silenced_ui_load(&mut &*script, |script| {
         let mut failures = load_core(script);
         if layer_enabled() {
@@ -597,7 +597,7 @@ mod tests {
     #[test]
     fn two_stock_frames_on_one_event_run_in_the_tocs_order() {
         let _data = benilla_formats::wow_data_or_skip!();
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let toc = reference_ui::read(reference_ui::TOC).expect("the player's FrameXML.toc");
@@ -685,7 +685,7 @@ mod tests {
             b"bind M TOGGLEWORLDMAP\r\nbind CTRL-SHIFT-F12 TOGGLEWORLDMAP\r\n",
         )
         .unwrap();
-        let _g = crate::host::loose_files::lay(crate::host::loose_files::install_roots(
+        let _g = crate::runtime::loose_files::lay(crate::runtime::loose_files::install_roots(
             &tmp,
             &tmp.join("Data"),
             None,

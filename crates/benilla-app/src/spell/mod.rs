@@ -84,7 +84,7 @@ pub(crate) struct ScriptCast<'w, 's> {
     pub(crate) targeting: cast_target::CastTargeting<'w, 's>,
     pub(crate) ladder: CastLadder<'w, 's>,
     /// Resolves a cast verb's unit token where the call takes effect.
-    pub(crate) tokens: crate::windows::unit::UnitTokens<'w, 's>,
+    pub(crate) tokens: crate::frames::unit::UnitTokens<'w, 's>,
 }
 
 pub(crate) struct SpellPlugin;

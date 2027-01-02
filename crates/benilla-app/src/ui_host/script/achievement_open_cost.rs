@@ -5,13 +5,13 @@ use std::time::Instant;
 
 use benilla_ui::script::{AchievementDb, AchievementUpdate, CriteriaWire, WowDate};
 
-use crate::windows::achievement::book_view::BookView;
+use crate::frames::achievement::book_view::BookView;
 
 #[test]
 #[ignore = "measurement"]
 fn achievement_first_open_cost() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let data = benilla_formats::wow_data().expect("install");
@@ -43,7 +43,7 @@ fn achievement_first_open_cost() {
         earned.len(),
         criteria.len()
     );
-    let db: Arc<AchievementDb> = Arc::new(crate::windows::achievement::db_of(catalog));
+    let db: Arc<AchievementDb> = Arc::new(crate::frames::achievement::db_of(catalog));
     let (mut s, _f) = super::layer_tests::production_load_with("achcost", false, "", |_| {});
     let mut view = BookView::new(db);
     view.apply(

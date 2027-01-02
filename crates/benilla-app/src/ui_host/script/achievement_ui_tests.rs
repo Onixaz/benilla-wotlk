@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use benilla_ui::script::{AchievementDb, AchievementUpdate, CriteriaWire, WowDate};
 
-use crate::windows::achievement::book_view::BookView;
+use crate::frames::achievement::book_view::BookView;
 
 /// Errors from the achievement window's own code; the production load carries unrelated gaps.
 fn achievement_errors(errors: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -53,14 +53,14 @@ fn pick(db: &benilla_formats::AchievementCatalog) -> (u32, u32, u32, u32) {
 #[test]
 fn the_stock_achievement_window_draws_the_book_and_moves_a_progress_bar() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let data = benilla_formats::wow_data().expect("install");
     let mut chain = benilla_formats::open_chain(&data).unwrap();
     let catalog = benilla_formats::load_achievement_catalog(&mut chain).unwrap();
     let (earned, bar, criterion, quantity) = pick(&catalog);
-    let db: Arc<AchievementDb> = Arc::new(crate::windows::achievement::db_of(catalog));
+    let db: Arc<AchievementDb> = Arc::new(crate::frames::achievement::db_of(catalog));
 
     let (mut s, _load_failures) =
         super::layer_tests::production_load_with("achievements", false, "", |_| {});

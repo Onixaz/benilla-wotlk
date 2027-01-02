@@ -5,10 +5,10 @@ use benilla_ui::script::{LiveState, ScriptValue, UiScript};
 use bevy::ecs::system::{SystemParam, SystemState};
 use bevy::prelude::*;
 
-use crate::windows::bank::BankOpen;
-use crate::windows::quest::QuestGiver;
-use crate::windows::quest_log::rows::{QuestAsks, RebuildMarks};
-use crate::windows::quest_log::QuestExpiries;
+use crate::frames::bank::BankOpen;
+use crate::frames::quest::QuestGiver;
+use crate::frames::quest_log::rows::{QuestAsks, RebuildMarks};
+use crate::frames::quest_log::QuestExpiries;
 
 /// What the verbs read live, a system parameter so a VM system lends it with its own access. The
 /// index is optional, so an app without the net plugin still lends a view that holds nobody.
@@ -23,45 +23,45 @@ pub(crate) struct LiveView<'w, 's> {
     sound_out: Option<NonSend<'w, crate::sound::SoundOutput>>,
     sound_drivers: Option<Res<'w, crate::sound::engine::OutputDrivers>>,
     death: crate::player::death::DeathView<'w, 's>,
-    summon: crate::windows::summon::SummonView<'w>,
-    battlefield: crate::windows::battlefield::BattlefieldView<'w, 's>,
-    score: crate::windows::battlefield_score::ScoreView<'w>,
-    arena: Option<Res<'w, crate::windows::arena::ArenaOpponents>>,
+    summon: crate::frames::summon::SummonView<'w>,
+    battlefield: crate::frames::battlefield::BattlefieldView<'w, 's>,
+    score: crate::frames::battlefield_score::ScoreView<'w>,
+    arena: Option<Res<'w, crate::frames::arena::ArenaOpponents>>,
     cinematic: Option<Res<'w, crate::game_world::cinematic::Cinematic>>,
-    honor: crate::windows::honor::HonorView<'w>,
-    arena_teams: crate::windows::arena_team::ArenaTeamView<'w>,
-    positions: crate::windows::battlefield_positions::PositionsView<'w, 's>,
-    inspect: crate::windows::inspect::InspectLive<'w, 's>,
-    quest: crate::windows::quest_watch::QuestView<'w, 's>,
+    honor: crate::frames::honor::HonorView<'w>,
+    arena_teams: crate::frames::arena_team::ArenaTeamView<'w>,
+    positions: crate::frames::battlefield_positions::PositionsView<'w, 's>,
+    inspect: crate::frames::inspect::InspectLive<'w, 's>,
+    quest: crate::frames::quest_watch::QuestView<'w, 's>,
     clock: Option<Res<'w, benilla_session::net::ServerWallClock>>,
     billing_time_rested: Option<Res<'w, benilla_session::net::BillingTimeRested>>,
-    world_state_ui: crate::windows::world_state::WorldStateUiLive<'w>,
-    item_range: crate::windows::quest_watch::ItemRangeLive<'w, 's>,
-    quest_tooltip: crate::windows::quest_log::tooltip::QuestTooltipLive<'w, 's>,
-    quest_rows: crate::windows::quest_log::rows::QuestRowLive<'w, 's>,
+    world_state_ui: crate::frames::world_state::WorldStateUiLive<'w>,
+    item_range: crate::frames::quest_watch::ItemRangeLive<'w, 's>,
+    quest_tooltip: crate::frames::quest_log::tooltip::QuestTooltipLive<'w, 's>,
+    quest_rows: crate::frames::quest_log::rows::QuestRowLive<'w, 's>,
     net: Option<Res<'w, benilla_session::net::NetCommands>>,
     /// The played clock's seed (`0x6cf470`), the refund and trade windows' base.
     played: Option<Res<'w, benilla_session::net::PlayedClock>>,
-    bank_prices: Option<Res<'w, crate::windows::bank::BankPrices>>,
+    bank_prices: Option<Res<'w, crate::frames::bank::BankPrices>>,
     /// The achievement tables and lists, and the name cache the criteria and links read.
-    achievements: crate::windows::achievement::AchievementLive<'w>,
+    achievements: crate::frames::achievement::AchievementLive<'w>,
     /// `CharTitles.dbc`, the title verbs' rows (`0x719900`).
-    char_titles: Option<Res<'w, crate::windows::quest::rewards::QuestRewardTablesRes>>,
+    char_titles: Option<Res<'w, crate::frames::quest::rewards::QuestRewardTablesRes>>,
     /// The held objects and gt tables the sheet verbs read (`0x610300`).
-    char_sheet: Option<crate::windows::char::CharLive<'w, 's>>,
+    char_sheet: Option<crate::frames::char::CharLive<'w, 's>>,
     /// The trade's network cells (`0xca0b68`-`0xca0ff8`), the trade verbs' wire reads.
-    trade_cells: Option<Res<'w, crate::windows::trade::TradeSession>>,
-    item_tables: Option<Res<'w, crate::windows::items::feed::ItemTablesLive>>,
+    trade_cells: Option<Res<'w, crate::frames::trade::TradeSession>>,
+    item_tables: Option<Res<'w, crate::frames::items::feed::ItemTablesLive>>,
     /// The enchant catalog a bound item's trade stamp tests for a binding enchant (`0x708b40`).
     enchants: Option<Res<'w, crate::items::Enchants>>,
     /// The item cache, a refund ask's template test (`0x62d580`).
     items: Option<Res<'w, crate::items::Items>>,
     /// `ItemLimitCategory.dbc`, the carried-count check's category rows (`0x754e49`).
-    limits: Option<Res<'w, crate::windows::trade::ItemLimitCategories>>,
+    limits: Option<Res<'w, crate::frames::trade::ItemLimitCategories>>,
     /// `TotemCategory.dbc`, the usable walk's tool leg (`0x80923a`).
-    totem_categories: Option<Res<'w, crate::windows::totem::TotemCategories>>,
+    totem_categories: Option<Res<'w, crate::frames::totem::TotemCategories>>,
     /// `ItemSubClass.dbc`, the usable walk's ammo leg (`0x809540`).
-    sub_classes: Option<Res<'w, crate::windows::items::ItemSubClasses>>,
+    sub_classes: Option<Res<'w, crate::frames::items::ItemSubClasses>>,
     /// The item records' callbacks, which a verb's ask joins in turn with every subsystem's.
     record_waits: Option<NonSendMut<'w, crate::items::RecordWaits>>,
     /// The name records' callbacks, which a verb's ask joins in turn with every subsystem's.
@@ -72,54 +72,54 @@ pub(crate) struct LiveView<'w, 's> {
     cursor: crate::ui_host::cursor::CursorLive<'w, 's>,
     /// The model files the panes name, whose load a `SetModel` starts in its call.
     pub(crate) model_files: crate::ui_host::models::ModelFilesLive<'w>,
-    companions: crate::windows::companion::CompanionLive<'w, 's>,
-    pets: crate::windows::pet_stats::PetView<'w>,
-    possess: crate::windows::pet::possess::PossessLive<'w>,
-    pub(crate) stable: crate::windows::stable::StableView<'w, 's>,
+    companions: crate::frames::companion::CompanionLive<'w, 's>,
+    pets: crate::frames::pet_stats::PetView<'w>,
+    possess: crate::frames::pet::possess::PossessLive<'w>,
+    pub(crate) stable: crate::frames::stable::StableView<'w, 's>,
     pub(crate) cooldowns: Option<ResMut<'w, crate::spell::Cooldowns>>,
-    pub(crate) pet_bar: Option<ResMut<'w, crate::windows::pet::PetBar>>,
+    pub(crate) pet_bar: Option<ResMut<'w, crate::frames::pet::PetBar>>,
     pub(crate) selection: Option<ResMut<'w, crate::target::Selection>>,
     /// The unit-token resolver's tables (`0x60abf0`), the target global apart: the selection's.
-    units: crate::windows::unit::TokenView<'w, 's>,
+    units: crate::frames::unit::TokenView<'w, 's>,
     /// What the `Unit*` getters read of a resolved guid's object at the call (`0x60c1f0`).
-    unit_live: crate::windows::unit::held::UnitLive<'w, 's>,
+    unit_live: crate::frames::unit::held::UnitLive<'w, 's>,
     /// The minimap's and the game clock's state, and the mask a verb loads in its call.
-    minimap: crate::windows::minimap::MinimapLive<'w>,
+    minimap: crate::frames::minimap::MinimapLive<'w>,
     /// The primary window and monitor and the picked size, the video verbs' reads.
-    display: crate::host::video::DisplayLive<'w, 's>,
+    display: crate::runtime::video::DisplayLive<'w, 's>,
     pub(crate) place: Option<ResMut<'w, crate::game_world::area::PlayerPlace>>,
     /// The player's cast state, which every loan owns: the pending cast (`0x805f30`), the queued
     /// on-swing strike, the auto-repeating spell (`0x7fe130`) and the ground-targeting cursor.
     pub(crate) cast: CastSlots<'w>,
     /// The spell book and the equipment sets.
-    pub(crate) actions: Option<ResMut<'w, crate::windows::action::PlayerActions>>,
+    pub(crate) actions: Option<ResMut<'w, crate::frames::action::PlayerActions>>,
     /// The bar's slots, which every loan owns: the bar verbs write them in the call.
-    pub(crate) slots: Option<ResMut<'w, crate::windows::action::ActionSlots>>,
+    pub(crate) slots: Option<ResMut<'w, crate::frames::action::ActionSlots>>,
     /// The item locks (`item+0x394` bit 0): a verb locks and unlocks in the call (`0x513740`, `0x513770`).
     pub(crate) pending: Option<ResMut<'w, crate::items::pending_item_ops::PendingItemOps>>,
     /// The tradeskill statics (`0xc235a0`-`0xc23604`): the list the verbs read and write, and the
     /// open line, the current and selected tests' trade arm (`[0xc235a4]`).
-    pub(crate) trade: Option<ResMut<'w, crate::windows::tradeskill::TradeSkillOpen>>,
+    pub(crate) trade: Option<ResMut<'w, crate::frames::tradeskill::TradeSkillOpen>>,
     /// What the tradeskill verbs read of the game at the call.
-    trade_live: crate::windows::tradeskill::TradeSkillLive<'w, 's>,
+    trade_live: crate::frames::tradeskill::TradeSkillLive<'w, 's>,
     /// The usable caches (`0x53cf10`), which every loan owns: a verb's site refreshes them.
-    pub(crate) usable: Option<ResMut<'w, crate::windows::action::usable_cache::UsableCaches>>,
+    pub(crate) usable: Option<ResMut<'w, crate::frames::action::usable_cache::UsableCaches>>,
     /// The macros' bound spells, a macro slot's spell (`0x5a89f0`), which an edit's parse writes.
-    pub(crate) bound: Option<ResMut<'w, crate::windows::macros::MacroBoundSpells>>,
+    pub(crate) bound: Option<ResMut<'w, crate::frames::macros::MacroBoundSpells>>,
     /// The slash table a macro's `/cast` line is read against.
-    macro_table: Option<Res<'w, crate::windows::chat::commands::SlashCommands>>,
+    macro_table: Option<Res<'w, crate::frames::chat::commands::SlashCommands>>,
     /// The usable walk's reads beside the player's own state (`0x80b5d0`).
-    usable_world: crate::windows::action::usable_cache::UsableWorld<'w>,
+    usable_world: crate::frames::action::usable_cache::UsableWorld<'w>,
     /// The bar's pages: the temporary bar's owners and the bonus offset.
-    pages: Option<Res<'w, crate::windows::action::TempActionBar>>,
+    pages: Option<Res<'w, crate::frames::action::TempActionBar>>,
     /// The talent tables a talent link's rank reads.
-    talents: Option<Res<'w, crate::windows::talent::Talents>>,
+    talents: Option<Res<'w, crate::frames::talent::Talents>>,
     /// The talent state the talent verbs read and write, and the pet reads they make.
-    talent: crate::windows::talent::TalentLive<'w>,
+    talent: crate::frames::talent::TalentLive<'w>,
     /// `GlyphProperties.dbc` and `GlyphSlot.dbc`, the glyph verbs' rows.
-    glyphs: Option<Res<'w, crate::windows::glyph::Glyphs>>,
+    glyphs: Option<Res<'w, crate::frames::glyph::Glyphs>>,
     /// The bind point and subclass names a spell tooltip reads.
-    tooltip: crate::windows::tooltip::spell_view::TooltipTables<'w>,
+    tooltip: crate::frames::tooltip::spell_view::TooltipTables<'w>,
     /// Our auto-attack lock (`[player+0xa20]`) and auras, the current-spell test's reads.
     engaged: Query<
         'w,
@@ -132,17 +132,17 @@ pub(crate) struct LiveView<'w, 's> {
     >,
     auras: Query<'w, 's, &'static crate::units::unit_auras::UnitAuras>,
     /// The units' aura tables and the roster records the aura verbs walk (`0x6147c0`).
-    aura: crate::windows::aura::AuraLive<'w, 's>,
+    aura: crate::frames::aura::AuraLive<'w, 's>,
     /// The minimap's tracking spell (`0xbeba68`).
     tracking: Option<ResMut<'w, crate::units::unit_auras::TrackingSpell>>,
     /// The wire, for the sends a verb makes inside its call.
     commands: Option<Res<'w, benilla_session::net::NetCommands>>,
     /// The usability walk's other inputs, for `GetPetActionSlotUsable` (`0x5d5400`).
-    walk: Option<crate::windows::pet::PetSlotWalk<'w, 's>>,
+    walk: Option<crate::frames::pet::PetSlotWalk<'w, 's>>,
     /// The bar's pet, our seat and the pet's auras, for the bar's usability and active reads.
-    pet_unit: Option<crate::windows::pet::PetUnit<'w, 's>>,
+    pet_unit: Option<crate::frames::pet::PetUnit<'w, 's>>,
     /// The spell records, the cooldown query's category and global-cooldown legs.
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     /// `SummonProperties.dbc`, the dismiss's no-dismiss row (`0x5d484c`).
     summons: Option<Res<'w, crate::spell::SummonSlots>>,
     /// Gameobject cache, for a summon created by a gameobject (`0x74d750`, `0xF110`) and
@@ -154,29 +154,29 @@ pub(crate) struct LiveView<'w, 's> {
     mover:
         Query<'w, 's, &'static benilla_session::net::Guid, With<benilla_session::net::ActiveMover>>,
     /// `ChrClasses.dbc`, the pet book's token and the requirement state's class flags.
-    classes: Option<Res<'w, crate::host::chr_classes::ChrClassTable>>,
+    classes: Option<Res<'w, crate::runtime::chr_classes::ChrClassTable>>,
     /// `ChrRaces.dbc`, the equip usability mask walk's race rows (`0x5e9250`).
     races: Option<Res<'w, crate::units::entities::CharCreate>>,
     /// The rune table, which only the handlers and the regen tick write.
-    runes: Option<Res<'w, crate::windows::rune::Runes>>,
+    runes: Option<Res<'w, crate::frames::rune::Runes>>,
     /// The rune costs and cost modifiers the cooldown read's rune leg takes (`0x807c37`).
-    rune_costs: Option<Res<'w, crate::windows::rune::RuneCosts>>,
+    rune_costs: Option<Res<'w, crate::frames::rune::RuneCosts>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     /// `predictedHealth` and `predictedPower`, the usable walk's power leg's.
-    cvars: Option<Res<'w, crate::host::cvars::Cvars>>,
+    cvars: Option<Res<'w, crate::runtime::cvars::Cvars>>,
     /// The player's book, which the book update builds (`0x53ca70`), and the rank chains.
-    book: Option<Res<'w, crate::windows::spellbook::SpellBook>>,
-    skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
+    book: Option<Res<'w, crate::frames::spellbook::SpellBook>>,
+    skill_lines: Option<Res<'w, crate::frames::spellbook::SkillLines>>,
     /// The client's skill list (`0xc22ae8`-`0xc22b18`), which the skill verbs read and write in their call.
-    skills: Option<ResMut<'w, crate::windows::char::SkillInfo>>,
+    skills: Option<ResMut<'w, crate::frames::char::SkillInfo>>,
     /// The client's combat log (`0xadb974`), which the combat log verbs read and write in their call.
     combat_log: Option<ResMut<'w, crate::spell::combat_log::CombatLog>>,
     /// The totem table and the tool search's inputs.
-    totems: crate::windows::totem::TotemLive<'w, 's>,
+    totems: crate::frames::totem::TotemLive<'w, 's>,
     /// The targeting cursor's unit and range checks, `SpellCanTargetUnit`'s (`0x804190`).
     bind: Option<crate::spell::targeting::BindChecks<'w, 's>>,
     /// The book update's school masks (`0x53cd48`), which the not-interruptible test reads.
-    schools: Option<Res<'w, crate::windows::cast::InterruptSchools>>,
+    schools: Option<Res<'w, crate::frames::cast::InterruptSchools>>,
     /// Each unit's cast state on the unit, the in-flight test's started spell.
     casting: Query<'w, 's, &'static crate::units::creature_anim::Casting>,
     /// The requirement state's proficiency masks, standings and faction table.
@@ -184,67 +184,67 @@ pub(crate) struct LiveView<'w, 's> {
     reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     factions: Option<Res<'w, crate::target::Factions>>,
     /// The currency tables, the item cache and the bag icons.
-    currency: crate::windows::currency::CurrencyLive<'w>,
+    currency: crate::frames::currency::CurrencyLive<'w>,
     /// The bags' objects, item cache and catalogs, read at the call.
-    containers: Option<crate::windows::items::ContainerLive<'w, 's>>,
+    containers: Option<crate::frames::items::ContainerLive<'w, 's>>,
     /// The innkeeper and talent master latches and their reach.
-    talk: crate::windows::binder::TalkView<'w, 's>,
+    talk: crate::frames::binder::TalkView<'w, 's>,
     /// The instance boot deadline and the healer poll's inputs.
-    dialogs: crate::windows::dialog_verbs::DialogView<'w, 's>,
+    dialogs: crate::frames::dialog_verbs::DialogView<'w, 's>,
     /// `ItemSet.dbc`, the name cache and the bonuses' token inputs, read at the call.
-    item_sets: Option<crate::windows::items::ItemSetLive<'w, 's>>,
+    item_sets: Option<crate::frames::items::ItemSetLive<'w, 's>>,
     /// The item cache and the catalogs a record's names resolve through, read at the call.
-    item_records: Option<crate::windows::items::ItemRecordLive<'w, 's>>,
+    item_records: Option<crate::frames::items::ItemRecordLive<'w, 's>>,
     /// The caches a guild bank slot and log row resolve through at the call.
-    guild_bank: Option<crate::windows::guild_bank::BankCatalogs<'w>>,
+    guild_bank: Option<crate::frames::guild_bank::BankCatalogs<'w>>,
     /// The tabard designer's vendor, save latch and our guild's record.
-    pub(crate) tabard: crate::windows::tabard::TabardView<'w, 's>,
+    pub(crate) tabard: crate::frames::tabard::TabardView<'w, 's>,
     /// The barber shop, our body's dials and the catalogs its verbs read.
-    barber: crate::windows::barber::BarberLive<'w, 's>,
+    barber: crate::frames::barber::BarberLive<'w, 's>,
     /// The gossip globals, the NPC's record and our coinage.
-    gossip: crate::windows::gossip::GossipView<'w, 's>,
+    gossip: crate::frames::gossip::GossipView<'w, 's>,
     /// The item-text reader's globals and what its draw reads.
-    item_text: crate::windows::item_text::ItemTextLive<'w, 's>,
+    item_text: crate::frames::item_text::ItemTextLive<'w, 's>,
     /// The merchant globals and what its rows, costs and sends read.
-    merchant: Option<crate::windows::merchant::MerchantLive<'w, 's>>,
+    merchant: Option<crate::frames::merchant::MerchantLive<'w, 's>>,
     /// The loot window and what its rows, names and source read.
-    loot: Option<crate::windows::loot::LootLive<'w, 's>>,
+    loot: Option<crate::frames::loot::LootLive<'w, 's>>,
     /// The group loot rolls and what their verbs read.
-    loot_rolls: Option<crate::windows::loot_roll::LootRollsLive<'w>>,
+    loot_rolls: Option<crate::frames::loot_roll::LootRollsLive<'w>>,
     /// The inbox, the arrival state and what a row resolves against.
-    mail: Option<crate::windows::mail::MailLive<'w, 's>>,
+    mail: Option<crate::frames::mail::MailLive<'w, 's>>,
     /// The auction house and what its rows resolve against and its sends go out on.
-    auction: Option<crate::windows::auction::AuctionLive<'w, 's>>,
+    auction: Option<crate::frames::auction::AuctionLive<'w, 's>>,
     /// The taxi map's globals and what its fares and activates read.
-    taxi: Option<crate::windows::taxi::TaxiLive<'w, 's>>,
+    taxi: Option<crate::frames::taxi::TaxiLive<'w, 's>>,
     /// The trainer window and what its gates, descriptions and buys read.
-    trainer: Option<crate::windows::trainer::TrainerLive<'w, 's>>,
+    trainer: Option<crate::frames::trainer::TrainerLive<'w, 's>>,
     /// The charter windows and what their walks and sends read.
-    petition: Option<crate::windows::petition::PetitionLive<'w, 's>>,
+    petition: Option<crate::frames::petition::PetitionLive<'w, 's>>,
     /// Every dressing-room pane's model and what a try-on reads.
-    pub(crate) dressup: crate::windows::dressup::DressUpLive<'w, 's>,
+    pub(crate) dressup: crate::frames::dressup::DressUpLive<'w, 's>,
     /// The channel records, the zone mask and the zone's channel catalog.
-    chat_channels: Option<crate::windows::chat::ChannelLive<'w>>,
+    chat_channels: Option<crate::frames::chat::ChannelLive<'w>>,
     /// The group state the party and raid verbs read (`0x52bd10`, `0x573690`).
-    party: crate::windows::party::live::PartyLive<'w, 's>,
+    party: crate::frames::party::live::PartyLive<'w, 's>,
     /// The friend list, the `/who` answer and the name records their verbs read (`0x6b4130`).
-    social: crate::windows::social::live::SocialLive<'w>,
+    social: crate::frames::social::live::SocialLive<'w>,
     /// The lockout globals, the lock clock and the current map the instance verbs read.
-    instance: crate::windows::instance::InstanceLive<'w>,
+    instance: crate::frames::instance::InstanceLive<'w>,
     /// The mirror-timer records (`0xbd0b80`).
-    mirror: crate::windows::mirror::MirrorLive<'w>,
+    mirror: crate::frames::mirror::MirrorLive<'w>,
     /// The name cache the calendar's name reads look up at the call (`0x5b78d0`).
     names: Option<Res<'w, crate::units::names::NameCache>>,
     /// The dungeon finder's engine and the facts it reads (`0x552850`-`0x55d440`).
-    lfg: crate::windows::lfg::LfgLive<'w, 's>,
+    lfg: crate::frames::lfg::LfgLive<'w, 's>,
     /// The guild state, our guild's record and the event log (`0x5ca380`'s table).
-    guild: crate::windows::guild::live::GuildLive<'w, 's>,
+    guild: crate::frames::guild::live::GuildLive<'w, 's>,
     /// The GM ticket's ids, tables and survey answers.
-    gm: crate::windows::gm_ticket::GmTicketLive<'w>,
+    gm: crate::frames::gm_ticket::GmTicketLive<'w>,
     /// The UI clock, the message of the day, the level grant and the console.
-    notices: crate::windows::notices::NoticesLive<'w>,
+    notices: crate::frames::notices::NoticesLive<'w>,
     /// The tutorial banks and the completed list.
-    pub(crate) tutorials: crate::windows::tutorial::TutorialLive<'w>,
+    pub(crate) tutorials: crate::frames::tutorial::TutorialLive<'w>,
     /// The units' seats and vehicles, the active mover, the aim and the launch power.
     vehicles: crate::units::vehicle::VehicleLive<'w, 's>,
     /// The battlefield vehicle list.
@@ -254,9 +254,9 @@ pub(crate) struct LiveView<'w, 's> {
     /// The world update's frame-time ring, `GetFramerate`'s (`0x77f440`).
     frame_times: Option<Res<'w, super::FrameTimeRing>>,
     /// The held units' threat lists and the bodies their range reads (`0x7374c0`).
-    threat: crate::windows::threat::ThreatLive<'w, 's>,
+    threat: crate::frames::threat::ThreatLive<'w, 's>,
     /// The player-side reads: the combo banks, the languages, the player tests and the asks.
-    player_state: crate::windows::unit::player::PlayerStateLive<'w, 's>,
+    player_state: crate::frames::unit::player::PlayerStateLive<'w, 's>,
     /// Live directional speeds (`GetUnitSpeed`, `0x613290`) and remote movement pitch (`GetUnitPitch`, `0x613330`).
     movement_states: Query<'w, 's, &'static crate::units::creature_anim::MovementState>,
     remote_motion: Query<'w, 's, &'static crate::net::RemoteMotion>,
@@ -265,7 +265,7 @@ pub(crate) struct LiveView<'w, 's> {
     /// units' positions, the corpse and release points and the gossip directions point.
     player: Option<Res<'w, crate::player::Player>>,
     current_map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
-    spell_difficulty: crate::windows::party::SpellDifficulty<'w>,
+    spell_difficulty: crate::frames::party::SpellDifficulty<'w>,
     zone_ids: Option<Res<'w, crate::game_world::area::ZoneIds>>,
     areas: Option<Res<'w, crate::game_world::area::AreaTableRes>>,
     unit_pose: Query<'w, 's, &'static Transform, With<benilla_session::net::NetEntity>>,
@@ -289,7 +289,7 @@ pub(crate) struct CastSlots<'w> {
     pub(crate) auto_repeat: Option<ResMut<'w, crate::spell::AutoRepeatActive>>,
     pub(crate) targeting: Option<ResMut<'w, crate::spell::SpellTargeting>>,
     /// Each unit's running cast and channel and its not-interruptible bit (`+0xa34 & 8`).
-    pub(crate) unit_casts: Option<ResMut<'w, crate::windows::cast::UnitCasts>>,
+    pub(crate) unit_casts: Option<ResMut<'w, crate::frames::cast::UnitCasts>>,
 }
 
 /// The main-thread state a verb writes inside its call, as 12340's verbs write the game's globals.
@@ -301,13 +301,13 @@ pub(crate) struct MainState<'w> {
     pub(crate) expiries: Option<NonSendMut<'w, QuestExpiries>>,
     pub(crate) giver: Option<NonSendMut<'w, QuestGiver>>,
     pub(crate) bank: Option<NonSendMut<'w, BankOpen>>,
-    pub(crate) refunds: Option<NonSendMut<'w, crate::windows::socket::RefundRecords>>,
-    pub(crate) guild_bank: Option<NonSendMut<'w, crate::windows::guild_bank::GuildBankState>>,
-    pub(crate) spirit: Option<NonSendMut<'w, crate::windows::dialog_verbs::AreaSpiritHealer>>,
+    pub(crate) refunds: Option<NonSendMut<'w, crate::frames::socket::RefundRecords>>,
+    pub(crate) guild_bank: Option<NonSendMut<'w, crate::frames::guild_bank::GuildBankState>>,
+    pub(crate) spirit: Option<NonSendMut<'w, crate::frames::dialog_verbs::AreaSpiritHealer>>,
     /// The chat windows, whose chat log `LoggingChat` opens inside its call (`0x4fbcb1`).
-    pub(crate) chat: Option<ResMut<'w, crate::windows::chat::ChatWindows>>,
+    pub(crate) chat: Option<ResMut<'w, crate::frames::chat::ChatWindows>>,
     /// The combat log file `LoggingCombat` opens inside its call (`0x4fbcb1`).
-    pub(crate) combat_log_file: Option<ResMut<'w, crate::windows::chat::logging::CombatLogFile>>,
+    pub(crate) combat_log_file: Option<ResMut<'w, crate::frames::chat::logging::CombatLogFile>>,
     pub(crate) world_ui: Option<ResMut<'w, super::WorldUiShown>>,
     /// Our body's helm and cloak as `ShowHelm` and `ShowCloak` dress it in their call.
     pub(crate) worn: Option<ResMut<'w, crate::units::entities::LocalWornDisplay>>,
@@ -387,7 +387,7 @@ impl LiveView<'_, '_> {
         let Some(state) = self.talent.state.as_deref_mut() else {
             return;
         };
-        crate::windows::talent::set_inspect_target(
+        crate::frames::talent::set_inspect_target(
             &mut state.0,
             guid,
             class,
@@ -404,9 +404,9 @@ impl LiveView<'_, '_> {
 
     /// Our player object and its auras, `None` without it: the active player's guid looked up with
     /// the player mask (`0x4d3790`, `0x4d4db0`), so our create's own init finds it (`0x6e8378`).
-    fn player_me(&self) -> Option<crate::windows::unit::player::Me<'_>> {
+    fn player_me(&self) -> Option<crate::frames::unit::player::Me<'_>> {
         let (entity, store) = self.me()?;
-        Some(crate::windows::unit::player::Me {
+        Some(crate::frames::unit::player::Me {
             store,
             auras: self.auras.get(entity).ok(),
         })
@@ -419,8 +419,8 @@ impl LiveView<'_, '_> {
     }
 
     /// The lent state a bag read takes.
-    fn container_lent(&self) -> crate::windows::items::ContainerLent<'_> {
-        crate::windows::items::ContainerLent {
+    fn container_lent(&self) -> crate::frames::items::ContainerLent<'_> {
+        crate::frames::items::ContainerLent {
             cooldowns: self.cooldowns.as_deref(),
             pending: self.pending.as_deref(),
             petitions: self.petition.as_ref().map(|p| p.records()),
@@ -449,18 +449,18 @@ impl LiveView<'_, '_> {
     fn player_side(&self, guid: u64) -> Option<i8> {
         let entity = self.player_entity(guid)?;
         let race = self.stores.get(entity).ok()?.0.unit_race()?;
-        Some(crate::windows::unit::race_pvp_team(race))
+        Some(crate::frames::unit::race_pvp_team(race))
     }
 }
 
 /// The spell answers' reads at the call: our player and pet off the object stores, the cast state
 /// off the lent slots.
-impl crate::windows::spell_info::CallReads for LiveView<'_, '_> {
+impl crate::frames::spell_info::CallReads for LiveView<'_, '_> {
     fn spell_usable(&self, spell_id: u32, pet: bool) -> Option<(bool, bool)> {
         self.usable_reads(|r| r.spell_usable(spell_id, pet).pair())
     }
 
-    fn caster(&self, pet: bool) -> Option<crate::windows::spell_info::Caster<'_>> {
+    fn caster(&self, pet: bool) -> Option<crate::frames::spell_info::Caster<'_>> {
         let entity = if pet {
             let guid = self.pet_bar.as_deref()?.spells.pet_guid;
             *self.index.as_ref()?.0.get(&guid).filter(|_| guid != 0)?
@@ -469,7 +469,7 @@ impl crate::windows::spell_info::CallReads for LiveView<'_, '_> {
         };
         let store = self.stores.get(entity).ok()?;
         let (unit, pos) = self.item_range.facts().at(entity)?;
-        Some(crate::windows::spell_info::Caster {
+        Some(crate::frames::spell_info::Caster {
             guid: store.0.object_guid()?,
             pos,
             store,
@@ -490,8 +490,8 @@ impl crate::windows::spell_info::CallReads for LiveView<'_, '_> {
         }
     }
 
-    fn cast_now(&self) -> crate::windows::spell_info::CastNow<'_> {
-        let mut now = crate::windows::spell_info::CastNow::none();
+    fn cast_now(&self) -> crate::frames::spell_info::CastNow<'_> {
+        let mut now = crate::frames::spell_info::CastNow::none();
         let me = self.me();
         let store = me.map(|(_, s)| s);
         if let (Some(pending), Some(melee)) = (
@@ -499,7 +499,7 @@ impl crate::windows::spell_info::CallReads for LiveView<'_, '_> {
             self.cast.queued_melee.as_deref(),
         ) {
             let casting = me.and_then(|(e, _)| self.casting.get(e).ok());
-            now.pending = crate::windows::spell_info::pending_spells(pending, melee, casting);
+            now.pending = crate::frames::spell_info::pending_spells(pending, melee, casting);
             now.items = pending.records().iter().filter_map(|r| r.item).collect();
         }
         now.auto_repeat = self.cast.auto_repeat.as_deref().and_then(|a| a.0);
@@ -729,7 +729,7 @@ impl LiveState for LiveView<'_, '_> {
         let record = items.template_cached(item_id)?;
         let store = self.object(self.active_player()?)?;
         let limits = self.limits.as_deref().map(|l| &l.0);
-        crate::windows::items::carry_refusal(store, self, items, limits, item_id, record, count)
+        crate::frames::items::carry_refusal(store, self, items, limits, item_id, record, count)
     }
 
     /// An app without the net plugin boots in control.
@@ -837,7 +837,7 @@ impl LiveState for LiveView<'_, '_> {
     fn world_map_explored_words(&self) -> Option<Vec<u32>> {
         let entity = self.player_entity(self.active_player()?)?;
         let store = self.stores.get(entity).ok()?;
-        Some(crate::windows::world_map::explored_words(store))
+        Some(crate::frames::world_map::explored_words(store))
     }
 
     fn world_map_corpse(&self) -> Option<benilla_ui::script::WorldMapPoint> {
@@ -865,7 +865,7 @@ impl LiveState for LiveView<'_, '_> {
             .as_deref()?
             .poi
             .as_ref()
-            .map(crate::windows::world_map::marker_view)
+            .map(crate::frames::world_map::marker_view)
     }
 
     fn world_map_arrow_facing(&self) -> Option<f32> {
@@ -1318,7 +1318,7 @@ impl LiveState for LiveView<'_, '_> {
         rows: &[(u32, u8)],
         get: &dyn Fn(&str) -> Option<String>,
     ) -> Option<benilla_ui::script::TrackedQuests> {
-        let subject = crate::windows::quest_log::tracked::Subject::of(
+        let subject = crate::frames::quest_log::tracked::Subject::of(
             guid,
             benilla_ui::frames::items::ObjectLookup::object(self, guid)?,
             self.names.as_deref()?,
@@ -1451,11 +1451,11 @@ impl LiveState for LiveView<'_, '_> {
         let giver_obj = held
             .and_then(|npc| index.as_ref()?.0.get(&npc).copied())
             .and_then(|e| stores.get(e).ok())
-            .map(|s| crate::windows::quest::GiverObject {
+            .map(|s| crate::frames::quest::GiverObject {
                 type_mask: s.0.type_mask(),
                 npc_flags: s.0.unit_npc_flags(),
             });
-        let out = crate::windows::quest::act(giver, action, net.as_deref()?, giver_obj, own_player);
+        let out = crate::frames::quest::act(giver, action, net.as_deref()?, giver_obj, own_player);
         // A finish with no gossip menu held clears the interact target on the old giver (`0x58cb83`-`0x58cb8a`, `0x58cdb7`-`0x58cde4`).
         if let (true, Some(npc), None) = (out.finished, held, self.gossip.npc()) {
             if let Some(t) = self.tabard.target_mut() {
@@ -1479,7 +1479,7 @@ impl LiveState for LiveView<'_, '_> {
     ) -> Option<benilla_ui::script::QuestActOutcome> {
         let own_player = self.me().is_some();
         let Self { net, lent, .. } = self;
-        Some(crate::windows::quest::select(
+        Some(crate::frames::quest::select(
             lent.giver.as_deref_mut()?,
             select,
             net.as_deref()?,
@@ -1490,7 +1490,7 @@ impl LiveState for LiveView<'_, '_> {
     fn quest_send(&mut self, send: benilla_ui::script::QuestSend) {
         let Self { net, lent, .. } = self;
         if let (Some(giver), Some(net)) = (lent.giver.as_deref_mut(), net.as_deref()) {
-            crate::windows::quest::send(giver, send, net);
+            crate::frames::quest::send(giver, send, net);
         }
     }
 
@@ -1571,7 +1571,7 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn honor(&self) -> Option<benilla_ui::script::HonorState> {
-        crate::windows::honor::honor_of(self.unit(self.active_player()?)?)
+        crate::frames::honor::honor_of(self.unit(self.active_player()?)?)
     }
 
     fn pvp_toggle_timer(&self) -> Option<i32> {
@@ -1585,7 +1585,7 @@ impl LiveState for LiveView<'_, '_> {
 
     fn arena_team_info(&self, slot: usize) -> [u32; 7] {
         let me = self.active_player().and_then(|g| self.unit(g));
-        crate::windows::arena_team::ArenaTeamView::info(me, slot)
+        crate::frames::arena_team::ArenaTeamView::info(me, slot)
     }
 
     fn arena_team_stats(&self, slot: usize) -> [u32; 6] {
@@ -1813,7 +1813,7 @@ impl LiveState for LiveView<'_, '_> {
         let master = self
             .stable
             .open()
-            .and_then(crate::windows::session::NpcSession::npc);
+            .and_then(crate::frames::session::NpcSession::npc);
         if let (Some(master), Some(t)) = (master, self.tabard.target_mut()) {
             t.clear_in_call(master);
         }
@@ -1834,7 +1834,7 @@ impl LiveState for LiveView<'_, '_> {
         let units = self
             .units
             .at(self.selection.as_deref().and_then(|s| s.guid));
-        Some(crate::windows::unit::tokens::base(&units, base).unwrap_or(0))
+        Some(crate::frames::unit::tokens::base(&units, base).unwrap_or(0))
     }
 
     fn unit_token(
@@ -1852,12 +1852,12 @@ impl LiveState for LiveView<'_, '_> {
             // The interact target (`0x60af67`) and the quest window's source (`0x6081b0`).
             UnitBase::Npc => self.interact_target().unwrap_or(0),
             UnitBase::QuestNpc => self.quest_npc().unwrap_or(0),
-            base => crate::windows::unit::tokens::base(&units, base).unwrap_or(0),
+            base => crate::frames::unit::tokens::base(&units, base).unwrap_or(0),
         };
         // A base naming nobody with text after it goes to the name lookup.
         Some(
             (guid != 0 || hops.is_empty())
-                .then(|| crate::windows::unit::tokens::follow(&units, guid, hops))
+                .then(|| crate::frames::unit::tokens::follow(&units, guid, hops))
                 .flatten(),
         )
     }
@@ -1866,7 +1866,7 @@ impl LiveState for LiveView<'_, '_> {
         let units = self
             .units
             .at(self.selection.as_deref().and_then(|s| s.guid));
-        Some(crate::windows::unit::tokens::follow(&units, guid, hops))
+        Some(crate::frames::unit::tokens::follow(&units, guid, hops))
     }
 
     fn group_cells(&self) -> Option<benilla_ui::script::GroupCells> {
@@ -2064,7 +2064,7 @@ impl LiveState for LiveView<'_, '_> {
             let store = self.stores.get(*self.index.as_ref()?.0.get(&me)?).ok()?;
             Some((me, store.0.unit_class()?))
         });
-        crate::windows::calendar::cached_name(
+        crate::frames::calendar::cached_name(
             self.names.as_deref()?,
             self.classes.as_deref(),
             own,
@@ -2079,7 +2079,7 @@ impl LiveState for LiveView<'_, '_> {
             .and_then(|g| g.0)
             .and_then(|guid| {
                 let store = self.stores.get(*self.index.as_ref()?.0.get(&guid)?).ok()?;
-                Some(crate::windows::calendar::player_view(
+                Some(crate::frames::calendar::player_view(
                     store,
                     guid,
                     self.factions.as_deref(),
@@ -2116,7 +2116,7 @@ impl LiveState for LiveView<'_, '_> {
         let units = self
             .units
             .at(self.selection.as_deref().and_then(|s| s.guid));
-        let mut tables = crate::windows::unit::tokens::tables(&units);
+        let mut tables = crate::frames::unit::tokens::tables(&units);
         tables.npc = self.interact_target().unwrap_or(0);
         Some(tables)
     }
@@ -2143,7 +2143,7 @@ impl LiveState for LiveView<'_, '_> {
     /// The pet setter's words and globals (`0x5d6900`) with the usability predicate (`0x5d3e80`).
     fn pet_bar(&self) -> Option<benilla_ui::script::PetBarLive> {
         let bar = self.pet_bar.as_deref()?;
-        Some(crate::windows::pet::bar_live(bar, self.pet_unit.as_ref()))
+        Some(crate::frames::pet::bar_live(bar, self.pet_unit.as_ref()))
     }
 
     /// The slot word at the call (`0x5d4ec0`), its cooldown asked of the pet's history (`0x5d5345`) and its usability walked at the call (`0x5d5400`).
@@ -2153,12 +2153,12 @@ impl LiveState for LiveView<'_, '_> {
         anchor: std::time::Instant,
         ui_now: f64,
     ) -> Option<benilla_ui::script::PetActionView> {
-        let lent = crate::windows::pet::WalkLent {
+        let lent = crate::frames::pet::WalkLent {
             selection: self.selection.as_deref(),
             place: self.place.as_deref(),
             cost: self.cost_ctx(),
         };
-        crate::windows::pet::action_live(
+        crate::frames::pet::action_live(
             self.pet_bar.as_deref()?,
             index,
             self.spells.as_deref(),
@@ -2187,7 +2187,7 @@ impl LiveState for LiveView<'_, '_> {
         true
     }
 
-    /// A pet menu verb on the lent bar inside its call ([`crate::windows::pet::run_menu_verb`]).
+    /// A pet menu verb on the lent bar inside its call ([`crate::frames::pet::run_menu_verb`]).
     fn pet_menu_verb(
         &mut self,
         verb: benilla_ui::script::PetMenuVerb<'_>,
@@ -2195,8 +2195,8 @@ impl LiveState for LiveView<'_, '_> {
         let stable_master = self
             .stable
             .open()
-            .and_then(crate::windows::session::NpcSession::npc);
-        let cx = crate::windows::pet::MenuCx {
+            .and_then(crate::frames::session::NpcSession::npc);
+        let cx = crate::frames::pet::MenuCx {
             bar: self.pet_bar.as_deref()?,
             pet: self.pet_unit.as_ref()?,
             spells: self.spells.as_deref(),
@@ -2205,29 +2205,29 @@ impl LiveState for LiveView<'_, '_> {
             stable_master,
             mover: self.mover.iter().next().map(|g| g.0),
         };
-        Some(crate::windows::pet::run_menu_verb(&cx, verb))
+        Some(crate::frames::pet::run_menu_verb(&cx, verb))
     }
 
     /// `PetStopAttack`'s clear on the lent bar (`0x5d4650`).
     fn pet_stop_attack(&mut self) {
         if let (Some(bar), Some(c)) = (self.pet_bar.as_deref_mut(), &self.commands) {
-            crate::windows::pet::stop_pet_attack(bar, c);
+            crate::frames::pet::stop_pet_attack(bar, c);
         }
     }
 
     /// A reaction or non-Attack command press on the lent words inside the call (`0x5d4210`): gate and latch; the VM signals, then sends.
     fn pet_press(&mut self, slot: u32, order: Option<u32>) -> Option<benilla_ui::script::PetLatch> {
-        let entry = crate::windows::pet::plain_press_word(self.pet_bar.as_deref()?, slot, order)?;
+        let entry = crate::frames::pet::plain_press_word(self.pet_bar.as_deref()?, slot, order)?;
         let selected = self.selection.as_deref().and_then(|s| s.guid);
         let pet = self.pet_unit.as_ref()?;
         let bar = self.pet_bar.as_deref_mut()?;
-        Some(crate::windows::pet::press_plain(bar, pet, entry, selected))
+        Some(crate::frames::pet::press_plain(bar, pet, entry, selected))
     }
 
     /// The latched press's send, under the pet the bar holds now (`0x5d4585`).
     fn pet_press_send(&mut self, word: u32, target: u64) {
         if let (Some(bar), Some(c)) = (self.pet_bar.as_deref(), self.commands.as_deref()) {
-            crate::windows::pet::send_pet_action(bar, c, word, target);
+            crate::frames::pet::send_pet_action(bar, c, word, target);
         }
     }
 
@@ -2242,7 +2242,7 @@ impl LiveState for LiveView<'_, '_> {
             return false;
         };
         let pet_guid = bar.spells.pet_guid;
-        if let Some(flipped) = crate::windows::pet::toggle_slot_autocast(bar, index + 1) {
+        if let Some(flipped) = crate::frames::pet::toggle_slot_autocast(bar, index + 1) {
             if let Some(c) = &self.commands {
                 let _ = c.0.send(benilla_session::net::ClientCommand::PetSetAction {
                     pet_guid,
@@ -2263,8 +2263,7 @@ impl LiveState for LiveView<'_, '_> {
         let Some(bar) = self.pet_bar.as_deref_mut().filter(|_| usable) else {
             return false;
         };
-        let Some(enabled) =
-            crate::windows::pet_book::set_autocast(&mut bar.spells, spell_id, state)
+        let Some(enabled) = crate::frames::pet_book::set_autocast(&mut bar.spells, spell_id, state)
         else {
             return false;
         };
@@ -2285,7 +2284,7 @@ impl LiveState for LiveView<'_, '_> {
         anchor: std::time::Instant,
         ui_now: f64,
     ) -> Option<benilla_ui::script::PetBookState> {
-        Some(crate::windows::pet_book::book_live(
+        Some(crate::frames::pet_book::book_live(
             self.pet_bar.as_deref()?,
             self.spells.as_deref()?,
             self.classes.as_deref(),
@@ -2374,7 +2373,7 @@ impl LiveState for LiveView<'_, '_> {
             .player_entity(self.self_guid.as_ref()?.0?)
             .and_then(|e| self.stores.get(e).ok());
         let containers = self.containers.as_ref();
-        crate::windows::spellbook::book_texture(
+        crate::frames::spellbook::book_texture(
             d,
             || Some(containers?.attack_texture(me?, &spells.forms)),
             || containers?.ranged_texture(me?),
@@ -2414,7 +2413,7 @@ impl LiveState for LiveView<'_, '_> {
         inspect: bool,
         get: &dyn Fn(&str) -> Option<String>,
     ) -> Option<benilla_ui::script::SpellTooltipView> {
-        use crate::windows::tooltip::spell_view::{build_view, ViewCaster, ViewCtx};
+        use crate::frames::tooltip::spell_view::{build_view, ViewCaster, ViewCtx};
         let spells = self.spells.as_deref()?;
         let (objects, items, commands) = self.containers.as_ref()?.item_reads();
         let me = self.me();
@@ -2443,7 +2442,7 @@ impl LiveState for LiveView<'_, '_> {
             known: self
                 .actions
                 .as_deref()
-                .map_or(&crate::windows::spell_info::NO_SPELLS, |a| &a.spells),
+                .map_or(&crate::frames::spell_info::NO_SPELLS, |a| &a.spells),
             auras: me.and_then(|(e, _)| self.auras.get(e).ok()),
             caster_auras: me.and_then(|(e, _)| self.auras.get(e).ok()),
             operands: &operands,
@@ -2542,7 +2541,7 @@ impl LiveState for LiveView<'_, '_> {
         let bound = self.bound.as_deref()?;
         let containers = self.containers.as_ref()?;
         let (objects, items, commands) = containers.item_reads();
-        let held = self.me().map(|(_, me)| crate::windows::macros::Held {
+        let held = self.me().map(|(_, me)| crate::frames::macros::Held {
             me: &me.0,
             objects,
             items,
@@ -2574,7 +2573,7 @@ impl LiveState for LiveView<'_, '_> {
         anchor: std::time::Instant,
         ui_now: f64,
     ) -> Option<Option<(i64, u32, bool)>> {
-        Some(crate::windows::items::item_use::history_read(
+        Some(crate::frames::items::item_use::history_read(
             self.cooldowns.as_deref()?,
             self.spells.as_deref().map(|s| &s.catalog),
             spell_id,
@@ -2621,7 +2620,7 @@ impl LiveState for LiveView<'_, '_> {
             return Some(Answer::Off);
         }
         Some(Answer::History(
-            crate::windows::items::item_use::history_read(
+            crate::frames::items::item_use::history_read(
                 self.cooldowns.as_deref()?,
                 self.spells.as_deref().map(|s| &s.catalog),
                 spell,
@@ -2844,7 +2843,7 @@ impl LiveState for LiveView<'_, '_> {
     /// test now (`0x802cb0`), castable when active or the cached bytes say so, the active icon
     /// while active.
     fn shapeshift_forms(&self) -> Option<Vec<benilla_ui::script::ShapeshiftFormView>> {
-        use crate::windows::spell_info::CallReads;
+        use crate::frames::spell_info::CallReads;
         let caches = self.usable.as_deref()?;
         let spells = self.spells.as_deref()?;
         let now = self.cast_now();
@@ -2854,13 +2853,13 @@ impl LiveState for LiveView<'_, '_> {
                 .iter()
                 .filter_map(|entry| {
                     let d = spells.catalog.get(entry.spell)?;
-                    let active = crate::windows::spell_info::active_spell(
+                    let active = crate::frames::spell_info::active_spell(
                         entry.spell,
                         d,
                         &now,
                         &spells.catalog,
                     );
-                    let texture = crate::windows::action::toggle::shown_icon(d, active);
+                    let texture = crate::frames::action::toggle::shown_icon(d, active);
                     Some(benilla_ui::script::ShapeshiftFormView {
                         spell_id: entry.spell,
                         texture,
@@ -2882,8 +2881,8 @@ impl LiveState for LiveView<'_, '_> {
         let Some(spells) = self.spells.as_deref() else {
             return;
         };
-        f(&crate::windows::spell_info::Answers {
-            tables: crate::windows::spell_info::Tables {
+        f(&crate::frames::spell_info::Answers {
+            tables: crate::frames::spell_info::Tables {
                 spells,
                 skill_lines: self.skill_lines.as_deref().map(|l| &*l.catalog),
                 talents: self.talents.as_deref().map(|t| &*t.catalog),
@@ -2947,7 +2946,7 @@ impl LiveState for LiveView<'_, '_> {
             channel,
             self.spells.as_deref(),
             schools,
-            crate::windows::cast::LockTextSources {
+            crate::frames::cast::LockTextSources {
                 index: self.index.as_deref(),
                 stores: &self.stores,
                 go_templates: self.go_templates.as_deref(),
@@ -2993,7 +2992,7 @@ impl LiveState for LiveView<'_, '_> {
             .as_ref()
             .map(|r| r.state.clone())
             .unwrap_or_default();
-        Some((table, crate::windows::rune::regen_of(fields)))
+        Some((table, crate::frames::rune::regen_of(fields)))
     }
 
     fn banker(&self) -> Option<u64> {
@@ -3285,7 +3284,7 @@ impl LiveState for LiveView<'_, '_> {
 
     fn player_fields(&self) -> Option<benilla_ui::script::PlayerFields> {
         let me = self.unit(self.active_player()?)?;
-        Some(crate::windows::items::player_fields(
+        Some(crate::frames::items::player_fields(
             me,
             self.classes.as_deref(),
         ))
@@ -3293,7 +3292,7 @@ impl LiveState for LiveView<'_, '_> {
 
     fn player_skill(&self, skill: u32) -> Option<Option<u32>> {
         let me = self.unit(self.active_player()?)?;
-        Some(crate::windows::items::player_skill(me, skill))
+        Some(crate::frames::items::player_skill(me, skill))
     }
 
     fn player_proficiency(&self, class: u32) -> Option<Option<u32>> {
@@ -3307,7 +3306,7 @@ impl LiveState for LiveView<'_, '_> {
 
     fn player_rep_rank(&self, faction: u32) -> Option<u8> {
         self.unit(self.active_player()?)?;
-        Some(crate::windows::items::player_rep_rank(
+        Some(crate::frames::items::player_rep_rank(
             self.reputations.as_deref(),
             self.factions.as_deref(),
             faction,
@@ -3316,7 +3315,7 @@ impl LiveState for LiveView<'_, '_> {
 
     fn player_can_dual_wield(&self) -> Option<bool> {
         self.unit(self.active_player()?)?;
-        Some(crate::windows::items::can_dual_wield(
+        Some(crate::frames::items::can_dual_wield(
             self.actions.as_deref(),
             self.spells.as_deref(),
         ))
@@ -3324,7 +3323,7 @@ impl LiveState for LiveView<'_, '_> {
 
     fn player_equip_bypass(&self, class: u32, subclass: u32, slot: u32) -> Option<bool> {
         self.unit(self.active_player()?)?;
-        Some(crate::windows::items::equip_bypass_allows(
+        Some(crate::frames::items::equip_bypass_allows(
             self.actions.as_deref(),
             self.spells.as_deref(),
             class,
@@ -3371,7 +3370,7 @@ impl LiveState for LiveView<'_, '_> {
         self.containers.as_ref()?.bag(
             &self.container_lent(),
             bag,
-            crate::windows::items::BagRead::Held,
+            crate::frames::items::BagRead::Held,
             (anchor, ui_now),
         )
     }
@@ -3387,7 +3386,7 @@ impl LiveState for LiveView<'_, '_> {
             &self.container_lent(),
             bag,
             slot,
-            crate::windows::items::BagRead::Held,
+            crate::frames::items::BagRead::Held,
             (anchor, ui_now),
         )
     }
@@ -3401,7 +3400,7 @@ impl LiveState for LiveView<'_, '_> {
         self.containers.as_ref()?.bag(
             &self.container_lent(),
             bag,
-            crate::windows::items::BagRead::Index,
+            crate::frames::items::BagRead::Index,
             (anchor, ui_now),
         )
     }
@@ -3417,7 +3416,7 @@ impl LiveState for LiveView<'_, '_> {
             &self.container_lent(),
             bag,
             slot,
-            crate::windows::items::BagRead::Index,
+            crate::frames::items::BagRead::Index,
             (anchor, ui_now),
         )
     }
@@ -3490,7 +3489,7 @@ impl LiveState for LiveView<'_, '_> {
     fn swap_gate(&self, src: (i64, u32), dst: (i64, u32)) -> Option<benilla_ui::script::SwapGate> {
         let (objects, items, _) = self.containers.as_ref()?.item_reads();
         let me = objects.player_object()?;
-        Some(crate::windows::items::swap_gate(
+        Some(crate::frames::items::swap_gate(
             me,
             objects,
             items,
@@ -3503,7 +3502,7 @@ impl LiveState for LiveView<'_, '_> {
     fn auto_equip_gate(&self, bag: i64, slot: u32) -> Option<(benilla_ui::script::SwapGate, bool)> {
         let (objects, items, _) = self.containers.as_ref()?.item_reads();
         let me = objects.player_object()?;
-        Some(crate::windows::items::auto_equip_gate(
+        Some(crate::frames::items::auto_equip_gate(
             me,
             objects,
             items,
@@ -3594,12 +3593,12 @@ impl LiveState for LiveView<'_, '_> {
 
     fn char_title(&self, mask: i64) -> Option<benilla_ui::script::TitleRow> {
         let tables = self.char_titles.as_ref()?;
-        crate::windows::title::title_row(&tables.0, mask)
+        crate::frames::title::title_row(&tables.0, mask)
     }
 
     fn player_titles(&self) -> Option<benilla_ui::script::PlayerTitles> {
         let entity = self.player_entity(self.active_player()?)?;
-        Some(crate::windows::title::player_titles(
+        Some(crate::frames::title::player_titles(
             &self.stores.get(entity).ok()?.0,
         ))
     }
@@ -3712,7 +3711,7 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn glyph_targeting(&self) -> Option<benilla_ui::script::GlyphTargeting> {
-        crate::windows::glyph::targeting_of(
+        crate::frames::glyph::targeting_of(
             self.cast.targeting.as_deref()?,
             &self.spells.as_deref()?.catalog,
         )
@@ -3745,7 +3744,7 @@ impl LiveState for LiveView<'_, '_> {
             self.commands.as_deref()?,
         );
         let dual_wields =
-            crate::windows::items::can_dual_wield(self.actions.as_deref(), self.spells.as_deref());
+            crate::frames::items::can_dual_wield(self.actions.as_deref(), self.spells.as_deref());
         Some(sheet.combat_stats(
             store,
             items,
@@ -3846,12 +3845,12 @@ impl LiveState for LiveView<'_, '_> {
         let entity = self.player_entity(self.active_player()?)?;
         let fields = &self.stores.get(entity).ok()?.0;
         let catalog = self.skill_lines.as_deref().map(|l| &*l.catalog);
-        Some(crate::windows::char::skill_slot(fields, catalog, skill_id))
+        Some(crate::frames::char::skill_slot(fields, catalog, skill_id))
     }
 
     fn skill_link_ranks(&self, skill_id: u32) -> Option<(u32, u32)> {
         let entity = self.player_entity(self.active_player()?)?;
-        Some(crate::windows::char::link_ranks(
+        Some(crate::frames::char::link_ranks(
             &self.stores.get(entity).ok()?.0,
             skill_id,
         ))
@@ -4108,7 +4107,7 @@ impl LiveState for LiveView<'_, '_> {
             .zip(self.items.as_deref())
             .and_then(|(entry, items)| items.template_cached(entry));
         Some(fields.map_or_else(Default::default, |f| {
-            crate::windows::trade::item_facts(
+            crate::frames::trade::item_facts(
                 f,
                 template,
                 self.active_player(),
@@ -4129,7 +4128,7 @@ impl LiveState for LiveView<'_, '_> {
         let me = self.active_player();
         Some(
             fields
-                .and_then(|f| crate::windows::socket::trade_stamp(f, me, self.enchants.as_deref())),
+                .and_then(|f| crate::frames::socket::trade_stamp(f, me, self.enchants.as_deref())),
         )
     }
 
@@ -4142,7 +4141,7 @@ impl LiveState for LiveView<'_, '_> {
             .and_then(|s| s.0.object_entry());
         let refundable = entry
             .zip(self.items.as_deref())
-            .is_some_and(|(entry, items)| crate::windows::socket::refundable(items, entry));
+            .is_some_and(|(entry, items)| crate::frames::socket::refundable(items, entry));
         let Some(commands) = self.commands.as_deref() else {
             return;
         };
@@ -4177,7 +4176,7 @@ impl LiveState for LiveView<'_, '_> {
 
     fn area_spirit_poll_drop(&mut self) -> Option<bool> {
         let spirit = self.lent.spirit.as_deref_mut()?;
-        Some(crate::windows::dialog_verbs::poll_drop(
+        Some(crate::frames::dialog_verbs::poll_drop(
             spirit,
             &self.dialogs.spirit,
         ))
@@ -4354,7 +4353,7 @@ impl LiveState for LiveView<'_, '_> {
         let target = self.selection.as_deref().and_then(|s| s.guid);
         let designer = self.tabard.vendor();
         let interact = self.tabard.target_mut();
-        let cx = crate::windows::petition::ActContext {
+        let cx = crate::frames::petition::ActContext {
             target,
             designer,
             interact,
@@ -4520,7 +4519,7 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn close_gossip(&mut self) -> u32 {
-        use crate::windows::session::NpcSession;
+        use crate::frames::session::NpcSession;
         let giver_held = self.lent.giver.as_deref().and_then(|q| q.npc()).is_some();
         self.gossip.close(self.tabard.target_mut(), giver_held)
     }
@@ -4556,14 +4555,14 @@ impl LiveState for LiveView<'_, '_> {
 
 impl MainState<'_> {
     /// The rebuild's writes, `None` while any is missing.
-    fn row_writes(&mut self) -> Option<crate::windows::quest_log::rows::RowWrites<'_>> {
+    fn row_writes(&mut self) -> Option<crate::frames::quest_log::rows::RowWrites<'_>> {
         let Self {
             signals,
             marks,
             expiries,
             ..
         } = self;
-        Some(crate::windows::quest_log::rows::RowWrites {
+        Some(crate::frames::quest_log::rows::RowWrites {
             marks: marks.as_deref_mut()?,
             expiries: expiries.as_deref_mut()?,
             signals: signals.as_deref_mut()?,
@@ -4600,9 +4599,9 @@ enum UiEvent {
     /// A step over the `World`, such as the unit pushes an event's tokens read.
     World(WorldStep),
     /// One cast or channel edge applied to the caster's cast state, its events fired in turn.
-    CastEdge(crate::windows::cast::CastBarEdge),
+    CastEdge(crate::frames::cast::CastBarEdge),
     /// A chat line through the chat add at its step (`0x509dd0` runs inside its caller).
-    Chat(crate::windows::chat::ChatLine),
+    Chat(crate::frames::chat::ChatLine),
 }
 
 /// An argument a system line's template takes.
@@ -4665,7 +4664,7 @@ impl UiEvents {
     }
 
     /// Add `line` through the chat add in turn with the events around it (`0x509dd0`).
-    pub(crate) fn chat(&mut self, line: crate::windows::chat::ChatLine) {
+    pub(crate) fn chat(&mut self, line: crate::frames::chat::ChatLine) {
         self.0.push(UiEvent::Chat(line));
     }
 
@@ -4680,7 +4679,7 @@ impl UiEvents {
         self.0
             .iter()
             .filter_map(|e| match e {
-                UiEvent::Chat(crate::windows::chat::ChatLine::Event(e)) => {
+                UiEvent::Chat(crate::frames::chat::ChatLine::Event(e)) => {
                     Some((e.kind, e.text.clone()))
                 }
                 _ => None,
@@ -4696,7 +4695,7 @@ impl UiEvents {
 
     /// Every chat line queued, taken in order; the rest stays.
     #[cfg(test)]
-    pub(crate) fn take_chat(&mut self) -> Vec<crate::windows::chat::ChatLine> {
+    pub(crate) fn take_chat(&mut self) -> Vec<crate::frames::chat::ChatLine> {
         let mut out = Vec::new();
         let mut kept = Vec::new();
         for e in std::mem::take(&mut self.0) {
@@ -4716,16 +4715,16 @@ impl UiEvents {
 
     /// Apply a cast or channel edge to its caster in turn with the events around it, as the
     /// handler or press that made it does; its `UNIT_SPELLCAST_*` events fire next.
-    pub(crate) fn cast_edge(&mut self, edge: crate::windows::cast::CastBarEdge) {
+    pub(crate) fn cast_edge(&mut self, edge: crate::frames::cast::CastBarEdge) {
         self.0.push(UiEvent::CastEdge(edge));
     }
 
     /// The cast refusals queued, taken.
     #[cfg(test)]
-    pub(crate) fn take_refusals(&mut self) -> Vec<crate::windows::action::CastFail> {
+    pub(crate) fn take_refusals(&mut self) -> Vec<crate::frames::action::CastFail> {
         let mut out = Vec::new();
         self.0.retain(|e| match e {
-            UiEvent::CastEdge(crate::windows::cast::CastBarEdge::Refused { fail, .. }) => {
+            UiEvent::CastEdge(crate::frames::cast::CastBarEdge::Refused { fail, .. }) => {
                 out.push(*fail);
                 false
             }
@@ -4736,7 +4735,7 @@ impl UiEvents {
 
     /// The press steps queued (a send's rest, an attempt's rest), taken in order.
     #[cfg(test)]
-    pub(crate) fn take_press_steps(&mut self) -> Vec<crate::windows::cast::CastBarEdge> {
+    pub(crate) fn take_press_steps(&mut self) -> Vec<crate::frames::cast::CastBarEdge> {
         let mut out = Vec::new();
         self.0.retain(|e| match e {
             UiEvent::CastEdge(edge) if edge.is_step() => {
@@ -4750,7 +4749,7 @@ impl UiEvents {
 
     /// The cast edges queued, in order.
     #[cfg(test)]
-    pub(crate) fn cast_edges(&self) -> Vec<crate::windows::cast::CastBarEdge> {
+    pub(crate) fn cast_edges(&self) -> Vec<crate::frames::cast::CastBarEdge> {
         self.0
             .iter()
             .filter_map(|e| match e {
@@ -4997,7 +4996,7 @@ pub(crate) fn with_world_view<R>(world: &mut World, f: impl FnOnce(&mut LiveView
         // The queued commands a write made inside its call (the cursor's window icon, `0x6162c0`)
         // apply before the call returns, as does a clear of the interact target (`0x518d50`).
         state.0.apply(world);
-        crate::windows::session::finish_clear_in_call(world);
+        crate::frames::session::finish_clear_in_call(world);
     }
     out
 }
@@ -5037,9 +5036,9 @@ pub(crate) fn fire_handler_events(world: &mut World) {
                 fire_batch(world, &mut batch);
                 match step {
                     UiEvent::World(step) => step(world),
-                    UiEvent::CastEdge(edge) => crate::windows::cast::apply_edge(world, edge),
+                    UiEvent::CastEdge(edge) => crate::frames::cast::apply_edge(world, edge),
                     UiEvent::SystemLine(key, args) => system_line(world, key, &args),
-                    UiEvent::Chat(line) => crate::windows::chat::add_now(world, line),
+                    UiEvent::Chat(line) => crate::frames::chat::add_now(world, line),
                     _ => unreachable!(),
                 }
                 // What the step queued fires in its turn, ahead of the rest.
@@ -5069,11 +5068,11 @@ fn system_line(world: &mut World, key: &'static str, args: &[LineArg]) {
         .collect();
     let text = world
         .get_non_send_resource::<UiScript>()
-        .and_then(|script| crate::windows::chat::combat::global_string(script, key))
+        .and_then(|script| crate::frames::chat::combat::global_string(script, key))
         .map(|t| benilla_ui::strings::fill(&t, &args))
         .filter(|t| !t.is_empty());
     if let Some(text) = text {
-        crate::windows::chat::add_chat_line_now(world, 0, text);
+        crate::frames::chat::add_chat_line_now(world, 0, text);
     }
 }
 
@@ -5187,7 +5186,7 @@ mod tests {
     /// each mark the bar changed for a later reader in the frame, and no write marks nothing.
     #[test]
     fn a_verbs_write_of_the_pet_bar_is_seen_changed_by_a_later_reader() {
-        use crate::windows::pet::PetBar;
+        use crate::frames::pet::PetBar;
         #[derive(Resource, Default)]
         struct Step(u8, Option<bool>);
         let mut world = World::new();

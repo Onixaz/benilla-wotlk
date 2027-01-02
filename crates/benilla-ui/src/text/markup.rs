@@ -276,7 +276,7 @@ mod markup_tests {
         assert_eq!(lines[0][2].color, WHITE);
     }
 
-    /// The string `windows::loot::receive_line` emits, on the line's LOOT green (0, 170, 0).
+    /// The string `frames::loot::receive_line` emits, on the line's LOOT green (0, 170, 0).
     #[test]
     fn a_loot_line_draws_its_item_name_in_the_quality_color_and_the_count_in_the_line_color() {
         const LOOT_GREEN: [f32; 4] = [0.0, 170.0 / 255.0, 0.0, 1.0];

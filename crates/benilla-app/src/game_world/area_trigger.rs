@@ -291,7 +291,7 @@ mod tests {
             player.pos = benilla_assets::coords::wow_to_bevy([-8763.73, 847.11, 86.97]);
             world.insert_resource(player);
             world.insert_resource(AreaTriggerTimer(Some(check_due)));
-            world.insert_resource(crate::host::account_data::armed_for_test(
+            world.insert_resource(crate::runtime::account_data::armed_for_test(
                 dir.clone(),
                 save_due,
             ));

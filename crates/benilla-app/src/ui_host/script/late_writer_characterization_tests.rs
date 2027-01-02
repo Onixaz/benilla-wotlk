@@ -130,7 +130,7 @@ fn a_moved_software_cursor_draws_in_its_frame() {
     lift_cover(&mut rig);
     rig.app
         .world_mut()
-        .resource_mut::<crate::host::video::VideoConfig>()
+        .resource_mut::<crate::runtime::video::VideoConfig>()
         .hw_cursor = false;
     let at = |rig: &mut Rig, p: Vec2| {
         let mut q = rig.app.world_mut().query::<&mut Window>();

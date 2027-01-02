@@ -96,7 +96,7 @@ static POLICY: RwLock<Option<TexFilterSetting>> = RwLock::new(None);
 /// Bumped on each publish that moves the policy.
 static GENERATION: AtomicU32 = AtomicU32::new(0);
 
-/// Publish the resolved policy: first from the CVar load (`benilla_app::host::cvars::load_config`,
+/// Publish the resolved policy: first from the CVar load (`benilla_app::runtime::cvars::load_config`,
 /// the `CvarLoad` set), before any system can request a texture, then on each change.
 pub fn publish_tex_filter(setting: TexFilterSetting) {
     let mut policy = POLICY

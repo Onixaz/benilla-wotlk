@@ -199,7 +199,7 @@ mod tests {
         let mut s = UiScript::new_glue().unwrap();
         s.set_screen_size(1024.0, 768.0);
         // The CVar registry the app seeds every VM with.
-        s.seed_cvars(crate::host::cvars::Cvars::default().vm_seed());
+        s.seed_cvars(crate::runtime::cvars::Cvars::default().vm_seed());
         let mut errors = load_glue(&mut s);
         // `load_glue` reports the walk's handler errors; the rest are the screen's and the ticks'.
         let _ = s.take_errors();
@@ -301,10 +301,10 @@ mod tests {
     fn the_credits_window_switches_between_its_three_files() {
         let _ = benilla_formats::wow_data_or_skip!();
         // The credits files lie loose in the install's locale folder.
-        let _loose = crate::host::loose_files::lay_install();
+        let _loose = crate::runtime::loose_files::lay_install();
         let mut s = UiScript::new_glue().unwrap();
         s.set_screen_size(1024.0, 768.0);
-        s.seed_cvars(crate::host::cvars::Cvars::default().vm_seed());
+        s.seed_cvars(crate::runtime::cvars::Cvars::default().vm_seed());
         s.set_glue_file_reader(Box::new(reference_ui::read));
         let _ = load_glue(&mut s);
         set_glue_screen(&mut s, GlueScreen::Login);
@@ -394,7 +394,7 @@ mod tests {
         let _ = benilla_formats::wow_data_or_skip!();
         let mut s = UiScript::new_glue().unwrap();
         s.set_screen_size(1024.0, 768.0);
-        s.seed_cvars(crate::host::cvars::Cvars::default().vm_seed());
+        s.seed_cvars(crate::runtime::cvars::Cvars::default().vm_seed());
         let opened = Rc::new(RefCell::new(Vec::new()));
         s.set_movie_host(Box::new(Host(opened.clone())));
         let _ = load_glue(&mut s);
@@ -439,7 +439,7 @@ mod tests {
         let _ = benilla_formats::wow_data_or_skip!();
         let mut s = UiScript::new_glue().unwrap();
         s.set_screen_size(1024.0, 768.0);
-        s.seed_cvars(crate::host::cvars::Cvars::default().vm_seed());
+        s.seed_cvars(crate::runtime::cvars::Cvars::default().vm_seed());
         let _ = load_glue(&mut s);
         set_glue_screen(&mut s, GlueScreen::Login);
         s.tick(0.1);
@@ -484,7 +484,7 @@ mod tests {
             height: 1080,
         };
         s.set_screen_resolutions(vec![hd], Some(hd));
-        s.seed_cvars(crate::host::cvars::Cvars::default().vm_seed());
+        s.seed_cvars(crate::runtime::cvars::Cvars::default().vm_seed());
         let _ = load_glue(&mut s);
         set_glue_screen(&mut s, GlueScreen::Login);
         s.tick(0.1);
@@ -554,7 +554,7 @@ mod tests {
         let _ = benilla_formats::wow_data_or_skip!();
         let mut s = UiScript::new_glue().unwrap();
         s.set_screen_size(1024.0, 768.0);
-        s.seed_cvars(crate::host::cvars::Cvars::default().vm_seed());
+        s.seed_cvars(crate::runtime::cvars::Cvars::default().vm_seed());
         let _ = load_glue(&mut s);
         set_glue_screen(&mut s, GlueScreen::Login);
         for _ in 0..3 {

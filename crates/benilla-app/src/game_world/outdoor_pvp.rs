@@ -41,7 +41,7 @@ pub(crate) fn register(app: &mut App) {
         // of its unique signals (`0x52b247`).
         warn_unflagged
             .in_set(crate::game_loop::UiIdleStep::Rest)
-            .after(crate::windows::macros::update_dynamic)
+            .after(crate::frames::macros::update_dynamic)
             .before(crate::ui_host::script::live::flush_unique_signals)
             .run_if(warning_due),
     );

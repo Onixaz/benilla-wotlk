@@ -1993,7 +1993,7 @@ pub enum ClientCommand {
         target: u64,
     },
     /// `CMSG_BEGIN_TRADE`: accept a request; the server sends `OPEN_WINDOW` to both. Sent only by
-    /// `benilla-app`'s `windows::trade::answer_trade_request`.
+    /// `benilla-app`'s `frames::trade::answer_trade_request`.
     BeginTrade,
     /// `CMSG_IGNORE_TRADE` (`0x119`): the refusal ladder's ignore leg; vmangos answers the
     /// initiator `TRADE_STATUS_IGNORE_YOU`.
@@ -2031,7 +2031,7 @@ pub enum ClientCommand {
     LogoutCancel,
     /// `CMSG_JOIN_CHANNEL`: `/join` and the zone auto-join. `channel_id` (the name's
     /// `ChatChannels.dbc` row, 0 for a custom channel), `auto_joined` and `voice` ride only
-    /// 3.3.5a's body; `benilla-app`'s `windows::chat::ChannelState::join_command` fills them.
+    /// 3.3.5a's body; `benilla-app`'s `frames::chat::ChannelState::join_command` fills them.
     JoinChannel {
         name: String,
         password: String,
