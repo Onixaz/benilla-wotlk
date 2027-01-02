@@ -155,7 +155,6 @@ fn leave_for_the_flight(world: &mut World) {
     let Some((store, auras)) = me.iter(world).next() else {
         return;
     };
-    let echoed = store.0.unit_stand_state();
     let mounted = store.0.unit_is_mounted()
         && store.0.unit_flags() & crate::player::UNIT_FLAG_TAXI_FLIGHT == 0;
     let form = store.0.unit_shapeshift_form();
@@ -170,10 +169,7 @@ fn leave_for_the_flight(world: &mut World) {
         }
         _ => Vec::new(),
     };
-    let standing = world
-        .get_resource::<crate::player::Player>()
-        .map_or(echoed, |p| p.committed_stand_state(echoed))
-        == 0;
+    crate::player::stand_up(world);
     // The setup's dismount, the local one with its copy dropped in the call (`0x7412e0`).
     if mounted {
         crate::units::entities::local_dismount(world);
@@ -181,9 +177,6 @@ fn leave_for_the_flight(world: &mut World) {
     // Each aura cancel: its early form drop, then its send after the drop's listeners (`0x80324d`, `0x803458`).
     for spell_id in form_auras {
         crate::frames::shapeshift::cancel_aura_step(world, spell_id);
-    }
-    if !standing {
-        world.write_message(crate::player::StandStateRequest { state: 0 });
     }
 }
 

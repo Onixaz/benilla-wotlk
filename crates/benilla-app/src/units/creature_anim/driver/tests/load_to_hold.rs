@@ -46,10 +46,7 @@ fn shooter(app: &mut App, ranged: (u8, u8), anim: u16) -> Entity {
             },
         ))
         .id();
-    app.world_mut().write_message(SheathRequest {
-        entity: unit,
-        state: 2,
-    });
+    crate::units::creature_anim::set_sheath_state(app.world_mut(), unit, 2);
     app.update();
     app.update();
     unit

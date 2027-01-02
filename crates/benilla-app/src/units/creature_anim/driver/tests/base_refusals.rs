@@ -1581,9 +1581,7 @@ fn a_seated_passengers_idles_take_its_torso() {
             crate::units::creature_anim::AutoRepeatArmed,
         ));
         let entity = rig.unit;
-        rig.app
-            .world_mut()
-            .write_message(SheathRequest { entity, state: 2 });
+        crate::units::creature_anim::set_sheath_state(rig.app.world_mut(), entity, 2);
         rig.app.update();
         rig.packet(ALWAYS, ());
         rig.app.update();

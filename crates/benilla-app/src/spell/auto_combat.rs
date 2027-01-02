@@ -434,9 +434,7 @@ fn melee_enter(
         None,
         false,
         seam.auto_repeat.as_mut(),
-        &mut seam.sheath,
         &mut seam.ecs,
-        &seam.net,
         &mut *ui,
     );
 }

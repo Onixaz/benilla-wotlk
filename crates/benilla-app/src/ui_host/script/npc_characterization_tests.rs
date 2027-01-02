@@ -9,12 +9,12 @@ use benilla_session::net::ClientCommand;
 use bevy::prelude::{Entity, Transform};
 
 /// The NPC's guid.
-const NPC: u64 = 0xF130_0000_0300_0001;
+pub(super) const NPC: u64 = 0xF130_0000_0300_0001;
 /// A second NPC.
 const NPC2: u64 = 0xF130_0000_0300_0002;
 
 /// A creature with `npc_flags` standing at `position`; ours is `[-8949.95, -132.493, 83.5312]`.
-fn npc_at(guid: u64, npc_flags: u32, position: [f32; 3]) -> SessionEvent {
+pub(super) fn npc_at(guid: u64, npc_flags: u32, position: [f32; 3]) -> SessionEvent {
     npc_with(guid, npc_flags, position, &[])
 }
 
@@ -48,7 +48,7 @@ fn npc_with(guid: u64, npc_flags: u32, position: [f32; 3], extra: &[(u16, u32)])
 }
 
 /// Beside us, inside the 4 yd a zero combat reach leaves.
-const NEAR: [f32; 3] = [-8949.0, -132.0, 83.5];
+pub(super) const NEAR: [f32; 3] = [-8949.0, -132.0, 83.5];
 /// 20 yd off.
 const FAR: [f32; 3] = [-8929.0, -132.0, 83.5];
 
@@ -1606,7 +1606,7 @@ const TAXI_EVENTS: &[&str] = &[
 ];
 
 /// `SMSG_SHOWTAXINODES` for `master` at Stormwind (2) knowing Sentinel Hill (4), Ironforge (6) and Thelsamar (8).
-fn stormwind_nodes(master: u64) -> SessionEvent {
+pub(super) fn stormwind_nodes(master: u64) -> SessionEvent {
     let mut known_mask = benilla_protocol::messages::TaxiMask::default();
     for id in [2, 4, 6, 8] {
         known_mask.set(id);

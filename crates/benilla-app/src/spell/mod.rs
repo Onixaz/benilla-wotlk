@@ -60,9 +60,9 @@ pub(crate) use inflight::{
     auto_repeat_finish, auto_repeat_melee_leave, cancel_auto_repeat_records_and_tail,
     cancel_auto_repeat_records_started, cancel_auto_repeat_world, cancel_casts_at,
     cancel_ranged_casts, cast_interrupted_by_combat, clear_on_world_leave, end_ranged_mode,
-    inflight, pet_setter_cancel, press_cancel_auto_repeat, ranged_cast_pending, ActiveChannel,
-    AutoRepeatActive, PendingCast, PendingRecord, QueuedMeleeSpell, SelfCancel,
-    SPELL_INTERRUPT_MOVEMENT,
+    inflight, pet_setter_cancel, press_cancel_auto_repeat, queue_cancel_auto_repeat,
+    ranged_cast_pending, ActiveChannel, AutoRepeatActive, PendingCast, PendingRecord,
+    QueuedMeleeSpell, SelfCancel, SPELL_INTERRUPT_MOVEMENT,
 };
 pub(crate) use mods::{SpellModifiers, OP_CAST_TIME, OP_COST, OP_DURATION, OP_GCD, OP_RADIUS};
 #[cfg(test)]

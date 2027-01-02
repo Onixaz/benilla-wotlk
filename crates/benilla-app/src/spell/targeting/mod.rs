@@ -912,7 +912,6 @@ mod tests {
         world.init_resource::<crate::spell::AutoRepeatActive>();
         world.init_resource::<SpellTargeting>();
         world.init_resource::<crate::spell::HeldForPick>();
-        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
         world.init_resource::<crate::frames::party::GroupState>();
         // The refusal's end (`0x808200` -> `0x7fecc0`) runs its cast edge against these.
         world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));

@@ -7,9 +7,7 @@ use bevy::prelude::*;
 
 use benilla_formats::{SpellCatalog, SpellDisplay, SpellVisualCatalog, VisualKit, VisualStages};
 
-use super::super::{
-    CastEvent, CastEventKind, CastHold, EmoteAnim, RangedHold, SheathRequest, WoundAnim,
-};
+use super::super::{CastEvent, CastEventKind, CastHold, EmoteAnim, RangedHold, WoundAnim};
 use super::{
     route_cast_visuals, KitPush, MissileSpawn, SpellKitFx, SpellKitShake, SpellKitSound,
     SpellVisuals, StateDoneKit,
@@ -42,7 +40,6 @@ fn app() -> App {
         .add_message::<SpellKitShake>()
         .add_message::<crate::units::weapon_trail::TrailArm>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::PrecastAnim>()
@@ -62,8 +59,7 @@ fn app() -> App {
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
         .add_message::<crate::spell::aura_visual::AuraProc>()
-        .add_message::<super::UnitEffectClear>()
-        .add_message::<SheathRequest>();
+        .add_message::<super::UnitEffectClear>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
         HashMap::from([
             (
@@ -411,7 +407,6 @@ fn precast_kit_sound_rings_once_at_start() {
         .add_message::<SpellKitShake>()
         .add_message::<crate::units::weapon_trail::TrailArm>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::PrecastAnim>()
@@ -431,8 +426,7 @@ fn precast_kit_sound_rings_once_at_start() {
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
         .add_message::<crate::spell::aura_visual::AuraProc>()
-        .add_message::<super::UnitEffectClear>()
-        .add_message::<SheathRequest>();
+        .add_message::<super::UnitEffectClear>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
         HashMap::from([(
             HERB_VISUAL,
@@ -729,12 +723,10 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
         .add_message::<super::UnitEffectClear>();
     app.init_resource::<benilla_session::net::GuidIndex>();
     app.add_message::<crate::spell::aura_visual::BodyProcPlay>();
-    app.add_message::<SheathRequest>();
     app.add_message::<SpellKitSound>()
         .add_message::<SpellKitShake>()
         .add_message::<crate::units::weapon_trail::TrailArm>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::PrecastAnim>();
@@ -906,7 +898,6 @@ fn an_ending_aura_plays_its_state_done_kit_once() {
         .add_message::<super::UnitEffectClear>();
     app.init_resource::<benilla_session::net::GuidIndex>();
     app.add_message::<crate::spell::aura_visual::BodyProcPlay>();
-    app.add_message::<SheathRequest>();
     app.add_message::<SpellKitSound>()
         .add_message::<SpellKitShake>()
         .add_message::<EmoteAnim>()
@@ -922,7 +913,6 @@ fn an_ending_aura_plays_its_state_done_kit_once() {
         .add_message::<super::UnitEffectClear>()
         .add_message::<crate::units::weapon_trail::TrailArm>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::PrecastAnim>();
@@ -1034,7 +1024,6 @@ fn a_harmful_go_wounds_each_hit_once_and_a_missile_arrival_always() {
         .add_message::<SpellKitShake>()
         .add_message::<crate::units::weapon_trail::TrailArm>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::PrecastAnim>()
@@ -1054,8 +1043,7 @@ fn a_harmful_go_wounds_each_hit_once_and_a_missile_arrival_always() {
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
         .add_message::<crate::spell::aura_visual::AuraProc>()
-        .add_message::<super::UnitEffectClear>()
-        .add_message::<SheathRequest>();
+        .add_message::<super::UnitEffectClear>();
     let stages = VisualStages {
         impact: IMPACT_KIT,
         state: STATE_KIT,
@@ -1180,7 +1168,6 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
         .add_message::<SpellKitShake>()
         .add_message::<crate::units::weapon_trail::TrailArm>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::PrecastAnim>()
@@ -1200,8 +1187,7 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
         .add_message::<crate::spell::aura_visual::AuraProc>()
-        .add_message::<super::UnitEffectClear>()
-        .add_message::<SheathRequest>();
+        .add_message::<super::UnitEffectClear>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
         HashMap::from([
             (
@@ -1399,7 +1385,6 @@ fn ground_app(
         .add_message::<SpellKitShake>()
         .add_message::<crate::units::weapon_trail::TrailArm>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::PrecastAnim>()
@@ -1419,8 +1404,7 @@ fn ground_app(
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
         .add_message::<crate::spell::aura_visual::AuraProc>()
-        .add_message::<super::UnitEffectClear>()
-        .add_message::<SheathRequest>();
+        .add_message::<super::UnitEffectClear>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables_with_paths(
         HashMap::from([(VISUAL, stages)]),
         kits,
@@ -2067,7 +2051,6 @@ fn real_shooter(weapon: &RealRanged) -> Option<(App, Entity)> {
         .add_message::<SpellKitShake>()
         .add_message::<crate::units::weapon_trail::TrailArm>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::PrecastAnim>()
@@ -2087,8 +2070,7 @@ fn real_shooter(weapon: &RealRanged) -> Option<(App, Entity)> {
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
         .add_message::<crate::spell::aura_visual::AuraProc>()
-        .add_message::<super::UnitEffectClear>()
-        .add_message::<SheathRequest>();
+        .add_message::<super::UnitEffectClear>();
     app.insert_resource(SpellVisuals(visuals));
     app.insert_resource(crate::frames::action::Spells {
         catalog: spells,
@@ -2202,7 +2184,7 @@ fn a_real_gun_or_crossbow_shooters_auto_shot_go_plays_attackrifle() {
 }
 
 /// Auto Shot's START, once per auto-repeat activation, arms the LoadBow (105) pull as the cast
-/// hold, with [`RangedHold`] and the ranged sheath snap; the GO releases it and fires.
+/// hold, with [`RangedHold`]; the GO releases it and fires.
 #[test]
 fn a_real_bow_shooters_auto_shot_start_arms_the_loadbow_hold() {
     let Some((mut app, unit)) = real_shooter(&WORN_SHORTBOW) else {
@@ -2224,15 +2206,6 @@ fn a_real_bow_shooters_auto_shot_start_arms_the_loadbow_hold() {
         app.world().entity(unit).get::<RangedHold>().is_some(),
         "…and the any-caster `0x400` weapon-visual hold"
     );
-    let sheaths: Vec<_> = app
-        .world_mut()
-        .resource_mut::<Messages<SheathRequest>>()
-        .drain()
-        .filter(|s| s.entity == unit)
-        .map(|s| s.state)
-        .collect();
-    assert_eq!(sheaths, vec![2], "…and the ranged stance snaps drawn");
-
     app.world_mut().write_message(cast_event(
         unit,
         AUTO_SHOT,
@@ -2307,7 +2280,6 @@ fn an_instant_hit_plays_its_impact_kit_and_no_state_kit() {
         .add_message::<SpellKitShake>()
         .add_message::<crate::units::weapon_trail::TrailArm>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<super::PrecastAnim>()
@@ -2327,8 +2299,7 @@ fn an_instant_hit_plays_its_impact_kit_and_no_state_kit() {
         .add_message::<super::SpellEffectClear>()
         .add_message::<super::KitEffectClear>()
         .add_message::<crate::spell::aura_visual::AuraProc>()
-        .add_message::<super::UnitEffectClear>()
-        .add_message::<SheathRequest>();
+        .add_message::<super::UnitEffectClear>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(
         HashMap::from([(
             CHARGE_VISUAL,
@@ -2459,7 +2430,6 @@ fn an_anim_only_state_kit_still_arms_on_the_aura_add_edge() {
         .add_message::<super::UnitEffectClear>()
         .init_resource::<benilla_session::net::GuidIndex>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
@@ -2540,7 +2510,6 @@ fn a_detection_aura_s_state_kit_follows_our_own_aura_vision() {
         .add_message::<super::UnitEffectClear>()
         .init_resource::<benilla_session::net::GuidIndex>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
@@ -3519,6 +3488,35 @@ fn a_kit_resolves_its_weapon_effects_and_model_attach_rows() {
     );
 }
 
+/// Our own body, its melee weapon drawn, and the tap its `CMSG_SETSHEATHED` go to.
+fn armed_self(
+    app: &mut App,
+) -> (
+    Entity,
+    crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+) {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    app.insert_resource(benilla_session::net::NetCommands(tx));
+    let unit = app
+        .world_mut()
+        .spawn((
+            benilla_session::net::SelfPlayer,
+            super::super::AnimDriver::sheathed_as(1),
+        ))
+        .id();
+    (unit, rx)
+}
+
+/// The sheath states sent.
+fn sheaths(rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>) -> Vec<u32> {
+    rx.try_iter()
+        .filter_map(|c| match c {
+            benilla_session::net::ClientCommand::SetSheathed { state } => Some(state),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A weapon effect stows the weapons unless the spell keeps its sheath (`Attributes & 0x40000`).
 #[test]
 fn a_weapon_effect_stows_unless_the_spell_keeps_the_sheath() {
@@ -3529,7 +3527,6 @@ fn a_weapon_effect_stows_unless_the_spell_keeps_the_sheath() {
     };
     let run = |attributes: u32| {
         let mut app = App::new();
-        app.add_message::<SheathRequest>();
         app.insert_resource(crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays(HashMap::from([(
                 SPELL,
@@ -3540,21 +3537,16 @@ fn a_weapon_effect_stows_unless_the_spell_keeps_the_sheath() {
             )])),
             ..crate::frames::action::Spells::empty_for_tests()
         });
-        let unit = app.world_mut().spawn_empty().id();
+        let (unit, rx) = armed_self(&mut app);
         let _ = app.world_mut().run_system_once(
-            move |mut w: MessageWriter<SheathRequest>,
-                  spells: Res<crate::frames::action::Spells>| {
+            move |mut w: super::super::SheathCalls, spells: Res<crate::frames::action::Spells>| {
                 super::stow_for_weapon_effects(&mut w, &spells, unit, SPELL, &kit);
             },
         );
-        app.world()
-            .resource::<Messages<SheathRequest>>()
-            .iter_current_update_messages()
-            .map(|r| r.state)
-            .collect::<Vec<_>>()
+        sheaths(&rx)
     };
     assert_eq!(run(0), vec![0], "stowed");
-    assert_eq!(run(0x40000), Vec::<u8>::new(), "the sheath is kept");
+    assert_eq!(run(0x40000), Vec::<u32>::new(), "the sheath is kept");
     assert_eq!(
         run(0x2),
         vec![0, 2],
@@ -4723,7 +4715,7 @@ fn our_send_holds_and_our_start_releases_without_a_second_precast() {
 
 /// The sheath snap tests `Attributes & 0x2` alone (`0x7fa301`); `AttributesEx2 & 0x20` is the auto-repeat arming (`0x7fa314`).
 #[test]
-fn only_the_ranged_attribute_snaps_the_sheath_on_a_sent() {
+fn only_the_ranged_attribute_snaps_the_sheath_at_a_cast_start() {
     const AUTO_ONLY: u32 = 19435;
     let mut app = app();
     app.world_mut()
@@ -4753,27 +4745,43 @@ fn only_the_ranged_attribute_snaps_the_sheath_on_a_sent() {
             },
         ),
     ]));
-    let unit = app.world_mut().spawn_empty().id();
-    let sheaths = |app: &mut App| -> Vec<u8> {
+    let (unit, rx) = armed_self(&mut app);
+    super::draw_for_cast_start(app.world_mut(), unit, AUTO_ONLY);
+    assert!(sheaths(&rx).is_empty(), "auto-repeat alone does not");
+    super::draw_for_cast_start(app.world_mut(), unit, SPELL);
+    assert!(sheaths(&rx).is_empty(), "a plain spell does not");
+    super::draw_for_cast_start(app.world_mut(), unit, RANGED_SPELL);
+    assert_eq!(sheaths(&rx), [2], "the ranged attribute snaps it");
+}
+
+/// A visual that throws a hand's item, its missile model -1 or -2, draws the melee weapons
+/// (`0x7fa35c`-`0x7fa37b`); one without the missile column set, or with a model of its own, does not.
+#[test]
+fn a_cast_that_throws_a_held_weapon_draws_it() {
+    let draws = |missile_gate: u32, missile_model: i32| {
+        let mut app = app();
+        app.world_mut().resource_mut::<SpellVisuals>().0 = SpellVisualCatalog::from_tables(
+            HashMap::from([(
+                VISUAL,
+                VisualStages {
+                    missile_gate,
+                    missile_model: missile_model as u32,
+                    ..Default::default()
+                },
+            )]),
+            HashMap::new(),
+        );
+        let (unit, rx) = armed_self(&mut app);
         app.world_mut()
-            .resource_mut::<Messages<SheathRequest>>()
-            .drain()
-            .filter(|s| s.entity == unit)
-            .map(|s| s.state)
-            .collect()
+            .entity_mut(unit)
+            .insert(super::super::AnimDriver::sheathed_as(0));
+        super::draw_for_cast_start(app.world_mut(), unit, SPELL);
+        sheaths(&rx)
     };
-    app.world_mut()
-        .write_message(cast_event(unit, RANGED_SPELL, CastEventKind::Sent));
-    app.update();
-    assert_eq!(sheaths(&mut app), [2], "the ranged attribute snaps it");
-    app.world_mut()
-        .write_message(cast_event(unit, AUTO_ONLY, CastEventKind::Sent));
-    app.update();
-    assert!(sheaths(&mut app).is_empty(), "auto-repeat alone does not");
-    app.world_mut()
-        .write_message(cast_event(unit, SPELL, CastEventKind::Sent));
-    app.update();
-    assert!(sheaths(&mut app).is_empty(), "a plain spell does not");
+    assert_eq!(draws(1, -1), [1], "the main hand's");
+    assert_eq!(draws(1, -2), [1], "the off hand's");
+    assert_eq!(draws(0, -1), [0u32; 0], "no missile");
+    assert_eq!(draws(1, 7), [0u32; 0], "a model of its own");
 }
 
 /// A failure: `SMSG_SPELL_FAILURE` naming the running cast launches and drops (`0x72ed80`); the
@@ -5085,7 +5093,6 @@ fn aura_arm_app_with(state_kit: VisualKit) -> App {
         .add_message::<super::UnitEffectClear>()
         .init_resource::<benilla_session::net::GuidIndex>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
@@ -6196,7 +6203,6 @@ fn a_beam_spells_flag_1_state_kit_arms_when_the_beam_reaches_its_unit() {
         .add_message::<super::SpellEffectClear>()
         .init_resource::<benilla_session::net::GuidIndex>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()
@@ -6736,7 +6742,6 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
         .add_message::<super::super::AnimKitEffectAdd>()
         .init_resource::<benilla_session::net::GuidIndex>()
         .add_message::<crate::spell::aura_visual::BodyProcPlay>()
-        .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
         .add_message::<super::BaseAnimRecompute>()
         .add_message::<super::super::AnimKitEffectAdd>()

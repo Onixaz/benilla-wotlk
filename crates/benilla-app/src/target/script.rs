@@ -377,7 +377,6 @@ mod tests {
         world.init_resource::<crate::spell::AutoRepeatActive>();
         world.init_resource::<crate::frames::loot::LootState>();
         world.init_resource::<crate::frames::loot::LootLatch>();
-        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
         world.init_resource::<crate::frames::party::GroupState>();
         world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<benilla_session::net::Reputations>();

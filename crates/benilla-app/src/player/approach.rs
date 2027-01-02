@@ -249,19 +249,14 @@ pub(crate) struct AutoMove<'w, 's> {
     follow: Res<'w, FollowState>,
     player: Res<'w, Player>,
     me: Query<'w, 's, (&'static Guid, &'static ObjectStore), With<SelfPlayer>>,
-    stand: MessageWriter<'w, super::StandStateRequest>,
     transports: Query<'w, 's, &'static Transform>,
     clock: crate::runtime::async_clock::AsyncClock<'w>,
-    /// The arm that ends a follow: its `AUTOFOLLOW_END`, then its goal, at the system's step.
+    /// The arm's own steps, run in order as the system returns: with a follow on, its
+    /// `AUTOFOLLOW_END` and the goal; then our stand-up.
     commands: Commands<'w, 's>,
 }
 
 impl AutoMove<'_, '_> {
-    /// Ask to stand, as a click that stands the player does.
-    pub(crate) fn stand_up(&mut self) {
-        self.stand.write(super::StandStateRequest { state: 0 });
-    }
-
     pub(crate) fn can_auto_interact(&self) -> bool {
         can_auto_interact(
             self.approach.enabled,
@@ -393,10 +388,6 @@ impl AutoMove<'_, '_> {
     /// Deviation: the reference leaves a walk's forward held under a turn that replaces it
     /// (`0x727422`-`0x727466`); here the new goal holds none.
     fn arm(&mut self, toward: Toward, at: Vec3, stop: f32) -> Result<(), Refused> {
-        let standing = self
-            .me
-            .single()
-            .is_ok_and(|(_, s)| s.0.unit_stand_state() == 0);
         let leashed = toward.leashed() && self.player.pos.distance_squared(at) >= LEASH_SQ;
         let goal = (!leashed).then(|| Goal {
             toward,
@@ -425,9 +416,8 @@ impl AutoMove<'_, '_> {
             return Err(Refused::TooFar);
         }
         info!("approach: {toward:?}, stopping {stop:.2} yd short");
-        if !standing {
-            self.stand.write(super::StandStateRequest { state: 0 });
-        }
+        // Behind the goal's write (`0x72759b`).
+        self.commands.queue(super::stand_up);
         Ok(())
     }
 }
@@ -924,7 +914,6 @@ mod tests {
                 value: 7.0,
                 env_override: false,
             })
-            .add_message::<super::super::StandStateRequest>()
             .add_systems(
                 Update,
                 (
@@ -938,6 +927,7 @@ mod tests {
         app.world_mut().spawn((
             SelfPlayer,
             Guid(ME),
+            super::super::LocalControl,
             ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
@@ -1075,6 +1065,8 @@ mod tests {
     fn a_seated_player_stands_to_walk() {
         let at = Vec3::new(14.0, 0.0, 0.0);
         let mut app = world(at, 1);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        app.insert_resource(benilla_session::net::NetCommands(tx));
         assert_eq!(
             start(
                 &mut app,
@@ -1084,11 +1076,12 @@ mod tests {
             ),
             Ok(())
         );
-        let asks: Vec<u8> = app
-            .world_mut()
-            .resource_mut::<Messages<super::super::StandStateRequest>>()
-            .drain()
-            .map(|m| m.state)
+        let asks: Vec<u32> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                benilla_session::net::ClientCommand::StandStateChange { state } => Some(state),
+                _ => None,
+            })
             .collect();
         assert_eq!(asks, vec![0]);
     }

@@ -38,6 +38,7 @@ pub(crate) fn follow_unit(world: &mut World, name: String, exact: bool) {
             crate::ui_host::script_calls::step_ran(
                 world.run_system_cached_with(crate::target::start_follow, guid),
             );
+            crate::player::stand_up(world);
             world
                 .get_resource_or_init::<UiEvents>()
                 .fire("AUTOFOLLOW_BEGIN", vec![ScriptValue::Str(name)]);

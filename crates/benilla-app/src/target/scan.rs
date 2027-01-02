@@ -1729,8 +1729,6 @@ mod tests {
         world.insert_resource(NetCommands(tx));
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::AutoRepeatActive>();
-        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
-        world.init_resource::<Messages<crate::player::StandStateRequest>>();
         world.init_resource::<Selection>();
         world.init_resource::<crate::frames::loot::LootState>();
         world.init_resource::<crate::frames::loot::LootLatch>();
@@ -2656,7 +2654,6 @@ mod tests {
         world.init_resource::<crate::spell::AutoRepeatActive>();
         world.init_resource::<crate::frames::loot::LootState>();
         world.init_resource::<crate::frames::loot::LootLatch>();
-        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
         world.spawn((
             SelfPlayer,
             Guid(ME_GUID),

@@ -433,7 +433,7 @@ fn hunter() -> Option<(Rig, Receiver<ClientCommand>)> {
 }
 
 /// A hostile monster `yards` ahead of us on our facing (+X), selected.
-fn prey_ahead(rig: &mut Rig, yards: f32) {
+pub(super) fn prey_ahead(rig: &mut Rig, yards: f32) {
     let mut create = npc_create(PREY, 0);
     if let SessionEvent::ObjectCreate { position, .. } = &mut create {
         *position = [-8949.95 + yards, -132.493, 83.5312];

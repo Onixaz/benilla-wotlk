@@ -241,7 +241,6 @@ fn app_with_chains() -> App {
     app.init_resource::<benilla_session::net::GuidIndex>();
     app.add_message::<crate::units::creature_anim::BaseAnimRecompute>();
     app.add_message::<crate::units::creature_anim::AnimKitEffectAdd>();
-    app.add_message::<crate::units::creature_anim::SheathRequest>();
     app.add_message::<BodyProcPlay>();
     app.init_resource::<benilla_world::model_render::FarSideTwins>();
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(

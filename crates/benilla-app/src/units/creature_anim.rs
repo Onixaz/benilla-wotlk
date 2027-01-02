@@ -385,9 +385,7 @@ pub(crate) fn start_attack_local(
     modal: Option<u32>,
     queue_ranged: bool,
     auto_repeat: &mut crate::spell::AutoRepeatActive,
-    sheath: &mut MessageWriter<SheathRequest>,
     commands: &mut Commands,
-    net: &benilla_session::net::NetCommands,
     sink: &mut dyn crate::frames::action::signals::SignalSink,
 ) {
     if modal.is_some() {
@@ -408,8 +406,9 @@ pub(crate) fn start_attack_local(
         return;
     }
     // Starting an attack stands you up, after the attackability check but before the range logic
-    // and the already-attacking skip, so a re-issued or out-of-reach attack stands you too.
-    commands.write_message(crate::player::StandStateRequest { state: 0 });
+    // and the already-attacking skip, so a re-issued or out-of-reach attack stands you too
+    // (`0x6e2764`-`0x6e2771`). Its packet leads the swing's, so the sends below go out behind it.
+    commands.queue(crate::player::stand_for_attack);
     // Our cast a combat start interrupts, with no swing sent, ends the enter here (`0x6e2797`-`0x6e27af`).
     if read.cast_skip && !read.attacking {
         return;
@@ -420,15 +419,19 @@ pub(crate) fn start_attack_local(
         .unwrap_or(read.seen)
         .swing_goes(read.attacking)
     {
-        let _ = net
-            .0
-            .send(benilla_session::net::ClientCommand::AttackSwing { guid: target });
+        commands.queue(move |world: &mut World| {
+            if let Some(net) = world.get_resource::<benilla_session::net::NetCommands>() {
+                let _ = net
+                    .0
+                    .send(benilla_session::net::ClientCommand::AttackSwing { guid: target });
+            }
+        });
         // The swing-sent target and flag (`0x6e281e` -> `0x98e540`).
         commands.entity(entity).try_insert(AttackSent);
         write_swing(swing, commands, |f| f.sent = true);
     }
-    // Idempotent, matching the reference's unconditional call.
-    sheath.write(SheathRequest { entity, state: 1 });
+    // Unconditional (`0x6e2833`), the setter's own compare holding back a drawn weapon's.
+    commands.queue(move |world: &mut World| set_sheath_state(world, entity, 1));
     // The auto-ranged spell's clear (`0x6e283a`), our running cast's interrupt (`0x6e2853`), then
     // the auto-repeat cancel (`0x6e285a`).
     auto_repeat.set_ranged(None, sink);
@@ -440,7 +443,7 @@ pub(crate) fn start_attack_local(
             );
         }
     });
-    cancel_auto_repeat_local(Some(entity), auto_repeat, commands, net, sink);
+    crate::spell::queue_cancel_auto_repeat(Some(entity), auto_repeat, commands, sink);
     // The auto-ranged reason's clear (`0x6e2862` -> `0x7fe190`).
     commands.queue(|world: &mut World| {
         if let Some(mut last) = world.get_resource_mut::<crate::frames::action::LastFailure>() {
@@ -469,7 +472,6 @@ pub(crate) fn toggle_attack_local(
     queue_ranged: bool,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
     auto_repeat: &mut crate::spell::AutoRepeatActive,
-    sheath: &mut MessageWriter<SheathRequest>,
     commands: &mut Commands,
     net: &benilla_session::net::NetCommands,
     sink: &mut dyn crate::frames::action::signals::SignalSink,
@@ -496,9 +498,7 @@ pub(crate) fn toggle_attack_local(
             modal,
             queue_ranged,
             auto_repeat,
-            sheath,
             commands,
-            net,
             sink,
         );
     }
@@ -513,7 +513,6 @@ pub(crate) struct AttackSeam<'w, 's> {
     pub(crate) pending: Option<ResMut<'w, crate::spell::PendingCast>>,
     pub(crate) queued_melee: ResMut<'w, crate::spell::QueuedMeleeSpell>,
     pub(crate) auto_repeat: ResMut<'w, crate::spell::AutoRepeatActive>,
-    pub(crate) sheath: MessageWriter<'w, SheathRequest>,
     pub(crate) ecs: Commands<'w, 's>,
     /// Our own entity.
     pub(crate) me: Query<'w, 's, Entity, With<benilla_session::net::SelfPlayer>>,
@@ -754,9 +753,7 @@ impl AttackSeam<'_, '_> {
             self.modal.get(),
             false,
             self.auto_repeat.as_mut(),
-            &mut self.sheath,
             &mut self.ecs,
-            &self.net,
             sink,
         );
     }
@@ -1551,11 +1548,11 @@ pub(crate) struct Trajectory {
     pub(crate) cast_id: u8,
 }
 
-/// The sheath policy: requests, ceremony overlays, the `AnimationData.dbc` table.
+/// The sheath policy: the setter, ceremony overlays, the `AnimationData.dbc` table.
 mod sheath;
 pub(crate) use sheath::{
-    class_flags, toggle_sheath_next, AnimData, SheathGate, SheathRequest, SheathSwapMessage,
-    VisualSheath, CLASS_FLAG_NO_RANGED_SHEATH,
+    class_flags, set_sheath_state, toggle_sheath_next, AnimData, SheathCalls, SheathGate,
+    SheathSwapMessage, VisualSheath, CLASS_FLAG_NO_RANGED_SHEATH,
 };
 use sheath::{load_anim_data, SheathSwap};
 
@@ -1617,7 +1614,7 @@ use spell_visual::{
     play_dest_loc_casts, play_state_done_kits, replay_morph_kit, route_cast_visuals,
     track_violence_level, MorphLatch, StateDoneKit,
 };
-pub(crate) use spell_visual::{area_kit_models, kit_makes_no_model};
+pub(crate) use spell_visual::{area_kit_models, draw_for_cast_start, kit_makes_no_model};
 // `crate::spell::aura_visual`'s tests drive the aura-slot watcher directly.
 #[cfg(test)]
 pub(crate) use spell_visual::arm_aura_state_fx as arm_aura_state_fx_for_test;
@@ -1703,6 +1700,8 @@ pub(crate) struct AnimDriver {
     /// The state the manual toggle left, committed in its call, whose draw/stow the next display
     /// update plays (the setter's animate, `0x736b60`).
     sheath_animate_from: Option<u8>,
+    /// The state the last display update left, which the un-nock on leaving 2 compares with.
+    sheath_seen: Option<u8>,
     /// A masked upper-body one-shot on the SpineLow bone while bone 0 drives the legs; a
     /// full-body one lives in `Mode::Swing` until locomotion transplants it here.
     overlay: Option<Overlay>,
@@ -2026,6 +2025,7 @@ impl Default for AnimDriver {
             sheath_byte: None,
             sheath_swap: None,
             sheath_animate_from: None,
+            sheath_seen: None,
             overlay: None,
             // The first play's reconcile settles it.
             clip_allows_props: true,
@@ -2288,7 +2288,6 @@ impl Plugin for CreatureAnimPlugin {
             .add_message::<WoundAnim>()
             .add_message::<KeyWound>()
             .add_message::<SheathSwapMessage>()
-            .add_message::<SheathRequest>()
             .add_message::<CastEvent>()
             .add_message::<SpellGoTargets>()
             .add_message::<DestLocCast>()
@@ -2445,25 +2444,51 @@ mod attack_stand_tests {
     use crate::frames::cast::CastBarEdge;
     use benilla_session::net::{ClientCommand, NetCommands};
 
+    /// Us in our own control, the server holding us seated and our weapon stowed.
+    fn seated() -> (App, Entity, crossbeam_channel::Receiver<ClientCommand>) {
+        use benilla_protocol::field::{FIELD_UNIT_BYTES_1, FIELD_UNIT_HEALTH};
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut app = App::new();
+        app.insert_resource(NetCommands(tx))
+            .insert_resource(crate::spell::AutoRepeatActive(None, None, None))
+            .init_resource::<crate::player::Player>();
+        let store = benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_BYTES_1, 1),
+        ]);
+        let me = app
+            .world_mut()
+            .spawn((
+                benilla_session::net::SelfPlayer,
+                crate::player::LocalControl,
+                benilla_session::net::ObjectStore(store),
+                AnimDriver::sheathed_as(0),
+            ))
+            .id();
+        (app, me, rx)
+    }
+
+    /// What the melee enter sent, in order.
+    fn enter_sends(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<String> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::StandStateChange { state } => Some(format!("stand {state}")),
+                ClientCommand::AttackSwing { .. } => Some("swing".into()),
+                ClientCommand::SetSheathed { state } => Some(format!("sheath {state}")),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// StartAttack stands a seated player even on the already-engaged skip, which jumps past the
     /// stand to the auto-repeat cancel and sends no `CMSG_ATTACKSWING`.
     #[test]
     fn starting_an_attack_stands_you_even_when_the_swing_is_skipped() {
-        let mut app = App::new();
-        app.add_message::<SheathRequest>()
-            .add_message::<crate::player::StandStateRequest>();
-        // A dead-letter net channel: no packet is under test.
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        app.insert_resource(benilla_session::net::NetCommands(tx));
-        app.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
-
-        let me = app.world_mut().spawn_empty().id();
+        let (mut app, me, rx) = seated();
         app.add_systems(
             Update,
             move |mut commands: Commands,
-                  mut auto_repeat: ResMut<crate::spell::AutoRepeatActive>,
-                  mut sheath: MessageWriter<SheathRequest>,
-                  net: Res<benilla_session::net::NetCommands>| {
+                  mut auto_repeat: ResMut<crate::spell::AutoRepeatActive>| {
                 start_attack_local(
                     me,
                     0xdead_beef,
@@ -2472,25 +2497,17 @@ mod attack_stand_tests {
                     None,
                     false,
                     &mut auto_repeat,
-                    &mut sheath,
                     &mut commands,
-                    &net,
                     &mut Vec::new(),
                 );
             },
         );
         app.update();
 
-        let stands: Vec<u8> = app
-            .world_mut()
-            .resource_mut::<bevy::ecs::message::Messages<crate::player::StandStateRequest>>()
-            .drain()
-            .map(|r| r.state)
-            .collect();
         assert_eq!(
-            stands,
-            vec![0],
-            "StartAttack asks for stand state 0 exactly once, even on the leg that sends no swing"
+            enter_sends(&rx),
+            ["stand 0", "sheath 1"],
+            "one stand, even on the leg that sends no swing"
         );
     }
 
@@ -2548,8 +2565,6 @@ mod attack_stand_tests {
         world.insert_resource(pending);
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
-        world.init_resource::<Messages<SheathRequest>>();
-        world.init_resource::<Messages<crate::player::StandStateRequest>>();
         world.init_resource::<Messages<CastEvent>>();
         world.init_resource::<crate::frames::loot::LootState>();
         world.init_resource::<crate::frames::loot::LootLatch>();
@@ -2640,9 +2655,7 @@ mod attack_stand_tests {
                         Some(AUTO_SHOT),
                         false,
                         &mut seam.auto_repeat,
-                        &mut seam.sheath,
                         &mut seam.ecs,
-                        &seam.net,
                         &mut *ui,
                     );
                 },
@@ -2665,19 +2678,11 @@ mod attack_stand_tests {
     #[test]
     fn a_cast_combat_interrupts_skips_the_swing_but_not_the_stand() {
         let swings = |cast_skip: bool| {
-            let mut app = App::new();
-            app.add_message::<SheathRequest>()
-                .add_message::<crate::player::StandStateRequest>();
-            let (tx, rx) = crossbeam_channel::unbounded();
-            app.insert_resource(benilla_session::net::NetCommands(tx));
-            app.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
-            let me = app.world_mut().spawn_empty().id();
+            let (mut app, me, rx) = seated();
             app.add_systems(
                 Update,
                 move |mut commands: Commands,
-                      mut auto_repeat: ResMut<crate::spell::AutoRepeatActive>,
-                      mut sheath: MessageWriter<SheathRequest>,
-                      net: Res<benilla_session::net::NetCommands>| {
+                      mut auto_repeat: ResMut<crate::spell::AutoRepeatActive>| {
                     let read = MeleeRead {
                         cast_skip,
                         ..MeleeRead::attacking(false)
@@ -2690,29 +2695,19 @@ mod attack_stand_tests {
                         None,
                         false,
                         &mut auto_repeat,
-                        &mut sheath,
                         &mut commands,
-                        &net,
                         &mut Vec::new(),
                     );
                 },
             );
             app.update();
-            let stood = app
-                .world_mut()
-                .resource_mut::<bevy::ecs::message::Messages<crate::player::StandStateRequest>>()
-                .drain()
-                .count();
-            assert_eq!(stood, 1, "the stand runs ahead of the skip");
             let sent = app.world().entity(me).contains::<AttackSent>();
-            let swung = rx
-                .try_iter()
-                .filter(|c| matches!(c, benilla_session::net::ClientCommand::AttackSwing { .. }))
-                .count();
-            (swung, sent)
+            (enter_sends(&rx), sent)
         };
-        assert_eq!(swings(true), (0, false));
-        assert_eq!(swings(false), (1, true));
+        // The stand ahead of the skip, and of the swing (`0x6e2771`, `0x6e2806`, `0x6e2833`).
+        let with_swing = ["stand 0", "swing", "sheath 1"].map(String::from);
+        assert_eq!(swings(true), (vec!["stand 0".into()], false));
+        assert_eq!(swings(false), (with_swing.to_vec(), true));
     }
 }
 

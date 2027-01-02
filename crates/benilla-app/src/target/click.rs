@@ -828,11 +828,11 @@ impl Dispatch<'_, '_> {
     }
 
     /// The stand leg of a loot click (`0x731260`, `0x706010`): refused when the auto-stand check
-    /// says no, else the ask to stand.
+    /// says no, else the stand, whose packet leads the loot's ([`Self::send_loot`]).
     fn stand_to_loot(&mut self) -> bool {
         if self
             .self_store()
-            .is_none_or(|s| s.0.unit_stand_state() == 0)
+            .is_none_or(|s| self.player.committed_stand_state(s.0.unit_stand_state()) == 0)
         {
             return true;
         }
@@ -844,8 +844,17 @@ impl Dispatch<'_, '_> {
                 ));
             return false;
         }
-        self.auto.stand_up();
+        self.seam.ecs.queue(crate::player::stand_up); // `0x70609d`, `0x731353`
         true
+    }
+
+    /// `CMSG_LOOT` (`0x6daf0d`), behind the stand and the dismount queued ahead of it.
+    fn send_loot(&mut self, guid: u64) {
+        self.seam.ecs.queue(move |world: &mut World| {
+            if let Some(net) = world.get_resource::<NetCommands>() {
+                let _ = net.0.send(ClientCommand::Loot { guid });
+            }
+        });
     }
 
     /// The form leg of an NPC click (`0x6ddbb0`): `None` refused, else the form's auras the leave cancels (`0x6ddc01` -> `0x726ce0`), ahead of any walk.
@@ -1243,7 +1252,7 @@ impl Dispatch<'_, '_> {
             return;
         }
         debug!("right-click corpse loot: {guid:#x}");
-        let _ = self.seam.net.0.send(ClientCommand::Loot { guid });
+        self.send_loot(guid);
         // Armed and knelt at the send (`0x6dad49`, `0x6dad5d`).
         self.seam.loot_latch.0 = Some(guid);
         self.feedback.loot_repicks();
@@ -1272,7 +1281,7 @@ impl Dispatch<'_, '_> {
             return;
         }
         debug!("right-click loot: {guid:#x}");
-        let _ = self.seam.net.0.send(ClientCommand::Loot { guid });
+        self.send_loot(guid);
         // Armed and knelt at the send, before any reply (`0x6daf1a`, `0x6daf2e`).
         self.seam.loot_latch.0 = Some(guid);
         self.feedback.loot_repicks();
@@ -1826,6 +1835,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
     let order_possessed = |dispatch: &mut Dispatch| {
         if possessed_attacks {
             debug!("right-click unit {guid:#x}: the possessed unit attacks");
+            // Behind our own enter's sends: the seam's commands run ahead of the feedback's.
             dispatch.feedback.queue.queue(move |world: &mut World| {
                 crate::frames::lua_api::calls::order_pet_attack(world, guid);
             });
@@ -3147,8 +3157,6 @@ mod tests {
             world.init_resource::<crate::frames::loot::LootLatch>();
             world.init_resource::<crate::spell::SpellTargeting>();
             world.insert_resource(ClickConfig { deselect_on_click });
-            world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
-            world.init_resource::<Messages<crate::player::StandStateRequest>>();
             world.init_resource::<Messages<crate::sound::NpcGreetingRequest>>();
             world.init_resource::<Messages<WorldClick>>();
             world.insert_resource(Selection {
@@ -3218,8 +3226,6 @@ mod tests {
         world.init_resource::<Selection>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::AutoRepeatActive>();
-        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
-        world.init_resource::<Messages<crate::player::StandStateRequest>>();
         world.init_resource::<crate::units::creature_anim::GestureQueue>();
         world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
         world.init_resource::<crate::items::Items>();
@@ -5964,9 +5970,10 @@ mod tests {
             .query_filtered::<Entity, With<SelfPlayer>>()
             .single(world)
             .unwrap();
-        world
-            .entity_mut(me)
-            .insert(store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100), extra]));
+        world.entity_mut(me).insert((
+            store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100), extra]),
+            crate::player::LocalControl,
+        ));
     }
 
     fn posture(stand: bool, unshift: bool) -> crate::spell::AutoPosture {
@@ -5987,14 +5994,16 @@ mod tests {
                 ..Hovered::default()
             };
             right_click_loot(&mut world, hovered);
-            let looted = rx
+            let sent: Vec<&str> = rx
                 .try_iter()
-                .any(|c| matches!(c, ClientCommand::Loot { guid: BODY }));
-            let stood = world
-                .resource::<Messages<crate::player::StandStateRequest>>()
-                .iter_current_update_messages()
-                .any(|r| r.state == 0);
-            assert_eq!((looted, stood), (stand, stand));
+                .filter_map(|c| match c {
+                    ClientCommand::StandStateChange { state: 0 } => Some("stand"),
+                    ClientCommand::Loot { guid: BODY } => Some("loot"),
+                    _ => None,
+                })
+                .collect();
+            let want: &[&str] = if stand { &["stand", "loot"] } else { &[] };
+            assert_eq!(sent, want);
             if !stand {
                 assert_eq!(error_keys(&world), ["ERR_LOOT_NOTSTANDING"]);
             }

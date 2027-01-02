@@ -2207,7 +2207,6 @@ mod self_res_tests {
         world.init_resource::<crate::frames::party::GroupState>();
         world.init_resource::<crate::frames::loot::LootState>();
         world.init_resource::<crate::frames::loot::LootLatch>();
-        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
         world.init_resource::<Messages<crate::units::creature_anim::CastEvent>>();
 
         const ME: u64 = 10;

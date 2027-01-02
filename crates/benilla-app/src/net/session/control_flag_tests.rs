@@ -98,8 +98,7 @@ fn far_sight_through_a_held_subject_takes_full_control() {
         .init_resource::<crate::spell::AutoRepeatActive>()
         .init_resource::<crate::frames::loot::LootState>()
         .init_resource::<crate::frames::loot::LootLatch>()
-        .init_resource::<crate::ui_host::script::live::UiEvents>()
-        .add_message::<crate::units::creature_anim::SheathRequest>();
+        .init_resource::<crate::ui_host::script::live::UiEvents>();
     let me = app
         .world_mut()
         .spawn((

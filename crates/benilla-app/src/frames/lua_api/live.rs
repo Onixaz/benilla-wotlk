@@ -4541,10 +4541,6 @@ impl LiveState for LiveView<'_, '_> {
         self.barber.send(styles);
     }
 
-    fn close_barber_shop(&mut self) -> bool {
-        self.barber.close()
-    }
-
     fn hair_customization(&self) -> Option<&str> {
         self.barber.hair_customization()
     }

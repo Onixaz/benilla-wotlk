@@ -550,11 +550,7 @@ fn no_borrow_end_hands_on_a_new_field() {
 /// The messages that carry a request 12340 runs where it is made: (the message, its file, the
 /// issue that runs it there). Sorted; it only shrinks. `scripts/census-owners.sh` fails while an
 /// owner is closed.
-const MESSAGE_REQUESTS: &[(&str, &str, u32)] = &[
-    ("GlueLogin", "glue/login/mod.rs", 1752),
-    ("SheathRequest", "units/creature_anim/sheath.rs", 2437),
-    ("StandStateRequest", "player/mod.rs", 1712),
-];
+const MESSAGE_REQUESTS: &[(&str, &str, u32)] = &[("GlueLogin", "glue/login/mod.rs", 1752)];
 
 /// The messages that carry none, under the reason each group has: (why, the messages). Each group
 /// is sorted.
@@ -586,7 +582,6 @@ const MESSAGES_OF_NO_REQUEST: &[(&str, &[&str])] = &[
             "SelfMoveMessage",
             "ServerSaidMessage",
             "ServerSoundMessage",
-            "ServerStandState",
             "SpeedChangeMessage",
             "SwingMessage",
             "TeleportMessage",

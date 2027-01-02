@@ -806,6 +806,36 @@ pub(crate) fn press_cancel_auto_repeat(
             let _ = net.0.send(ClientCommand::CancelAutoRepeat);
         }
     }
+    press_cancel_tail(spell_id, entity, commands, sink);
+    true
+}
+
+/// [`press_cancel_auto_repeat`] for a step whose earlier sends wait on `commands`: its own send goes
+/// out behind them.
+pub(crate) fn queue_cancel_auto_repeat(
+    entity: Option<Entity>,
+    auto_repeat: &mut AutoRepeatActive,
+    commands: &mut Commands,
+    sink: &mut dyn crate::frames::action::signals::SignalSink,
+) {
+    let Some(spell_id) = begin_auto_repeat_cancel(auto_repeat) else {
+        return;
+    };
+    commands.queue(|world: &mut World| {
+        if let Some(net) = world.get_resource::<NetCommands>() {
+            let _ = net.0.send(ClientCommand::CancelAutoRepeat);
+        }
+    });
+    press_cancel_tail(spell_id, entity, commands, sink);
+}
+
+/// The press's cancel past its send: the ranged mode's end, then the record cancel and its tail.
+fn press_cancel_tail(
+    spell_id: u32,
+    entity: Option<Entity>,
+    commands: &mut Commands,
+    sink: &mut dyn crate::frames::action::signals::SignalSink,
+) {
     if let Some(e) = entity {
         commands.entity(e).remove::<(
             crate::units::creature_anim::AutoRepeatArmed,
@@ -820,7 +850,6 @@ pub(crate) fn press_cancel_auto_repeat(
             finish_auto_repeat_cancel(world, spell_id, None);
         });
     }
-    true
 }
 
 /// The per-spell movement gates of the local self-cancel, tested. The move keybinds' dispatcher
