@@ -3,7 +3,7 @@
 use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{flag, optional_string, string_arg};
+use super::binding_abi::{bool_or_default, flag, optional_string, string_arg};
 use super::{Model, UnitState};
 
 /// `PLAYER_FLAGS` bit 9, the PvP-desired flag `GetPVPDesired` (`0x51bca0`) reads.
@@ -77,6 +77,13 @@ pub(crate) fn is_raf_player(model: &Model, guid: u64, unit: Option<&UnitState>) 
 /// The party or raid membership test: a party slot or a raid row holds the guid.
 pub(super) fn in_my_group(model: &Model, guid: u64) -> bool {
     model.tokens().in_party(guid) || model.group_membership(guid).raid_row.is_some()
+}
+
+/// The member a verb's argument finds: the view's resolve, a fixture's own tokens with none.
+fn member_named(model: &Model, query: &super::GroupQuery) -> Option<u64> {
+    super::read_live(|l| l.group_player(query))
+        .flatten()
+        .unwrap_or_else(|| query.token.filter(|&g| assignments_of(model, g).is_some()))
 }
 
 /// `MAINTANK` or `MAINASSIST`, case-insensitively, to its assignment bit; a non-string raises
@@ -308,7 +315,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // nothing); without, every raid row (or party slot) holding the assignment.
     g.set(
         "GetPartyAssignment",
-        lua.create_function(|lua, (assignment, member): (Value, Value)| {
+        lua.create_function(|lua, (assignment, member, exact): (Value, Value, Value)| {
             let flag = assignment_flag(
                 lua,
                 assignment,
@@ -318,9 +325,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let named = optional_string(lua, &member);
             let model = crate::script::model_mut_of(lua);
             if let Some(name) = named {
-                let Some(bits) = guid_of(&model, &name).and_then(|g| assignments_of(&model, g))
+                let exact = bool_or_default(Some(&exact), false);
+                let query = super::party::group_query(&model, name, exact);
+                let Some(bits) =
+                    member_named(&model, &query).and_then(|g| assignments_of(&model, g))
                 else {
                     drop(model);
+                    let name = query.name;
                     crate::script::ui_errors::show_now_s(lua, "ERR_TARGET_NOT_IN_GROUP_S", name);
                     return Ok(MultiValue::new());
                 };
@@ -344,15 +355,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     // SetPartyAssignment / ClearPartyAssignment("assignment" [, member [, exact]]) (`0x52e1b0`,
     // `0x52e400`): ungrouped prints `ERR_NOT_IN_GROUP`, a member who neither leads nor holds a
-    // raid rank prints `ERR_NOT_LEADER`, an unmatched name prints `ERR_UNIT_NOT_FOUND`; else
-    // `MSG_PARTY_ASSIGNMENT` goes out.
+    // raid rank prints `ERR_NOT_LEADER`. A miss prints one of three lines: a held unit was named
+    // (`0x52e32e`), no target, or no such unit; else `MSG_PARTY_ASSIGNMENT` goes out.
     for (binding, set) in [
         ("SetPartyAssignment", true),
         ("ClearPartyAssignment", false),
     ] {
         g.set(
             binding,
-            lua.create_function(move |lua, (assignment, member): (Value, Value)| {
+            lua.create_function(move |lua, (assignment, member, exact): (Value, Value, Value)| {
                 let model = crate::script::model_mut_of(lua);
                 let cells = model.group_cells();
                 if cells.party_count == 0 && cells.raid_count == 0 {
@@ -379,15 +390,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let model = crate::script::model_mut_of(lua);
                 let guid = match named {
                     Some(name) => {
-                        match guid_of(&model, &name).filter(|&g| in_my_group(&model, g)) {
+                        let exact = bool_or_default(Some(&exact), false);
+                        let query = super::party::group_query(&model, name, exact);
+                        match member_named(&model, &query) {
                             Some(guid) => guid,
                             None => {
-                                let error =
-                                    if name.is_empty() || name.eq_ignore_ascii_case("target") {
-                                        "ERR_GENERIC_NO_TARGET"
-                                    } else {
-                                        "ERR_UNIT_NOT_FOUND"
-                                    };
+                                let outsider =
+                                    super::read_live(|l| l.held_unit_named(&query)).flatten();
+                                let name = &query.name;
+                                let error = if outsider == Some(true) {
+                                    "ERR_MEETING_STONE_TARGET_NOT_IN_PARTY"
+                                } else if name.is_empty() || name.eq_ignore_ascii_case("target") {
+                                    "ERR_GENERIC_NO_TARGET"
+                                } else {
+                                    "ERR_UNIT_NOT_FOUND"
+                                };
                                 drop(model);
                                 crate::script::ui_errors::show_now(lua, error);
                                 return Ok(());

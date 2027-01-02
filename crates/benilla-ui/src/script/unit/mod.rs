@@ -72,6 +72,9 @@ pub struct ComboBanks {
 /// [`UnitState`] legs the getters share.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UnheldMember {
+    /// A cached name record (`0x67d770`): without one the level line has no "Player" either
+    /// (`0x621959`).
+    pub name_record: bool,
     /// The `AreaTable.dbc` name of the record's zone; `None` where the id names no row.
     pub zone: Option<String>,
 }

@@ -171,7 +171,11 @@ fn set_achievement(lua: &Lua, this: &Table, l: AchievementLink, force: bool) -> 
     if let Some(source) = source.filter(|s| s.minimum_criteria == 0 || !all_met) {
         let mut left: Option<(String, [f32; 4])> = None;
         let visible = db.criteria_list(source.id).filter(|c| c.flags & 2 == 0);
-        for (i, c) in visible.enumerate() {
+        // An empty description takes its bit but no cell (`0x6275cb`-`0x6275d5`, `0x62763c`).
+        for (i, c) in visible
+            .enumerate()
+            .filter(|(_, c)| !c.description.is_empty())
+        {
             let met = i < 128 && l.bits[i / 32] & (1 << (i % 32)) != 0;
             let cell = (c.description.clone(), if met { MET } else { UNMET });
             match left.take() {

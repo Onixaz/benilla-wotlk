@@ -948,3 +948,75 @@ fn a_money_statistic_keeps_to_its_buffers() {
         format!("{0} {0} {1}", "x".repeat(1023), "x".repeat(951))
     );
 }
+
+/// A criterion with an empty description takes its link bit and no cell: the next one takes its
+/// place (`0x6275cb`-`0x6275d5`, `0x62763c`), and an odd last one stands alone (`0x627680`).
+#[test]
+fn an_empty_criterion_leaves_its_cell_to_the_next() {
+    let mut s = script();
+    s.s.set_screen_size(800.0, 600.0);
+    // 6 has its empty criterion first, 7 in the middle, 8 last after a full pair, 9 last after
+    // an odd one.
+    let lists: [(u32, &[&str]); 4] = [
+        (6, &["", "a", "b", "c"]),
+        (7, &["a", "", "b"]),
+        (8, &["a", "b", ""]),
+        (9, &["a", "b", "c", ""]),
+    ];
+    let mut criteria = Vec::new();
+    for (achievement, descriptions) in lists {
+        for (i, d) in descriptions.iter().enumerate() {
+            criteria.push(AchievementCriteriaRow {
+                id: achievement * 10 + i as u32,
+                achievement,
+                description: (*d).into(),
+                ..Default::default()
+            });
+        }
+    }
+    let rows = lists
+        .iter()
+        .map(|&(id, _)| AchievementRow {
+            id,
+            faction: -1,
+            ..Default::default()
+        })
+        .collect();
+    s.view.achievement_db = Some(Arc::new(AchievementDb::new(rows, Vec::new(), criteria)));
+    s.view.player_names.insert(0x2a, "Probe".into());
+    s.run(
+        r#"
+        T = CreateFrame("GameTooltip", "T")
+        CreateFrame("Frame", "Owner")
+        local function cell(fs)
+            if not fs:IsShown() then return "-" end
+            local r, g, b = fs:GetTextColor()
+            return format("%s=%02x%02x%02x", fs:GetText() or "",
+                floor(r * 255 + 0.5), floor(g * 255 + 0.5), floor(b * 255 + 0.5))
+        end
+        -- The criteria lines, after the six of the head; the link marks its second criterion met.
+        function criteria(id)
+            T:SetOwner(Owner, "ANCHOR_PRESERVE")
+            T:SetHyperlink("achievement:" .. id .. ":000000000000002A:0:0:0:-1:2:0:0:0")
+            local out = {}
+            for i = 7, T:NumLines() do
+                out[#out + 1] = cell(_G["TTextLeft" .. i]) .. " " .. cell(_G["TTextRight" .. i])
+            end
+            return table.concat(out, "|")
+        end
+        "#,
+    )
+    .unwrap();
+    for (id, lines) in [
+        (6, "a=40c040 b=808080|c=808080 -"),
+        (7, "a=808080 b=808080"),
+        (8, "a=808080 b=40c040"),
+        (9, "a=808080 b=40c040|c=808080 -"),
+    ] {
+        assert_eq!(
+            s.eval::<String>(&format!("return criteria({id})")).unwrap(),
+            lines,
+            "achievement {id}"
+        );
+    }
+}

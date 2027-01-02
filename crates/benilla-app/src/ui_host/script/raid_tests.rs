@@ -2,7 +2,8 @@
 //! and colouring, the drag, the row menu, the ready check and the saved-instance panel.
 
 use benilla_ui::script::{
-    PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, SavedInstanceInfo, UiScript,
+    GroupQuery, PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, SavedInstanceInfo,
+    UiScript,
 };
 
 fn setup() -> UiScript {
@@ -721,7 +722,11 @@ fn the_menu_verbs_queue_the_right_requests() {
     assert_eq!(
         s.take_party_requests(),
         vec![PartyRequest::AssistantLeader {
-            name: "Member2".into(),
+            member: GroupQuery {
+                name: "Member2".into(),
+                exact: true,
+                token: Some(member2),
+            },
             grant: true
         }]
     );

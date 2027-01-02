@@ -1476,3 +1476,45 @@ fn button_state_font_pushes_on_transitions_and_keeps_in_state_alpha() {
     s.resolve();
     assert_eq!(painted(&s, "click").2, Some([1.0, 0.82, 0.0, 1.0]));
 }
+
+/// `SetFormattedText`'s bad arguments take `luaL_argerror`'s count (`0x84f8b0`): a method call
+/// counts from the object, so the value after the format is argument #2, and a call through the
+/// field with the object passed by hand makes it #3.
+#[test]
+fn set_formatted_text_counts_12340s_method_arguments() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        host = CreateFrame("Frame", "FormatHost")
+        fs = host:CreateFontString("FormatString")
+        fs:SetFont("Fonts\\FRIZQT__.TTF", 12)
+        btn = CreateFrame("Button", "FormatButton")
+        "#,
+    )
+    .unwrap();
+    // The font string's (`0x48d800`) and the button's (`0x9779b0`, `0x9779f4`).
+    for (call, want) in [
+        (
+            "fs:SetFormattedText('%d', 'x')",
+            "Caller.lua:1: bad argument #2 to 'SetFormattedText' (number expected, got string)",
+        ),
+        (
+            "fs.SetFormattedText(fs, '%d', 'x')",
+            "Caller.lua:1: bad argument #3 to 'SetFormattedText' (number expected, got string)",
+        ),
+        (
+            "btn:SetFormattedText('%d', 'x')",
+            "Caller.lua:1: bad argument #2 to 'SetFormattedText' (number expected, got string)",
+        ),
+        (
+            "btn.SetFormattedText(btn, '%d', 'x')",
+            "Caller.lua:1: bad argument #3 to 'SetFormattedText' (number expected, got string)",
+        ),
+    ] {
+        let err = s
+            .run_chunk_named(call.as_bytes(), "@Caller.lua")
+            .unwrap_err();
+        assert_eq!(crate::script::lua_message(&err), want, "{call}");
+    }
+}
