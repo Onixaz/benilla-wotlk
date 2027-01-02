@@ -95,6 +95,7 @@ impl SheathCalls<'_, '_> {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn set_sheath_now(
     In((unit, state)): In<(Entity, u8)>,
     mut units: Query<(
