@@ -2573,13 +2573,15 @@ impl LiveState for LiveView<'_, '_> {
         anchor: std::time::Instant,
         ui_now: f64,
     ) -> Option<Option<(i64, u32, bool)>> {
-        let d = self.spells.as_deref().and_then(|s| s.catalog.get(spell_id));
-        Some(
-            self.cooldowns
-                .as_deref()?
-                .info(spell_id, item_id, d, std::time::Instant::now())
-                .ui_triple(anchor, ui_now),
-        )
+        Some(crate::frames::items::item_use::history_read(
+            self.cooldowns.as_deref()?,
+            self.spells.as_deref().map(|s| &s.catalog),
+            spell_id,
+            item_id,
+            std::time::Instant::now(),
+            anchor,
+            ui_now,
+        ))
     }
 
     fn inventory_item_cooldown(
@@ -2613,17 +2615,20 @@ impl LiveState for LiveView<'_, '_> {
             return Some(Answer::Off);
         }
         // A charged item with no charge left (`0x5e7edc`-`0x5e7ef0`).
-        if crate::items::object_base_charges(item, template, enchants) != 0
-            && crate::items::object_charges_left(item, template, enchants) == 0
+        if crate::items::charges_spent(item, template, enchants, crate::items::ChargeGate::AnyBase)
         {
             return Some(Answer::Off);
         }
-        let d = self.spells.as_deref().and_then(|s| s.catalog.get(spell));
         Some(Answer::History(
-            self.cooldowns
-                .as_deref()?
-                .info(spell, entry, d, std::time::Instant::now())
-                .ui_triple(anchor, ui_now),
+            crate::frames::items::item_use::history_read(
+                self.cooldowns.as_deref()?,
+                self.spells.as_deref().map(|s| &s.catalog),
+                spell,
+                entry,
+                std::time::Instant::now(),
+                anchor,
+                ui_now,
+            ),
         ))
     }
 

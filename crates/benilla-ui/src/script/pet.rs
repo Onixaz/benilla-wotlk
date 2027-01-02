@@ -403,15 +403,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // `is-number` or the usage error, then the inline cast, its low dword handed on (`0x5d52cb`).
             let i = chop_arg(lua, i, "Usage: GetPetActionCooldown(index)")? as u32;
             let now = crate::script::clock::now(lua);
-            let cooldown = live_slot(lua, i).and_then(|s| s.cooldown).map(
-                |(start_ms, duration_ms, enabled)| {
-                    (
-                        start_ms as f64 / 1000.0,
-                        f64::from(duration_ms) / 1000.0,
-                        enabled,
-                    )
-                },
-            );
+            let cooldown = live_slot(lua, i)
+                .and_then(|s| s.cooldown)
+                .map(super::clock::ms_triple);
             Ok(match cooldown {
                 Some((start, duration, enabled)) if start + duration > now || !enabled => {
                     (start, duration, i32::from(enabled))

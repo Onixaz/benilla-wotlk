@@ -367,6 +367,32 @@ pub(crate) fn tooltip_charges(
     }
 }
 
+/// Which base charges the slot cooldown readers' charge gate takes for a charged item.
+#[derive(Clone, Copy)]
+pub(crate) enum ChargeGate {
+    /// Any base but 0, a negative one too: `GetInventoryItemCooldown` (`0x5e7edc`-`0x5e7ef0`).
+    AnyBase,
+    /// A base above 0, a negative one reading on: `GetContainerItemCooldown`
+    /// (`0x5d7df5`-`0x5d7e21`).
+    PositiveBase,
+}
+
+/// A charged item object with no charge left ([`object_base_charges`] as `gate` takes it, and
+/// [`object_charges_left`] 0), which the slot cooldown readers answer off for.
+pub(crate) fn charges_spent(
+    fields: &ObjectFields,
+    template: Option<&ItemInfo>,
+    cat: Option<&Enchants>,
+    gate: ChargeGate,
+) -> bool {
+    let base = object_base_charges(fields, template, cat);
+    let charged = match gate {
+        ChargeGate::AnyBase => base != 0,
+        ChargeGate::PositiveBase => base > 0,
+    };
+    charged && object_charges_left(fields, template, cat) == 0
+}
+
 /// A gem enchant's condition row as the VM's tooltip reads it.
 pub(crate) fn condition_view(
     c: &benilla_formats::EnchantCondition,
