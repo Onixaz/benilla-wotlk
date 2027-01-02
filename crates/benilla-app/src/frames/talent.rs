@@ -217,47 +217,7 @@ fn pages_of(
         let views = catalog
             .talents_in_tab(tab.id)
             .iter()
-            .map(|t| TalentView {
-                id: t.id,
-                tier: t.row + 1,
-                column: t.col + 1,
-                ranks: t.ranks[..t.max_rank() as usize]
-                    .iter()
-                    .map(|&spell| {
-                        let d = spells.get(spell);
-                        TalentRankView {
-                            spell,
-                            name: d.map(|d| d.name.clone()).unwrap_or_default(),
-                            icon: d.and_then(|d| d.icon.clone()),
-                        }
-                    })
-                    .collect(),
-                exceptional: t.exceptional,
-                prereqs: t
-                    .prereqs
-                    .iter()
-                    .map(|&(id, rank)| {
-                        let rec = catalog.talent_by_id(id);
-                        // The spell at the needed rank or the first later one (`0x622585`).
-                        let spell = rec
-                            .and_then(|r| r.ranks.iter().skip(rank as usize).find(|&&s| s != 0))
-                            .copied()
-                            .unwrap_or(0);
-                        TalentPrereqView {
-                            talent: id,
-                            rank,
-                            seat: rec.map(|r| (r.row + 1, r.col + 1)),
-                            spell,
-                            name: spells.get(spell).map(|d| d.name.clone()),
-                        }
-                    })
-                    .collect(),
-                required_spell: t.required_spell,
-                required_spell_name: (t.required_spell != 0)
-                    .then(|| spells.get(t.required_spell).map(|d| d.name.clone()))
-                    .flatten(),
-                category_mask: t.category_mask,
-            })
+            .map(|t| talent_view(catalog, t, spells))
             .collect();
         pages.tabs.push(TalentTabView {
             id: tab.id,
@@ -268,6 +228,55 @@ fn pages_of(
         pages.talents.push(views);
     }
     pages
+}
+
+/// One `Talent.dbc` row as the buttons and the tooltip fill read it.
+pub(crate) fn talent_view(
+    catalog: &TalentCatalog,
+    t: &benilla_formats::Talent,
+    spells: &benilla_formats::SpellCatalog,
+) -> TalentView {
+    TalentView {
+        id: t.id,
+        tier: t.row + 1,
+        column: t.col + 1,
+        ranks: t.ranks[..t.max_rank() as usize]
+            .iter()
+            .map(|&spell| {
+                let d = spells.get(spell);
+                TalentRankView {
+                    spell,
+                    name: d.map(|d| d.name.clone()).unwrap_or_default(),
+                    icon: d.and_then(|d| d.icon.clone()),
+                }
+            })
+            .collect(),
+        exceptional: t.exceptional,
+        prereqs: t
+            .prereqs
+            .iter()
+            .map(|&(id, rank)| {
+                let rec = catalog.talent_by_id(id);
+                // The spell at the needed rank or the first later one (`0x622585`).
+                let spell = rec
+                    .and_then(|r| r.ranks.iter().skip(rank as usize).find(|&&s| s != 0))
+                    .copied()
+                    .unwrap_or(0);
+                TalentPrereqView {
+                    talent: id,
+                    rank,
+                    seat: rec.map(|r| (r.row + 1, r.col + 1)),
+                    spell,
+                    name: spells.get(spell).map(|d| d.name.clone()),
+                }
+            })
+            .collect(),
+        required_spell: t.required_spell,
+        required_spell_name: (t.required_spell != 0)
+            .then(|| spells.get(t.required_spell).map(|d| d.name.clone()))
+            .flatten(),
+        category_mask: t.category_mask,
+    }
 }
 
 /// The UI world entry's talent part (`0x528235`, `0x52823a`): the player's tabs built once from

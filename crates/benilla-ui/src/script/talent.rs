@@ -12,7 +12,8 @@
 //!
 //! `GameTooltip:SetTalent` (`0x62f740` → `0x626e20`) shows the group's rank, or its preview rank
 //! with `isPreview`: the rank line (`TOOLTIP_TALENT_RANK`), the current rank's spell body, the next
-//! rank's under `TOOLTIP_TALENT_NEXT_RANK`, the red requirement lines and "Click to learn".
+//! rank's under `TOOLTIP_TALENT_NEXT_RANK`, the red requirement lines and "Click to learn". A
+//! `talent:` link is the same fill with no group (`0x62ddcf`).
 
 use crate::script::binding_abi::flag;
 use mlua::{Lua, MultiValue, Table, Value};
@@ -266,7 +267,7 @@ fn talent_info_row(args: &MultiValue) -> Option<InfoRow> {
     .flatten()
 }
 
-/// `tooltip_lines`' answer: the shown rank's spell, the talent lines and the verb's
+/// What `show_talent` draws: the shown rank's spell, the talent lines and the
 /// `(isInspect, isPet)` caster selector (`0x62f80c`-`0x62f821`), which the spell builder hands on.
 struct TalentTooltip {
     display: u32,
@@ -275,8 +276,105 @@ struct TalentTooltip {
     pet: bool,
 }
 
-/// The tooltip's talent part for one talent (`0x626e20`): the rank shown, the requirement lines
-/// and the closing hints, read in one view.
+/// The fill's lines for one talent at `rank` (`0x626e20`), less the closing hints, with the shown
+/// rank's spell and whether every requirement is met. `rank_of` is the group's rank of a talent,
+/// -1 for all without a group; `tier` the group tab's points and name, `None` without a group;
+/// `knows` answers the required spell.
+fn talent_body(
+    lua: &Lua,
+    t: &TalentView,
+    rank: i32,
+    rank_of: &dyn Fn(u32) -> i32,
+    tier: Option<(i32, &str)>,
+    pet: bool,
+    knows: &dyn Fn(u32) -> bool,
+) -> (u32, TalentLines, bool) {
+    let get = |key: &str| crate::strings::global(lua, key);
+    let max = t.max_rank();
+    let display = t.rank_view(rank).map_or(0, |r| r.spell);
+    let next_spell = if rank >= 0 && rank + 1 < max {
+        t.ranks[(rank + 1) as usize].spell
+    } else {
+        0
+    };
+    let rank_line = get("TOOLTIP_TALENT_RANK").map(|tmpl| {
+        crate::strings::fill(
+            &tmpl,
+            &[
+                crate::strings::Arg::D((rank + 1).into()),
+                crate::strings::Arg::D(max.into()),
+            ],
+        )
+    });
+    // The requirement lines (`0x6224f0`), only while no rank is held (`0x627085`, `0x623b64`);
+    // `met` is its answer, cleared by a slot whose spell is found even with no line shown.
+    let mut reqs = Vec::new();
+    let mut met = true;
+    let held = rank >= 0;
+    // The prerequisite slots first (`0x622520`-`0x62267d`): a slot held at its rank, the
+    // preview's under isPreview (`0x62256d`), shows nothing; without a group every slot shows.
+    for p in t.prereqs.iter().filter(|_| !held) {
+        if p.seat.is_none() || p.spell == 0 || rank_of(p.talent) >= p.rank as i32 {
+            continue;
+        }
+        met = false;
+        let Some(name) = &p.name else { continue };
+        // The key is read with no ordinal (`0x622626`), as `GetText` reads -1.
+        let tmpl = super::get_text::get_text(lua, "TOOLTIP_TALENT_PREREQ", -1, 0)
+            .ok()
+            .map(|s| s.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty());
+        reqs.extend(tmpl.map(|f| {
+            crate::strings::fill(
+                &f,
+                &[
+                    crate::strings::Arg::D((p.rank + 1).into()),
+                    crate::strings::Arg::S(name),
+                ],
+            )
+        }));
+    }
+    // Then the tier line, only with a group (`0x62268b`): the group tab's spent plus preview
+    // points whatever isPreview (`0x6226d6`, `0x6226d9`), 5 a tier or 3 for the pet (`0x6226ea`).
+    if let Some((tab_points, tab_name)) = tier.filter(|_| !held) {
+        let per_tier = if pet { 3 } else { 5 };
+        let need = per_tier * (t.tier as i32 - 1);
+        if need > tab_points {
+            met = false;
+            reqs.extend(get("TOOLTIP_TALENT_TIER_POINTS").map(|f| {
+                crate::strings::fill(
+                    &f,
+                    &[
+                        crate::strings::Arg::D(need.into()),
+                        crate::strings::Arg::S(tab_name),
+                    ],
+                )
+            }));
+        }
+    }
+    // The required spell (`0x622759` into `0x5c60c0`).
+    if !held && t.required_spell != 0 && !knows(t.required_spell) {
+        if let Some(name) = &t.required_spell_name {
+            met = false;
+            reqs.extend(
+                get("ITEM_REQ_SKILL")
+                    .map(|f| crate::strings::fill(&f, &[crate::strings::Arg::S(name)])),
+            );
+        }
+    }
+    let lines = TalentLines {
+        exceptional: t.exceptional,
+        rank_line,
+        reqs,
+        next_spell,
+        next_desc: None,
+        hints: Vec::new(),
+    };
+    (display, lines, met)
+}
+
+/// `SetTalent`'s talent part: the group's rank of the talent, [`talent_body`] and the closing
+/// hints, read in one view.
 fn tooltip_lines(lua: &Lua, args: &MultiValue) -> Option<TalentTooltip> {
     let (tab, index) = (
         int_arg(args, 0).unwrap_or(0) - 1,
@@ -284,7 +382,6 @@ fn tooltip_lines(lua: &Lua, args: &MultiValue) -> Option<TalentTooltip> {
     );
     let (inspect, pet) = flags_at(args, 2);
     let use_preview = flag_arg(args.get(5));
-    let get = |key: &str| crate::strings::global(lua, key);
     with_info(|info, live| {
         let (t_index, view, list) = tab_of(info, inspect, pet, tab)?;
         let t = list.get(usize::try_from(index).ok()?)?;
@@ -297,124 +394,71 @@ fn tooltip_lines(lua: &Lua, args: &MultiValue) -> Option<TalentTooltip> {
         };
         let rank = rank_of(t.id);
         let max = t.max_rank();
-        let display = t.rank_view(rank).map_or(0, |r| r.spell);
-        let next_spell = if rank >= 0 && rank + 1 < max {
-            t.ranks[(rank + 1) as usize].spell
-        } else {
-            0
-        };
-        let rank_line = get("TOOLTIP_TALENT_RANK").map(|tmpl| {
-            crate::strings::fill(
-                &tmpl,
-                &[
-                    crate::strings::Arg::D((rank + 1).into()),
-                    crate::strings::Arg::D(max.into()),
-                ],
-            )
+        let tier = group.map(|g| {
+            let points = g.tab(t_index).map_or(0, |gt| gt.spent + gt.preview_spent);
+            (points, view.name.as_str())
         });
-        // The requirement lines (`0x6224f0`), only while no rank is held (`0x627085`, `0x623b64`);
-        // `met` is its answer, cleared by a slot whose spell is found even with no line shown.
-        let mut reqs = Vec::new();
-        let mut met = true;
-        let held = rank >= 0;
-        // The prerequisite slots first (`0x622520`-`0x62267d`): a slot held at its rank, the
-        // preview's under isPreview (`0x62256d`), shows nothing; without a group every slot shows.
-        for p in t.prereqs.iter().filter(|_| !held) {
-            if p.seat.is_none() || p.spell == 0 || rank_of(p.talent) >= p.rank as i32 {
-                continue;
-            }
-            met = false;
-            let Some(name) = &p.name else { continue };
-            // The key is read with no ordinal (`0x622626`), as `GetText` reads -1.
-            let tmpl = super::get_text::get_text(lua, "TOOLTIP_TALENT_PREREQ", -1, 0)
-                .ok()
-                .map(|s| s.to_string_lossy().to_string())
-                .filter(|s| !s.is_empty());
-            reqs.extend(tmpl.map(|f| {
-                crate::strings::fill(
-                    &f,
-                    &[
-                        crate::strings::Arg::D((p.rank + 1).into()),
-                        crate::strings::Arg::S(name),
-                    ],
-                )
-            }));
-        }
-        // Then the tier line, only with a group (`0x62268b`): the group tab's spent plus preview
-        // points whatever isPreview (`0x6226d6`, `0x6226d9`), 5 a tier or 3 for the pet (`0x6226ea`).
-        if let Some(g) = group.filter(|_| !held) {
-            let tab_points = g.tab(t_index).map_or(0, |gt| gt.spent + gt.preview_spent);
-            let per_tier = if pet { 3 } else { 5 };
-            let need = per_tier * (t.tier as i32 - 1);
-            if need > tab_points {
-                met = false;
-                reqs.extend(get("TOOLTIP_TALENT_TIER_POINTS").map(|f| {
-                    crate::strings::fill(
-                        &f,
-                        &[
-                            crate::strings::Arg::D(need.into()),
-                            crate::strings::Arg::S(&view.name),
-                        ],
-                    )
-                }));
-            }
-        }
-        // The required spell (`0x622759` into `0x5c60c0`): an inspected player knows it; else our
-        // player or the pet, asked at the call (`0x5c6128`, `0x5c6134`).
+        // An inspected player knows the required spell; else our player or the pet, asked at the
+        // call (`0x5c6128`, `0x5c6134`).
         let knows = |spell| {
-            if pet {
-                live.pet_spell_known_or_higher(spell)
-            } else {
-                live.spell_known_or_higher(spell)
-            }
+            inspect
+                || if pet {
+                    live.pet_spell_known_or_higher(spell)
+                } else {
+                    live.spell_known_or_higher(spell)
+                }
         };
-        if !held && !inspect && t.required_spell != 0 && !knows(t.required_spell) {
-            if let Some(name) = &t.required_spell_name {
-                met = false;
-                reqs.extend(
-                    get("ITEM_REQ_SKILL")
-                        .map(|f| crate::strings::fill(&f, &[crate::strings::Arg::S(name)])),
-                );
-            }
-        }
+        let (display, mut lines, met) = talent_body(lua, t, rank, &rank_of, tier, pet, &knows);
         // The closing hints (`0x622800`), for the learning group alone: the talent can be learned
         // when it holds a rank or every requirement is met (`0x6224f0`); then, without
         // preview, points unspent and a rank to go show the learn line, and with preview each move
         // that would pass.
         let learning = !inspect && group_index == if pet { 0 } else { info.active_group() };
-        let mut hints = Vec::new();
-        if (held || met) && learning {
+        if (rank >= 0 || met) && learning {
             if let Some(g) = group {
                 if !use_preview {
                     if g.unspent != 0 && rank + 1 < max {
-                        hints.push(TalentHint::Learn);
+                        lines.hints.push(TalentHint::Learn);
                     }
                 } else {
                     let find = |id| info.find(side_of(false, pet), id);
                     if g.validate_preview(t_index, t, 1, pet, &find).is_some() {
-                        hints.push(TalentHint::AddPreview);
+                        lines.hints.push(TalentHint::AddPreview);
                     }
                     if g.validate_preview(t_index, t, -1, pet, &find).is_some() {
-                        hints.push(TalentHint::RemovePreview);
+                        lines.hints.push(TalentHint::RemovePreview);
                     }
                 }
             }
         }
         Some(TalentTooltip {
             display,
-            lines: TalentLines {
-                exceptional: t.exceptional,
-                rank_line,
-                reqs,
-                next_spell,
-                next_desc: None,
-                hints,
-            },
+            lines,
             inspect,
             pet,
         })
     })
     .flatten()
+}
+
+/// Draw a talent's spell and lines, the next rank's description built at the call.
+fn show_talent(lua: &Lua, this: &Table, shown: TalentTooltip) -> mlua::Result<()> {
+    let TalentTooltip {
+        display,
+        mut lines,
+        inspect,
+        pet,
+    } = shown;
+    if lines.next_spell != 0 {
+        lines.next_desc = super::tooltip_spell::spell_view_of(lua, lines.next_spell, pet, inspect)
+            .map(|v| v.description);
+    }
+    let opts = super::tooltip_spell::SpellRenderOpts {
+        alt_caster: pet,
+        inspect,
+        ..Default::default()
+    };
+    super::tooltip_spell::set_spell_with_talent(lua, this, display, lines, opts)
 }
 
 /// The preview total a verb compares around its write (`0x5c6010`).
@@ -965,33 +1009,28 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// `SetHyperlink`'s `talent:` arm (`0x62dae0`): the link's rank of a talent of any class. Rank -1
-/// reads the first, with nothing learned.
+/// `SetHyperlink`'s `talent:` arm (`0x62dd6e`): a talent of any class through `SetTalent`'s fill
+/// with no group (`0x62ddcf`): every prerequisite missing, no tier line or hint. A rank that the
+/// talent does not have reads as -1, nothing learned (`0x626e65`-`0x626e77`).
 pub(super) fn set_talent_link(lua: &Lua, this: &Table, id: u32, rank: i32) -> mlua::Result<()> {
     let source = crate::script::model_mut_of(lua).spell_info.clone();
-    let Some((spell, ranks)) = source.and_then(|s| s.talent_rank_spell(id, rank.max(0))) else {
+    let Some(t) = source.and_then(|s| s.talent(id)) else {
         return Ok(());
     };
-    let shown = rank.max(-1) + 1;
-    let rank_line = crate::strings::global(lua, "TOOLTIP_TALENT_RANK").map(|t| {
-        crate::strings::fill(
-            &t,
-            &[
-                crate::strings::Arg::D(i64::from(shown)),
-                crate::strings::Arg::D(i64::from(ranks)),
-            ],
-        )
-    });
-    super::tooltip_spell::set_spell_with_talent(
-        lua,
-        this,
-        spell,
-        super::tooltip_spell::TalentLines {
-            rank_line,
-            ..Default::default()
-        },
-        super::tooltip_spell::SpellRenderOpts::default(),
-    )
+    let rank = if (0..t.max_rank()).contains(&rank) {
+        rank
+    } else {
+        -1
+    };
+    let knows = |spell| super::read_live(|l| l.spell_known_or_higher(spell)) == Some(true);
+    let (display, lines, _) = talent_body(lua, &t, rank, &|_| -1, None, false, &knows);
+    let shown = TalentTooltip {
+        display,
+        lines,
+        inspect: false,
+        pet: false,
+    };
+    show_talent(lua, this, shown)
 }
 
 /// Register `GameTooltip:SetTalent(tab, index[, isInspect[, isPet[, groupIndex[, isPreview]]]])`
@@ -1000,26 +1039,10 @@ pub(super) fn install_tooltip_method(lua: &Lua, m: &Table) -> mlua::Result<()> {
     m.set(
         "SetTalent",
         lua.create_function(|lua, (this, args): (Table, MultiValue)| {
-            let Some(shown) = tooltip_lines(lua, &args) else {
-                return Ok(());
-            };
-            let TalentTooltip {
-                display,
-                mut lines,
-                inspect,
-                pet,
-            } = shown;
-            if lines.next_spell != 0 {
-                lines.next_desc =
-                    super::tooltip_spell::spell_view_of(lua, lines.next_spell, pet, inspect)
-                        .map(|v| v.description);
+            match tooltip_lines(lua, &args) {
+                Some(shown) => show_talent(lua, &this, shown),
+                None => Ok(()),
             }
-            let opts = super::tooltip_spell::SpellRenderOpts {
-                alt_caster: pet,
-                inspect,
-                ..Default::default()
-            };
-            super::tooltip_spell::set_spell_with_talent(lua, &this, display, lines, opts)
         })?,
     )?;
     Ok(())
