@@ -62,39 +62,43 @@ fn start_game(world: &mut World) -> Option<u64> {
     register_idle(world, IdleHandler::WaterSounds);
     crate::sound::zone::reset_intro_cooldowns(world);
     initialize_game_ui(world);
-    initialize_objects(world);
     pick.map(|(guid, _)| guid)
 }
 
-/// The game UI's init ahead of its load (`0x4055f6` -> `0x52b550`), never run by a `/reload`. Where
-/// 12340 calls the first four is not read yet; no step here reads what another resets.
+/// The game UI's init ahead of its load (`0x4055f6` -> `0x52b550`), never run by a `/reload`.
 pub(crate) fn initialize_game_ui(world: &mut World) {
-    crate::spell::combo::clear_combo_points(world);
-    crate::spell::swing_refusal::initialize_game(world);
-    crate::frames::rune::initialize_game(world);
-    crate::frames::battlefield_score::initialize_game(world);
-    // `0x52b7ce`, `0x52b7d8`, `0x52b832`, `0x52b85a`.
+    // `0x52b7ce`, `0x52b7d8`, `0x52b805`, `0x52b82d`, `0x52b832`, `0x52b85a`, `0x52b882`.
     crate::frames::minimap::initialize_game(world);
     crate::frames::party::net::initialize_game(world);
+    crate::spell::combo::clear_pet_points(world);
+    crate::frames::battlefield_score::initialize_game(world);
     crate::frames::auction::initialize_game(world);
     crate::frames::lfg::initialize_game(world);
-    // The player has control (`0x52b8a0`), however the last game ended.
+    crate::frames::rune::initialize_game(world);
+    // The player has control (`0x52b8a0`), however the last game ended, and no combo points
+    // (`0x52b918`-`0x52b924`).
     if let Some(mut control) = world.get_resource_mut::<benilla_session::net::ControlFlag>() {
         control.0 = true;
     }
+    crate::spell::combo::clear_player_points(world);
 }
 
-/// The objects' state of the last game: the spell modifiers (`0x8100e0`), the creature vision
-/// (`0x6e45f2`) and the area triggers' timer (`0x6e8f67`). Where in the start 12340 calls them is
-/// not read yet; each is ahead of the login, which brings the first object.
+/// The objects' inits, behind the UI load that ends the game UI's (`0x52baa3`): an addon's file
+/// scope still reads the last character's spell modifiers, which no shutdown clears.
 fn initialize_objects(world: &mut World) {
+    // The units' (`0x40562b`): the spell modifiers (`0x742a5c` -> `0x8100e0`).
     crate::spell::mods::clear_on_world_enter(world);
-    crate::units::entities::seen_as::start_session_vision(world);
+    // The player client's (`0x405635`): the area triggers' timer (`0x6e8f67`).
     crate::game_world::area_trigger::arm_area_triggers(world);
+    // The players' (`0x40563a`): the creature vision (`0x6e45f2`), the swing refusal (`0x6e4638`).
+    crate::units::entities::seen_as::start_session_vision(world);
+    crate::spell::swing_refusal::initialize_game(world);
 }
 
-/// The start behind the UI load: the world's idles, then the login owed to the next pass.
+/// The start behind the UI load: the objects' inits, the world's idles, then the login owed to the
+/// next pass.
 fn finish_start(world: &mut World, loaded: EntryLoaded) {
+    initialize_objects(world);
     // The movement init registers the movement idle at 2.0 (`0x405662` -> `0x4015d3`), then the
     // start the client idle (`0x40566e`), which so runs ahead of the UI idle the load registered.
     register_idle(world, IdleHandler::Movement);
@@ -155,9 +159,13 @@ mod tests {
         let world = app.world_mut();
         world.insert_resource(crate::runtime::run_mode::CaptureMode);
         world.insert_resource(State::new(ClientState::InWorld));
-        world.resource_mut::<ComboPoints>().player = Banked {
+        let banked = Banked {
             target: 9,
             points: 5,
+        };
+        *world.resource_mut::<ComboPoints>() = ComboPoints {
+            player: banked,
+            pet: banked,
         };
         world.resource_mut::<SpellModifiers>().set_class_family(3);
         world.resource_mut::<InstanceDifficulty>().0 = 1;
@@ -166,11 +174,13 @@ mod tests {
         app
     }
 
-    /// What of the earlier game still stands: its points, class family, difficulty, lost control
-    /// and, with no timer armed, its stopped area triggers.
-    fn left_over(world: &World) -> [bool; 5] {
+    /// What of the earlier game still stands: its points and its pet's, class family, difficulty,
+    /// lost control and, with no timer armed, its stopped area triggers.
+    fn left_over(world: &World) -> [bool; 6] {
+        let combo = world.resource::<ComboPoints>();
         [
-            world.resource::<ComboPoints>().player != Banked::default(),
+            combo.player != Banked::default(),
+            combo.pet != Banked::default(),
             world.resource::<SpellModifiers>().class_family() != 0,
             world.resource::<InstanceDifficulty>().0 != 0,
             !world.resource::<ControlFlag>().0,
@@ -182,9 +192,9 @@ mod tests {
     fn a_start_resets_what_the_last_game_left() {
         let mut app = armed_entry();
         let world = app.world_mut();
-        assert_eq!(left_over(world), [true; 5], "armed, not started");
+        assert_eq!(left_over(world), [true; 6], "armed, not started");
         run_pending_start(world);
-        assert_eq!(left_over(world), [false; 5]);
+        assert_eq!(left_over(world), [false; 6]);
         assert!(!world.contains_resource::<PendingEntryUiLoad>());
     }
 
@@ -200,13 +210,13 @@ mod tests {
                 .resource_mut::<crate::ui_host::loading_screen::EntryCover>()
                 .tick(true);
             run_pending_start(world);
-            assert_eq!(left_over(world), [true; 5]);
+            assert_eq!(left_over(world), [true; 6]);
         }
         world
             .resource_mut::<crate::ui_host::loading_screen::EntryCover>()
             .tick(true);
         run_pending_start(world);
-        assert_eq!(left_over(world), [false; 5]);
+        assert_eq!(left_over(world), [false; 6]);
     }
 
     /// The world left before the start: nothing of it runs.
@@ -216,7 +226,7 @@ mod tests {
         let world = app.world_mut();
         world.insert_resource(State::new(ClientState::CharSelect));
         run_pending_start(world);
-        assert_eq!(left_over(world), [true; 5]);
+        assert_eq!(left_over(world), [true; 6]);
         assert!(!world.contains_resource::<PendingEntryUiLoad>());
     }
 }

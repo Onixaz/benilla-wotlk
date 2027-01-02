@@ -2001,6 +2001,98 @@ fn a_sliced_entry_load_spreads_over_frames_under_its_latch() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// The game UI's init runs ahead of its load and the objects' inits behind it (`0x52baa3`,
+/// `0x40562b`-`0x40563a`): while the files load, the last character's combo points are gone, the
+/// area triggers' timer is not armed, and `GetSpellInfo` still answers its spell modifiers, which
+/// the cast time takes with no player (`0x7ff1ee`).
+#[test]
+fn the_objects_inits_wait_for_the_ui_load() {
+    use crate::game_world::area_trigger::area_trigger_timer_due;
+    use crate::spell::combo::{Banked, ComboPoints};
+    use crate::spell::mods::{SpellModifiers, OP_CAST_TIME};
+    use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellCatalog, SpellDisplay};
+
+    const SPELL: u32 = 900_301;
+    const CAST_MS: &str = "return (select(7, GetSpellInfo(900301)))";
+    let _l = ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (tmp, _c, _h) = hermetic_addon(
+        "objects-init",
+        "CastProbe",
+        "## Interface: 30300\nCastProbe.lua\n",
+        "CastProbeAtLoad = select(7, GetSpellInfo(900301))\n",
+    );
+    let mut world = booted_world();
+    let mut spells = crate::frames::action::Spells::empty_for_tests();
+    let display = SpellDisplay {
+        id: SPELL,
+        name: "Probe".into(),
+        casting_time_index: 5,
+        spell_family: 3,
+        spell_family_flags: 1,
+        ..Default::default()
+    };
+    spells.catalog = SpellCatalog::from_displays([(SPELL, display)].into_iter().collect());
+    let row = SpellCastTime {
+        base_ms: 2000,
+        per_level_ms: 0,
+        minimum_ms: 0,
+    };
+    spells.cast_times = SpellCastTimeCatalog::from_rows([(5, row)]);
+    world.insert_resource(spells);
+    // What the last character left.
+    let mut mods = SpellModifiers::default();
+    mods.set_class_family(3);
+    mods.set(true, 0, OP_CAST_TIME, -500);
+    world.insert_resource(mods);
+    let banked = Banked {
+        target: 9,
+        points: 5,
+    };
+    world.insert_resource(ComboPoints {
+        player: banked,
+        pet: banked,
+    });
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
+    world.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
+    world.insert_resource(roster_named("Onehunter", 7));
+    world.init_resource::<crate::runtime::account_data::ActiveCharacter>();
+    world.insert_resource(super::PendingEntryUiLoad);
+    world.insert_resource(crate::frames::lifecycle::EntryLoadSlice(
+        std::time::Duration::ZERO,
+    ));
+
+    let mut slices = 0;
+    loop {
+        crate::game_start::run_pending_start(&mut world);
+        if world.get_resource::<super::PendingEntryUiLoad>().is_none() {
+            break;
+        }
+        slices += 1;
+        assert!(slices < 100_000, "the load ends");
+        let combo = world.resource::<ComboPoints>();
+        assert_eq!([combo.player, combo.pet], [Banked::default(); 2]);
+        assert_eq!(world.resource::<SpellModifiers>().class_family(), 3);
+        assert_eq!(area_trigger_timer_due(&world), None);
+    }
+    assert!(slices > 0, "the load spread over frames");
+    assert_eq!(world.resource::<SpellModifiers>().class_family(), 0);
+    assert!(area_trigger_timer_due(&world).is_some());
+    let read = |world: &mut World, lua: &str| {
+        crate::ui_host::script::live::with_live_world(world, |s| s.eval::<Option<f64>>(lua).ok())
+            .flatten()
+            .flatten()
+    };
+    assert_eq!(read(&mut world, "return CastProbeAtLoad"), Some(1500.0));
+    assert_eq!(read(&mut world, CAST_MS), Some(2000.0), "the start is done");
+
+    drop(world);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// The world left while the entry load is between slices: the half-built UI is dropped unfinished
 /// and no login is owed.
 #[test]

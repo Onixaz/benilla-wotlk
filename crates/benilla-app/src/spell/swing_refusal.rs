@@ -126,8 +126,7 @@ fn latched(refusal: Res<SwingRefusal>) -> bool {
     refusal.0.is_some()
 }
 
-/// Entering the world drops the latch: the reference clears it from the game's initialization,
-/// which runs once per world entry.
+/// The players' game init drops the latch (`0x6e4638`), once per world entry.
 pub(crate) fn initialize_game(world: &mut World) {
     if let Some(mut refusal) = world.get_resource_mut::<SwingRefusal>() {
         refusal.clear();

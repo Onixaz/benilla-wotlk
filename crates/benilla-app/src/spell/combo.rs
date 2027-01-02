@@ -104,11 +104,17 @@ pub(crate) fn set_pet_combo(
     ui.fire("PET_BAR_UPDATE_USABLE", Vec::new());
 }
 
-/// The session's start zeroes both banks (`0x52b550`, `0x5d6d90`).
-pub(crate) fn clear_combo_points(world: &mut World) {
+/// The pet info's game init zeroes the pet's bank (`0x5d6d90`).
+pub(crate) fn clear_pet_points(world: &mut World) {
+    if let Some(mut combo) = world.get_resource_mut::<ComboPoints>() {
+        combo.pet = Banked::default();
+    }
+}
+
+/// The game UI's init zeroes ours (`0x52b918`-`0x52b924`).
+pub(crate) fn clear_player_points(world: &mut World) {
     if let Some(mut combo) = world.get_resource_mut::<ComboPoints>() {
         combo.player = Banked::default();
-        combo.pet = Banked::default();
     }
 }
 
