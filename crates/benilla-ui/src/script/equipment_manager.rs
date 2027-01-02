@@ -1483,6 +1483,11 @@ mod tests {
         use crate::script::{EquipBypass, EquipFacts, ItemTemplateView, PlayerReqState};
         let two_hand = EquipFacts::new(2, 8, 17, 0);
         let mut s = UiScript::new().unwrap();
+        // An active player: with none the list answers no values (`0x5e96dc`).
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 1,
+            ..Default::default()
+        });
         s.set_inventory_slots(Default::default());
         s.set_container(
             0,
@@ -1568,6 +1573,11 @@ mod tests {
     fn the_flyout_lists_one_and_off_hand_weapons_for_the_off_hand_only_with_dual_wield() {
         use crate::script::{EquipFacts, ItemTemplateView, PlayerReqState};
         let mut s = UiScript::new().unwrap();
+        // An active player: with none the list answers no values (`0x5e96dc`).
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 1,
+            ..Default::default()
+        });
         s.set_inventory_slots(Default::default());
         s.set_container(
             0,
@@ -1650,6 +1660,11 @@ mod tests {
     fn the_flyout_ignores_required_skill_spell_and_rank_legs() {
         use crate::script::{EquipFacts, ItemTemplateView, PlayerReqState};
         let mut s = UiScript::new().unwrap();
+        // An active player: with none the list answers no values (`0x5e96dc`).
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 1,
+            ..Default::default()
+        });
         s.set_inventory_slots(Default::default());
         s.set_container(
             0,
