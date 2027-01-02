@@ -280,6 +280,67 @@ pub fn engine_lookup(token: &str, get: &dyn Fn(&str) -> Option<String>) -> Optio
         .or_else(|| get(token))
 }
 
+/// The signed coin split (`0x7e7c70`, divisors 1, 100 and 10000 set at `0x7e7fa0`): gold, silver,
+/// copper. A part is 0 while the amount is under its divisor, so a negative amount stays whole
+/// in copper.
+pub fn coin_parts(amount: i32) -> [i32; 3] {
+    let (gold, rest) = if amount >= 10_000 {
+        (amount / 10_000, amount % 10_000)
+    } else {
+        (0, amount)
+    };
+    let (silver, copper) = if rest >= 100 {
+        (rest / 100, rest % 100)
+    } else {
+        (0, rest)
+    };
+    [gold, silver, copper]
+}
+
+/// The coin text (`0x7e7d80`) into a buffer of `size` bytes: the amount split signed
+/// ([`coin_parts`]), then gold, silver and copper, each when nonzero, as `separator` when the
+/// text so far is not empty, then its `GOLD_AMOUNT`, `SILVER_AMOUNT` or `COPPER_AMOUNT` template
+/// (`0xaf491c`, `0xaf4918`, `0xaf4914`) printed with the part into 1024 bytes (`0x7e7de0`).
+/// `template` is the engine's string lookup with no ordinal and no gender (`0x819d40` with -1,
+/// 0). Each append stops one byte short of `size` (`0x76ef70`), cut here on a character boundary.
+pub fn coin_text(
+    amount: i32,
+    separator: &str,
+    size: usize,
+    template: &dyn Fn(&str) -> String,
+) -> String {
+    let max = size.saturating_sub(1);
+    let mut out = String::new();
+    let append = |out: &mut String, piece: &str| {
+        let room = max.saturating_sub(out.len());
+        out.push_str(clip_bytes(piece, room));
+    };
+    let keys = ["GOLD_AMOUNT", "SILVER_AMOUNT", "COPPER_AMOUNT"];
+    for (part, key) in coin_parts(amount).into_iter().zip(keys) {
+        if part == 0 {
+            continue;
+        }
+        if !out.is_empty() {
+            append(&mut out, separator);
+        }
+        let piece = fill(&template(key), &[Arg::D(part.into())]);
+        append(&mut out, clip_bytes(&piece, 1023));
+    }
+    out
+}
+
+/// At most `max` bytes of `s`, cut on a character boundary.
+fn clip_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// `GetText(token, nil, ordinal)`'s plural pick: the reference formats the key and then pcalls the
 /// Lua `GetText`, where `GetPluralIndex` (`LocaleProperties.lua:56`) is singular for
 /// `not ordinal or ordinal == 1`. So one or no ordinal takes the bare token, anything else the
@@ -415,6 +476,97 @@ pub fn fill(template: &str, args: &[Arg<'_>]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn coin_words(key: &str) -> String {
+        match key {
+            "GOLD_AMOUNT" => "%d Gold",
+            "SILVER_AMOUNT" => "%d Silver",
+            "COPPER_AMOUNT" => "%d Copper",
+            _ => "",
+        }
+        .into()
+    }
+
+    /// `0x7e7c70`: a part is 0 under its divisor, so a negative amount stays whole in copper.
+    #[test]
+    fn the_coin_split_is_signed() {
+        assert_eq!(coin_parts(0), [0, 0, 0]);
+        assert_eq!(coin_parts(99), [0, 0, 99]);
+        assert_eq!(coin_parts(100), [0, 1, 0]);
+        assert_eq!(coin_parts(9_999), [0, 99, 99]);
+        assert_eq!(coin_parts(10_000), [1, 0, 0]);
+        assert_eq!(coin_parts(1_020_304), [102, 3, 4]);
+        assert_eq!(coin_parts(-1), [0, 0, -1]);
+        assert_eq!(coin_parts(-10_000), [0, 0, -10_000]);
+        assert_eq!(coin_parts(i32::MIN), [0, 0, i32::MIN]);
+        assert_eq!(coin_parts(i32::MAX), [214_748, 36, 47]);
+    }
+
+    /// `0x7e7d80`: the paid parts, gold first, the separator only between texts.
+    #[test]
+    fn the_coin_text_joins_only_the_paid_denominations() {
+        let text = |n| coin_text(n, ", ", 0x400, &coin_words);
+        assert_eq!(text(0), "");
+        assert_eq!(text(5), "5 Copper");
+        assert_eq!(text(250), "2 Silver, 50 Copper");
+        assert_eq!(text(10_200), "1 Gold, 2 Silver");
+        assert_eq!(text(12_345), "1 Gold, 23 Silver, 45 Copper");
+        assert_eq!(text(10_005), "1 Gold, 5 Copper");
+        assert_eq!(text(-250), "-250 Copper");
+        assert_eq!(text(i32::MIN), "-2147483648 Copper");
+        assert_eq!(text(i32::MAX), "214748 Gold, 36 Silver, 47 Copper");
+        assert_eq!(
+            coin_text(10_203, "\n", 0x100, &coin_words),
+            "1 Gold\n2 Silver\n3 Copper"
+        );
+    }
+
+    /// `0x7e7dac`-`0x7e7dba`: the separator goes in only when the text so far is not empty, so a
+    /// part whose template prints nothing leaves no separator behind it.
+    #[test]
+    fn the_coin_separator_follows_only_a_text() {
+        let get = |key: &str| match key {
+            "GOLD_AMOUNT" => String::new(),
+            other => coin_words(other),
+        };
+        assert_eq!(coin_text(12_345, ", ", 0x400, &get), "23 Silver, 45 Copper");
+        let get = |key: &str| match key {
+            "SILVER_AMOUNT" => String::new(),
+            other => coin_words(other),
+        };
+        assert_eq!(coin_text(12_345, ", ", 0x400, &get), "1 Gold, , 45 Copper");
+    }
+
+    /// `0x7e7de0`: each part is printed with the template as a format, not a first `%d` replaced.
+    #[test]
+    fn the_coin_templates_are_formats() {
+        let get = |key: &str| match key {
+            "GOLD_AMOUNT" => "%1$d g (100%%)".to_string(),
+            "SILVER_AMOUNT" => "%03d s".to_string(),
+            _ => "%d c %d".to_string(),
+        };
+        assert_eq!(
+            coin_text(10_203, ", ", 0x400, &get),
+            "1 g (100%), 002 s, 3 c %d"
+        );
+    }
+
+    /// The buffers: a part prints into 1024 bytes (`0x7e7dda`), the whole into the caller's size
+    /// (`0x76ef70` stops one byte short), here cut on a character boundary.
+    #[test]
+    fn the_coin_text_keeps_to_its_buffers() {
+        let long = "x".repeat(2000);
+        let get = |key: &str| match key {
+            "GOLD_AMOUNT" => format!("{long}%d"),
+            other => coin_words(other),
+        };
+        assert_eq!(coin_text(10_000, ", ", 0x1000, &get), "x".repeat(1023));
+        assert_eq!(coin_text(10_001, ", ", 0x400, &get), "x".repeat(1023));
+        assert_eq!(coin_text(10_203, "\n", 8, &coin_words), "1 Gold\n");
+        let get = |_: &str| "%dé".to_string();
+        assert_eq!(coin_text(1, ", ", 3, &get), "1");
+        assert_eq!(coin_text(1, ", ", 4, &get), "1é");
+    }
 
     /// The engine's lookup with no ordinal (`0x819d40`, `-1`): the plural twin first, taken even
     /// when empty, then the bare token.
