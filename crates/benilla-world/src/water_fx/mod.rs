@@ -545,7 +545,6 @@ fn push_water_foam(
                 cam_relative: false,
                 // Never the chunk entity: an entity that owns a registered mesh lets bevy's
                 // sorted-phase batcher claim the item and rewrite its `batch_range`, a crash.
-                no_depth_test: false,
                 main_entity: Entity::PLACEHOLDER,
                 light: None,
                 clip: None,
