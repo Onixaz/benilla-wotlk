@@ -57,7 +57,7 @@ fn coin_epic_and_locked() -> LootState {
 #[test]
 fn the_stock_loot_window_takes_through_loot_slot_and_confirms_through_confirm_loot_slot() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =

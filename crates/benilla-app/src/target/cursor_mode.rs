@@ -224,7 +224,7 @@ const UNIT_FLAG_PACIFIED: u32 = 0x0002_0000;
 /// click (`0x7313a3`): the skinning spell lookup's (`0x53bce0`) slot for it, refused for a player
 /// that the assist check passes (`0x7313c5`, `0x4f7e3a`), so a friendly body takes no skin leg.
 pub(super) fn unit_skin_spell(
-    learned: &crate::windows::action::LearnedAbilities,
+    learned: &crate::frames::action::LearnedAbilities,
     store: &ObjectStore,
     self_store: Option<&ObjectStore>,
     factions: Option<&Factions>,
@@ -234,19 +234,19 @@ pub(super) fn unit_skin_spell(
 ) -> Option<u32> {
     skin_leg_spell(
         learned,
-        crate::windows::action::SkinSubject::of(store, names),
+        crate::frames::action::SkinSubject::of(store, names),
         || super::can_assist(Some(store), factions, reputations, party, self_store, names),
     )
 }
 
 /// [`unit_skin_spell`] past the object reads: `can_assist` is asked of a player only.
 fn skin_leg_spell(
-    learned: &crate::windows::action::LearnedAbilities,
-    subject: crate::windows::action::SkinSubject,
+    learned: &crate::frames::action::LearnedAbilities,
+    subject: crate::frames::action::SkinSubject,
     can_assist: impl FnOnce() -> bool,
 ) -> Option<u32> {
     let spell = learned.skinning_spell(subject)?;
-    (subject != crate::windows::action::SkinSubject::PlayerOrCorpse || !can_assist())
+    (subject != crate::frames::action::SkinSubject::PlayerOrCorpse || !can_assist())
         .then_some(spell)
 }
 
@@ -258,7 +258,7 @@ fn skin_cursor(
     names: Option<&crate::units::names::NameCache>,
     side: Option<u8>,
 ) -> CursorKind {
-    use crate::windows::action::SkinSubject;
+    use crate::frames::action::SkinSubject;
     match SkinSubject::of(store, names) {
         SkinSubject::PlayerOrCorpse => insignia_cursor(side),
         SkinSubject::Creature { type_flags } => skin_cursor_kind(type_flags),
@@ -301,7 +301,7 @@ fn in_skin_reach(max_range: f32, dist_sq: f32) -> bool {
 }
 
 fn skin_cursor_kind(type_flags: u32) -> CursorKind {
-    match crate::windows::action::skinning_type(type_flags) {
+    match crate::frames::action::skinning_type(type_flags) {
         1 => CursorKind::GatherHerbs,
         2 | 3 => CursorKind::Mine,
         _ => CursorKind::Skin,
@@ -575,7 +575,7 @@ pub(super) fn go_object_highlightable(
     (self_store, self_guid): (Option<&ObjectStore>, Option<u64>),
     factions: Option<&Factions>,
     reputations: &Reputations,
-    group: Option<&crate::windows::party::GroupState>,
+    group: Option<&crate::frames::party::GroupState>,
     inputs: &super::lock::GoLockInputs,
 ) -> bool {
     let creator = store
@@ -930,7 +930,7 @@ pub(super) struct CursorInputs<'w, 's> {
     factions: Option<Res<'w, Factions>>,
     reputations: Res<'w, Reputations>,
     /// The group, for the reaction's party rung; none without the party plugin.
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
     // `control_lost` is the attack leg's clear.
     player: Res<'w, crate::player::Player>,
     approach: Res<'w, crate::player::Approach>,
@@ -948,20 +948,20 @@ pub(super) struct CursorInputs<'w, 's> {
     self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
     go_inputs: super::lock::GoLockInputs<'w, 's>,
     go_range: super::use_range::GoUseRange<'w, 's>,
-    player_actions: Res<'w, crate::windows::action::PlayerActions>,
+    player_actions: Res<'w, crate::frames::action::PlayerActions>,
     // The skin legs' learned-spell slots.
-    learned: Res<'w, crate::windows::action::LearnedAbilities>,
+    learned: Res<'w, crate::frames::action::LearnedAbilities>,
     // The skin legs' range lookup (`0x802c30`): the spell rows, their modifiers and the units.
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     range_units: crate::spell::RangeUnits<'w, 's>,
     player_vehicles: crate::units::vehicle::PlayerVehicles<'w, 's>,
     interaction: crate::units::vehicle::UnitInteraction<'w, 's>,
-    quest: Res<'w, crate::windows::quest::QuestStatuses>,
-    loot_cfg: Res<'w, crate::windows::loot::LootConfig>,
+    quest: Res<'w, crate::frames::quest::QuestStatuses>,
+    loot_cfg: Res<'w, crate::frames::loot::LootConfig>,
     keys: Res<'w, ButtonInput<KeyCode>>,
     // `[player+0x1d28/2c]`, the object whose loot window is open.
-    loot_latch: Res<'w, crate::windows::loot::LootLatch>,
+    loot_latch: Res<'w, crate::frames::loot::LootLatch>,
     // The creature records, whose cursor name `0x715ea0` reads; absent reads no name.
     names: Option<Res<'w, crate::units::names::NameCache>>,
     // The attack-now check's auto-dismount CVars (`0x71b0c0`).
@@ -981,7 +981,7 @@ type SelfAttacking = (
 
 /// The skinning spell's max range toward `target` (`0x802c30`), 0 for a spell with no row.
 pub(super) fn spell_max_range(
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
     spell_mods: Option<&crate::spell::SpellModifiers>,
     range_units: &crate::spell::RangeUnits,
     spell_id: u32,
@@ -993,7 +993,7 @@ pub(super) fn spell_max_range(
 /// A spell's min and max range from our caster toward `target` (`0x802c30`), `None` for a spell
 /// with no row.
 pub(crate) fn spell_range(
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
     spell_mods: Option<&crate::spell::SpellModifiers>,
     range_units: &crate::spell::RangeUnits,
     spell_id: u32,
@@ -1312,7 +1312,7 @@ mod tests {
     /// (`0x5420c7`).
     #[test]
     fn the_skin_leg_reads_the_corpses_own_slot() {
-        use crate::windows::action::{LearnedAbilities, SkinSubject};
+        use crate::frames::action::{LearnedAbilities, SkinSubject};
         const SKINNING: u32 = 8613;
         const MINING: u32 = 32606;
         const REMOVE_INSIGNIA: u32 = 22027;

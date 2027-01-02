@@ -152,7 +152,7 @@ pub(crate) struct GameObjectTemplates {
 }
 
 /// `gameobjectcache.wdb`.
-impl crate::host::wdb::Persisted for GameObjectTemplates {
+impl crate::runtime::wdb::Persisted for GameObjectTemplates {
     fn drop_persisted(&mut self) {
         self.templates.clear();
     }

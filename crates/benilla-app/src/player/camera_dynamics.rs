@@ -75,7 +75,7 @@ pub(crate) struct CameraOptions {
 }
 
 /// Applies a camera option CVar change; a range was checked before the value was stored.
-pub(crate) fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut opts: ResMut<CameraOptions>) {
+pub(crate) fn on_cvar(ev: On<crate::runtime::cvars::CvarChanged>, mut opts: ResMut<CameraOptions>) {
     let v = benilla_ui::script::cvar_number(&ev.new) as f32;
     match ev.key().as_str() {
         "camerapivot" => opts.pivot = v != 0.0,
@@ -623,7 +623,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<CameraOptions>().add_observer(on_cvar);
         let mut set = |value: &str| {
-            app.world_mut().trigger(crate::host::cvars::CvarChanged {
+            app.world_mut().trigger(crate::runtime::cvars::CvarChanged {
                 name: "cameraHeightIgnoreStandState".into(),
                 old: String::new(),
                 new: value.into(),

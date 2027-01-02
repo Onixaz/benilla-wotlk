@@ -135,7 +135,7 @@ mod tests {
                 attributes,
                 ..Default::default()
             };
-            let mut spells = crate::windows::action::Spells::empty_for_tests();
+            let mut spells = crate::frames::action::Spells::empty_for_tests();
             spells.catalog = benilla_formats::SpellCatalog::from_displays(
                 [(TRACKS, row(ATTR_TRACK_TARGET)), (PLAIN, row(0))]
                     .into_iter()
@@ -280,7 +280,7 @@ mod tests {
             follow::steer_follow(world);
             approach::steer_approach(world);
             mover_sync::sync_tracking_bits(world);
-            let now = crate::host::async_clock::now(world);
+            let now = crate::runtime::async_clock::now(world);
             super::super::driven::run_queue(&mut world.resource_mut::<Player>(), now).0
         }
 

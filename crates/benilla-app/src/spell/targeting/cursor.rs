@@ -6,9 +6,9 @@ use bevy::prelude::*;
 
 use benilla_formats::{RangeTargets, RangeUnit, SpellDisplay, SpellRange};
 
+use crate::frames::action::Spells;
 use crate::spell::SpellModifiers;
 use crate::target::{CursorKind, PickOcclusion, WorldCursor};
-use crate::windows::action::Spells;
 use benilla_session::net::SelfPlayer;
 
 use super::{SpellTargeting, TargetingWants};
@@ -530,7 +530,7 @@ mod tests {
     fn ground_cast_radius_mirrors_get_current_cast_radius() {
         use benilla_formats::{SpellDisplay, SpellRadius};
         use std::collections::HashMap;
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         let display = |idx: [u32; 3]| SpellDisplay {
             effect_radius_index: idx,
             spell_family: 3,

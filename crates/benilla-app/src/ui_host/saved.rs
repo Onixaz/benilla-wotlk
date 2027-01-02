@@ -3,12 +3,12 @@
 //!
 //! The saved-variables load (`0x512930`) runs after the addons and before the account-data loads,
 //! whose CVar join fires `VARIABLES_LOADED`
-//! ([`crate::host::account_data::load_account_variables`]): it creates the account's and the
+//! ([`crate::runtime::account_data::load_account_variables`]): it creates the account's and the
 //! character's folders, then runs the account's `SavedVariables.lua` and the character's, each a
 //! chunk, so a saved value overrides a file-scope default before any consumer reads it; a file that
 //! is missing or fails logs `Error loading <path>` (`0xa4486c`) to the load's record. The
 //! saved-variables save (`0x5271da`) writes both at the UI shutdown, after `PLAYER_LOGOUT`, with
-//! the one-time `.bak` ([`crate::host::local_state::write_saved_file`]); there is no autosave and
+//! the one-time `.bak` ([`crate::runtime::local_state::write_saved_file`]); there is no autosave and
 //! no Lua call that forces a write.
 
 use std::path::{Path, PathBuf};
@@ -21,15 +21,16 @@ pub(crate) struct UiSavedPlugin;
 
 impl Plugin for UiSavedPlugin {
     fn build(&self, _app: &mut App) {
-        // No systems: the write is one ordered step of `crate::ui_host::script::shutdown_ui_state`.
+        // No systems: the write is one ordered step of
+        // `crate::frames::lifecycle::shutdown_ui_state`.
     }
 }
 
 /// The account's file, then the character's when one is logged in.
 fn files(identity: Option<&(String, String)>) -> Vec<PathBuf> {
-    let account = crate::host::local_state::saved_variables_path();
+    let account = crate::runtime::local_state::saved_variables_path();
     let character = identity.and_then(|(realm, character)| {
-        crate::host::local_state::saved_variables_character_path(realm, character)
+        crate::runtime::local_state::saved_variables_character_path(realm, character)
     });
     account.into_iter().chain(character).collect()
 }
@@ -79,14 +80,14 @@ fn report_error_loading(script: &UiScript, path: &Path) {
         benilla_ui::status::FAILURE,
         format!(
             "Error loading {}",
-            crate::host::local_state::client_relative(path)
+            crate::runtime::local_state::client_relative(path)
         ),
     );
     script.report_load_status(status);
 }
 
 /// Write both files from the live globals, one step of
-/// [`crate::ui_host::script::shutdown_ui_state`]. No `RegisterForSave` name means the UI never
+/// [`crate::frames::lifecycle::shutdown_ui_state`]. No `RegisterForSave` name means the UI never
 /// loaded, so nothing is written: that would wipe the files.
 pub(crate) fn save(script: &mut UiScript, identity: Option<&(String, String)>) {
     if script.saved_variable_names().is_empty() {
@@ -107,7 +108,7 @@ pub(crate) fn save(script: &mut UiScript, identity: Option<&(String, String)>) {
         }
         let body = script.saved_variables_bytes_for(&names);
         created |= !path.exists();
-        match crate::host::local_state::write_saved_file(&path, &body) {
+        match crate::runtime::local_state::write_saved_file(&path, &body) {
             Ok(()) => info!(
                 "saved variables: wrote {} ({} names)",
                 path.display(),
@@ -119,14 +120,14 @@ pub(crate) fn save(script: &mut UiScript, identity: Option<&(String, String)>) {
     // A file the save creates drops the loose-file index; one it rewrites does not (`0x5271da`,
     // `0x52722c`, `0x527350`).
     if created {
-        crate::host::loose_files::drop_index();
+        crate::runtime::loose_files::drop_index();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::local_state::test_env::{EnvGuard, ENV_LOCK};
+    use crate::runtime::local_state::test_env::{EnvGuard, ENV_LOCK};
 
     /// A VM with one declared global per scope and a `VARIABLES_LOADED` witness.
     fn script(value: &str) -> UiScript {
@@ -201,19 +202,25 @@ mod tests {
         std::fs::remove_dir_all(&tmp).ok();
         let _c = EnvGuard::unset("WOW_CAPTURE");
         let _h = EnvGuard::set("BENILLA_HOME", tmp.to_str().unwrap());
-        let _g = crate::host::loose_files::lay(Vec::new());
+        let _g = crate::runtime::loose_files::lay(Vec::new());
         let built = || {
-            let _ = crate::host::loose_files::read("x");
-            crate::host::loose_files::is_built()
+            let _ = crate::runtime::loose_files::read("x");
+            crate::runtime::loose_files::is_built()
         };
 
         let mut s = script("7");
         assert!(built());
         save(&mut s, Some(&id()));
-        assert!(!crate::host::loose_files::is_built(), "both files are new");
+        assert!(
+            !crate::runtime::loose_files::is_built(),
+            "both files are new"
+        );
         assert!(built());
         save(&mut s, Some(&id()));
-        assert!(crate::host::loose_files::is_built(), "both files rewritten");
+        assert!(
+            crate::runtime::loose_files::is_built(),
+            "both files rewritten"
+        );
         std::fs::remove_dir_all(&tmp).ok();
     }
 

@@ -475,7 +475,10 @@ fn melee_impact_text(
 pub(crate) struct CombatTextPlugin;
 
 /// The floating-text gates' change callback: the damage rows and the mechanic rows.
-pub(crate) fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut gates: ResMut<DamageTextGates>) {
+pub(crate) fn on_cvar(
+    ev: On<crate::runtime::cvars::CvarChanged>,
+    mut gates: ResMut<DamageTextGates>,
+) {
     match ev.key().as_str() {
         "combatdamage" => gates.combat_damage = ev.flag(),
         "petmeleedamage" => gates.pet_melee = ev.flag(),
@@ -644,7 +647,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<DamageTextGates>().add_observer(on_cvar);
         let mut set = |name: &str, new: &str| {
-            app.world_mut().trigger(crate::host::cvars::CvarChanged {
+            app.world_mut().trigger(crate::runtime::cvars::CvarChanged {
                 name: name.into(),
                 old: "0".into(),
                 new: new.into(),
