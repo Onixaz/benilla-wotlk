@@ -157,44 +157,6 @@ impl WdlFile {
         }
         Some(WdlTileMesh { positions, indices })
     }
-
-    /// The drawn WDL height (absolute WoW `z`) under world `(x, y)`, interpolated over the same
-    /// centre fan [`Self::tile_mesh`] builds, so it matches the rendered horizon exactly.
-    pub fn height_at(&self, world_x: f32, world_y: f32) -> Option<f32> {
-        let cs = CHUNK_SIZE as f64;
-        // Global lattice coordinates, the inverse of `tile_mesh`'s `lat`: 1024 cells per axis.
-        let gr = (MAP_OFFSET - f64::from(world_x)) / cs;
-        let gc = (MAP_OFFSET - f64::from(world_y)) / cs;
-        if !(0.0..1024.0).contains(&gr) || !(0.0..1024.0).contains(&gc) {
-            return None;
-        }
-        let (cell_r, cell_c) = (gr as usize, gc as usize);
-        let tile = self.tiles[tile_index((cell_c / 16) as u32, (cell_r / 16) as u32)].as_ref()?;
-        let (r, c) = (cell_r % 16, cell_c % 16);
-        let h = |rr: usize, cc: usize| f64::from(tile.outer[rr * OUTER_EDGE + cc]);
-        let (tl, tr) = (h(r, c), h(r, c + 1));
-        let (bl, br) = (h(r + 1, c), h(r + 1, c + 1));
-        let ctr = f64::from(tile.inner[r * INNER_EDGE + c]);
-        // `v` runs down the rows, `u` across; the cell's diagonals pick the fan triangle.
-        let (v, u) = (gr - cell_r as f64, gc - cell_c as f64);
-        let (a, b, t, s) = if v <= u && v <= 1.0 - u {
-            (tl, tr, u, v) // north fan (CTR, TR, TL): edge TL→TR at v = 0
-        } else if v >= u && v >= 1.0 - u {
-            (bl, br, u, 1.0 - v) // south fan: edge BL→BR at v = 1
-        } else if u < v {
-            (tl, bl, v, u) // west fan: edge TL→BL at u = 0
-        } else {
-            (tr, br, v, 1.0 - u) // east fan: edge TR→BR at u = 1
-        };
-        // `s` runs 0 at the outer edge to 0.5 at the centre, where the edge parameter degenerates.
-        let height = if s >= 0.5 {
-            ctr
-        } else {
-            let edge = a + (b - a) * ((t - s) / (1.0 - 2.0 * s));
-            edge + (ctr - edge) * (s * 2.0)
-        };
-        Some(height as f32)
-    }
 }
 
 /// Read one IFF chunk header: the magic, stored reversed on disk, and the `u32` LE body size.
@@ -319,41 +281,5 @@ mod tests {
                                             // 16×16 cells × 4 tris × 3: the reference's draw count.
         assert_eq!(INNER_EDGE * INNER_EDGE * 12, 3072);
         assert!((CHUNK_SIZE - TILE_SIZE / 16.0).abs() < 1e-3);
-    }
-
-    /// The tile's last corner row and column belong to the absent neighbour tile in this synthetic
-    /// file, so they are skipped.
-    #[test]
-    fn height_at_matches_the_drawn_mesh_exactly() {
-        let mut tiles: Vec<Option<MareTile>> = (0..4096).map(|_| None).collect();
-        let mut outer = [0i16; OUTER_N];
-        let mut inner = [0i16; INNER_N];
-        for (i, o) in outer.iter_mut().enumerate() {
-            *o = ((i * 37) % 251) as i16 - 100;
-        }
-        for (i, o) in inner.iter_mut().enumerate() {
-            *o = ((i * 53) % 211) as i16 - 60;
-        }
-        let (tx, ty) = (30u32, 41u32);
-        tiles[tile_index(tx, ty)] = Some(MareTile { outer, inner });
-        let wdl = WdlFile { tiles };
-        let mesh = wdl.tile_mesh(tx, ty).unwrap();
-        for (i, p) in mesh.positions.iter().enumerate() {
-            if i < OUTER_N {
-                let (r, c) = (i / OUTER_EDGE, i % OUTER_EDGE);
-                if r == OUTER_EDGE - 1 || c == OUTER_EDGE - 1 {
-                    continue; // neighbour-tile lattice line
-                }
-            }
-            let h = wdl.height_at(p[0], p[1]).unwrap();
-            assert!(
-                (h - p[2]).abs() < 0.01,
-                "vertex {i} at ({}, {}): height_at {h} vs mesh {}",
-                p[0],
-                p[1],
-                p[2]
-            );
-        }
-        assert_eq!(wdl.height_at(0.0, 0.0), None);
     }
 }

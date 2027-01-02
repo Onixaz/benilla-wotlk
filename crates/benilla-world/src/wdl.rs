@@ -12,7 +12,7 @@ use bevy::prelude::*;
 
 use crate::view::WorldCamera;
 use crate::world_map::CurrentMap;
-use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
+use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::materials::{WdlExt, WdlMaterial};
 use benilla_assets::LockRecover;
 use benilla_assets::MapCatalogRes;
@@ -53,16 +53,6 @@ pub(crate) struct WdlStreamer {
     map_id: u32,
     material: Handle<WdlMaterial>,
     loaded: HashMap<(u32, u32), Entity>,
-}
-
-impl WdlStreamer {
-    /// The drawn WDL height (raw WoW `z`) under a Bevy-space position, exact to the mesh: the far
-    /// leg of the flare occlusion march (`sun::follow::FlareGate`). `None` off the map or over
-    /// unauthored ocean.
-    pub(crate) fn height_under(&self, bevy_pos: Vec3) -> Option<f32> {
-        let wow = bevy_to_wow(bevy_pos);
-        self.wdl.height_at(wow[0], wow[1])
-    }
 }
 
 /// Marks a spawned WDL tile.

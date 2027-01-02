@@ -288,8 +288,8 @@ fn arm(
         watch.count = 0;
         return;
     }
-    camera.depth_texture_usages =
-        (TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC).into();
+    let usage = TextureUsages::from(camera.depth_texture_usages);
+    camera.depth_texture_usages = (usage | TextureUsages::COPY_SRC).into();
     commands.entity(entity).insert(DepthProbeView);
     info!(
         "depth: reading {} pixels for {} frames",

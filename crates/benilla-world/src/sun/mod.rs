@@ -14,11 +14,13 @@ use benilla_assets::AssetSet;
 
 mod follow;
 mod materials;
+mod measure;
 mod mesh;
 mod setup;
 
 use follow::{follow_moons, follow_stars, follow_sun};
 pub use materials::{CelestialMaterial, StarMaterial};
+pub use measure::reads_view_depth;
 use setup::setup_sun;
 
 /// Which sun sprite: the disc or its additive lens-flare glare.
@@ -68,7 +70,8 @@ pub(crate) struct SunPlugin;
 
 impl Plugin for SunPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(MaterialPlugin::<CelestialMaterial>::default())
+        app.add_plugins(measure::plugin)
+            .add_plugins(MaterialPlugin::<CelestialMaterial>::default())
             .add_plugins(MaterialPlugin::<StarMaterial>::default())
             .add_systems(Startup, setup_sun.after(AssetSet::Open))
             // After the animate, so the follows place from this frame's camera: a frame of lag is

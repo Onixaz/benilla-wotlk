@@ -1039,13 +1039,15 @@ impl ViewNode for MergedMainOpaque3dNode {
             .flatten();
 
         let mut color_attachment = target.get_color_attachment();
-        // When Transparent3d runs in this same pass, no later pass reads the MSAA colour or depth
-        // textures: discard both so tile GPUs resolve straight from on-chip memory without DRAM
-        // writeback.
+        // When Transparent3d runs in this same pass, no later pass reads the MSAA colour texture,
+        // nor the depth unless the glare's measure does: discard so tile GPUs resolve straight from
+        // on-chip memory without DRAM writeback.
         if !keep_depth && color_attachment.resolve_target.is_some() {
             color_attachment.ops.store = StoreOp::Discard;
         }
-        let depth_attachment = depth.get_attachment(if keep_depth {
+        // The glare's measure samples the depth after this pass.
+        let read_later = benilla_world::sun::reads_view_depth(world, view_entity);
+        let depth_attachment = depth.get_attachment(if keep_depth || read_later {
             StoreOp::Store
         } else {
             StoreOp::Discard
