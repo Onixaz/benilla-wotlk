@@ -52,6 +52,23 @@ fn lines(seen: &[Seen]) -> Vec<String> {
     pin(seen, EVENTS, &[])
 }
 
+/// Keeps the leave's events through a `SetCVar`: the handler that ends the game takes the VM with
+/// it, and the events the rig reads off the VM go too.
+const LEAVE_SPY: &str = "RegisterCVar('charzLeave', '') local f = CreateFrame('Frame') \
+    for _, e in ipairs({'LOGOUT_CANCEL', 'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT'}) do \
+      f:RegisterEvent(e) end \
+    f:SetScript('OnEvent', function(_, e) SetCVar('charzLeave', GetCVar('charzLeave') .. e .. ' ') \
+    end) return ''";
+
+/// What [`LEAVE_SPY`] kept.
+fn leave_log(rig: &Rig) -> &str {
+    rig.app
+        .world()
+        .resource::<crate::runtime::cvars::Cvars>()
+        .get("charzLeave")
+        .unwrap_or_default()
+}
+
 fn response(reason: u32, instant: bool) -> SessionEvent {
     SessionEvent::LogoutResponse { reason, instant }
 }
@@ -161,12 +178,11 @@ fn the_completion_cancels_a_pending_logout_before_the_destroy() {
     call(&mut rig, "Quit() return ''");
     rig.packets(vec![response(0, false)], 2);
     sent(&rx);
-    let done = rig.packets(vec![SessionEvent::LoggedOut], 2);
-    let order = lines(&done);
+    call(&mut rig, LEAVE_SPY);
+    rig.packets(vec![SessionEvent::LoggedOut], 2);
     assert_eq!(
-        order.first().map(String::as_str),
-        Some("LOGOUT_CANCEL"),
-        "{order:?}"
+        leave_log(&rig),
+        "LOGOUT_CANCEL PLAYER_LEAVING_WORLD PLAYER_LOGOUT "
     );
     assert_eq!(
         rig.app
@@ -190,12 +206,11 @@ fn an_in_game_login_refusal_cancels_a_pending_logout() {
     call(&mut rig, "Logout() return ''");
     rig.packets(vec![response(0, false)], 2);
     sent(&rx);
-    let seen = rig.packets(vec![SessionEvent::CharacterLoginFailed { result: 0x01 }], 2);
-    let order = lines(&seen);
+    call(&mut rig, LEAVE_SPY);
+    rig.packets(vec![SessionEvent::CharacterLoginFailed { result: 0x01 }], 2);
     assert_eq!(
-        order.first().map(String::as_str),
-        Some("LOGOUT_CANCEL"),
-        "{order:?}"
+        leave_log(&rig),
+        "LOGOUT_CANCEL PLAYER_LEAVING_WORLD PLAYER_LOGOUT "
     );
     assert_eq!(
         sent(&rx),
@@ -204,10 +219,10 @@ fn an_in_game_login_refusal_cancels_a_pending_logout() {
     );
     let world = rig.app.world_mut();
     assert!(!world
-        .resource::<crate::windows::logout::LogoutState>()
+        .resource::<crate::frames::logout::LogoutState>()
         .pending());
     world.resource_mut::<super::live::UiEvents>().set_aside();
-    crate::windows::logout::set_in_game(world, true);
+    crate::frames::logout::set_in_game(world, true);
     let next = world.resource::<super::live::UiEvents>().names();
     assert!(!next.contains(&"LOGOUT_CANCEL"), "{next:?}");
 }
@@ -220,7 +235,7 @@ fn an_in_game_login_refusal_cancels_a_pending_logout() {
 #[test]
 fn a_movie_plays_in_the_trigger_s_turn() {
     // The movie's `.avi` lies loose in the install's locale folder.
-    let _loose = crate::host::loose_files::lay_install();
+    let _loose = crate::runtime::loose_files::lay_install();
     let Some((mut rig, rx)) = logged_in() else {
         return;
     };
@@ -281,12 +296,18 @@ fn the_session_verbs_read_and_set_at_the_call() {
         "the ring as it stands"
     );
     call(&mut rig, "Screenshot() return ''");
-    assert!(
-        crate::host::screenshot::asked(rig.app.world()),
+    assert_eq!(
+        crate::runtime::screenshot::asked(rig.app.world()),
+        Some(crate::runtime::screenshot::Asker::Game),
         "stored in the call"
     );
     call(&mut rig, "ReloadUI() return ''");
-    assert!(rig.app.world().resource::<super::ReloadUiPending>().0);
+    assert!(
+        rig.app
+            .world()
+            .resource::<crate::frames::lifecycle::ReloadUiPending>()
+            .0
+    );
 }
 
 /// The link's loss clears the pending byte with no event (`0x6b12fd`), so the next login's world
@@ -314,11 +335,11 @@ fn a_lost_link_drops_a_pending_logout_silently() {
     assert!(sent(&rx).is_empty(), "nothing calls the logout off");
     let world = rig.app.world_mut();
     assert!(!world
-        .resource::<crate::windows::logout::LogoutState>()
+        .resource::<crate::frames::logout::LogoutState>()
         .pending());
     world.resource_mut::<super::live::UiEvents>().set_aside();
-    crate::windows::logout::set_in_game(world, false);
-    crate::windows::logout::set_in_game(world, true);
+    crate::frames::logout::set_in_game(world, false);
+    crate::frames::logout::set_in_game(world, true);
     let next = world.resource::<super::live::UiEvents>().names();
     assert!(!next.contains(&"LOGOUT_CANCEL"), "{next:?}");
 }

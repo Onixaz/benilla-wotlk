@@ -143,6 +143,12 @@ pub trait LiveState {
         None
     }
 
+    /// What the unit tooltip's `0x620950` lines read of the held unit `guid`; `None` with no such
+    /// unit or where the view holds no units.
+    fn tooltip_beast_lore(&self, _guid: u64) -> Option<super::BeastLore> {
+        None
+    }
+
     /// The reach of the held unit `guid` at the call, which the range verbs measure (`0x51b240`, `0x612f10`):
     /// `Some(None)` with no such unit or no player object, `None` where the view holds no units.
     fn unit_reach(&self, _guid: u64) -> Option<Option<super::UnitReach>> {
@@ -935,6 +941,16 @@ pub trait LiveState {
         1.0
     }
 
+    /// The battlefield vehicle list's length (`0x54a140`).
+    fn battlefield_vehicle_count(&self) -> usize {
+        0
+    }
+
+    /// The `index`th listed vehicle (`0x54c4d0`), `None` past the end or not held.
+    fn battlefield_vehicle(&self, _index: usize) -> Option<super::BattlefieldVehicleLive> {
+        None
+    }
+
     /// `RequestBattlefieldPositions` (`0x54cf60`): cleared without an active slot, else sent at most every 5000 ms.
     fn request_battlefield_positions(&self) {}
 
@@ -1639,6 +1655,28 @@ pub trait LiveState {
 
     /// The item-by-name table's entry for `name` (`0x709de0`), 0 for none; `None` without a view.
     fn item_id_by_name(&self, _name: &str) -> Option<u32> {
+        None
+    }
+
+    /// The charges of the held item object `guid` (`0x62c2ed`-`0x62c319`); `None` for no such
+    /// object.
+    fn item_object_charges(&self, _guid: u64) -> Option<super::ItemObjectCharges> {
+        None
+    }
+
+    /// The charges left on all carried copies of `item_id` together (`0x754d50`); `None` without a
+    /// view.
+    fn item_type_charges(&self, _item_id: u32) -> Option<u32> {
+        None
+    }
+
+    /// `spell_id`'s text and cooldown as an item's use enchant prints them (`0x62c68e`-`0x62c733`);
+    /// `None` for no row or no description.
+    fn item_use_line(
+        &self,
+        _spell_id: u32,
+        _strings: GlobalStrings<'_>,
+    ) -> Option<super::ItemUseLine> {
         None
     }
 
@@ -3085,6 +3123,8 @@ pub(crate) struct TestView {
     pub far_sight: bool,
     /// Each held unit's `UNIT_DYNAMIC_FLAGS`, 0 when absent.
     pub dynamic_flags: std::collections::HashMap<u64, u32>,
+    /// What the Beast Lore lines read of each unit.
+    pub beast_lore: std::collections::HashMap<u64, super::BeastLore>,
     /// Each held player's `PLAYER_FLAGS`; a held unit absent here is no player.
     pub player_flags: std::collections::HashMap<u64, u32>,
     /// Each logged quest's special item.
@@ -4185,6 +4225,10 @@ impl LiveState for TestView {
         self.units
             .contains_key(&guid)
             .then(|| self.dynamic_flags.get(&guid).copied().unwrap_or(0))
+    }
+
+    fn tooltip_beast_lore(&self, guid: u64) -> Option<super::BeastLore> {
+        self.beast_lore.get(&guid).cloned()
     }
 
     fn player_flags(&self, guid: u64) -> Option<u32> {

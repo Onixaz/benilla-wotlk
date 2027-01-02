@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::ftol_arg;
+use super::binding_abi::{ftol, ftol_arg};
 
 /// A world position: the `Map.dbc` id and the world `(x, y)`, x north and y west.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -554,6 +554,16 @@ impl WorldMapState {
         } else {
             OFF
         }
+    }
+
+    /// A vehicle's point as `0x54c592`-`0x54c5da` tests it: none on the world sheet, where
+    /// `0x544140` returns false (`0x5441ff`), and none with a coordinate within 2^-22 of 0.
+    pub(crate) fn vehicle_point(&self, p: WorldMapPoint) -> Option<(f32, f32)> {
+        if self.selection.continent == -1 {
+            return None;
+        }
+        let (u, v) = self.project(p).0;
+        (u.abs() >= 2.0 * f32::EPSILON && v.abs() >= 2.0 * f32::EPSILON).then_some((u, v))
     }
 
     /// A unit's blip (`0x5444f0`): the projection, hidden on the Outland flag.
@@ -1486,8 +1496,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "{USAGE} .. requested continent out of bounds"
                 )));
             }
+            // `_ftol2` less one as the continent (`0x546a66`): NaN or past the i32 range is
+            // `0x7fff_ffff`.
             let z = match lua.coerce_number(z)? {
-                Some(z) => (z as i64 as i32).wrapping_sub(1),
+                Some(z) => ftol(z).wrapping_sub(1),
                 None => -1,
             };
             set_map_now(lua, c, z, -1);

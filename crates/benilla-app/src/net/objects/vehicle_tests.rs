@@ -19,11 +19,16 @@ use crate::units::vehicle::{Passenger, TransitWait, VehicleTables, SEATED};
 use benilla_session::net::{GuidIndex, SelfGuid};
 
 const ME: u64 = 0x0000_0000_0000_0007;
-const MOB: u64 = 0xF130_0000_1234_0001;
-const CART: u64 = 0xF150_0000_0000_0010;
-const BOAT: u64 = 0x1FC0_0000_0000_0020;
+pub(super) const MOB: u64 = 0xF130_0000_1234_0001;
+pub(super) const CART: u64 = 0xF150_0000_0000_0010;
+pub(super) const BOAT: u64 = 0x1FC0_0000_0000_0020;
 
-fn create(guid: u64, kind: EntityKind, position: [f32; 3], vehicle: Option<u32>) -> SessionEvent {
+pub(super) fn create(
+    guid: u64,
+    kind: EntityKind,
+    position: [f32; 3],
+    vehicle: Option<u32>,
+) -> SessionEvent {
     SessionEvent::ObjectCreate {
         guid,
         kind,
@@ -118,7 +123,7 @@ fn relayed(guid: u64, x: f32, time: u32) -> SessionEvent {
 }
 
 /// Us, a creature and a vehicle whose seat 0 is `seat`.
-fn world(seat: VehicleSeatRec) -> App {
+pub(super) fn world(seat: VehicleSeatRec) -> App {
     let mut app = crate::game_plugins::schedule_tests::headless_client();
     let w = app.world_mut();
     let mut tables = w.resource_mut::<VehicleTables>();
@@ -145,11 +150,11 @@ fn world(seat: VehicleSeatRec) -> App {
     app
 }
 
-fn send(world: &mut World, events: Vec<SessionEvent>) {
+pub(super) fn send(world: &mut World, events: Vec<SessionEvent>) {
     crate::net::handlers::dispatch(world, events);
 }
 
-fn entity(world: &World, guid: u64) -> Entity {
+pub(super) fn entity(world: &World, guid: u64) -> Entity {
     world.resource::<GuidIndex>().0[&guid]
 }
 
@@ -168,7 +173,7 @@ fn spline_start(world: &World, guid: u64) -> Option<f32> {
 }
 
 /// A seat whose exit animates under `flag`.
-fn exit_seat(flag: u32) -> VehicleSeatRec {
+pub(super) fn exit_seat(flag: u32) -> VehicleSeatRec {
     VehicleSeatRec {
         flags: flag,
         exit_speed: 2.0,
@@ -260,17 +265,19 @@ fn a_vehicle_gone_takes_its_passenger_off_on_the_row_it_kept() {
     }
 }
 
-/// Gives the vehicle a model, which a wait needs to play on.
+/// Gives the vehicle a built model, which a wait plays on at once.
 fn model(w: &mut World) {
     let cart = entity(w, CART);
-    w.entity_mut(cart).insert(benilla_assets::ModelAnimations {
+    let anims = benilla_assets::ModelAnimations {
         clips: Vec::new(),
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
         pose: Default::default(),
-    });
+    };
+    w.entity_mut(cart)
+        .insert((anims, crate::units::entities::VisualAttached));
 }
 
 /// A seat the vehicle animates its boarding for.
@@ -311,11 +318,14 @@ fn a_monster_move_is_held_whole_and_the_next_replaces_it() {
     assert_eq!(spline_start(w, MOB), Some(5.0));
 }
 
-/// A vehicle with no model to play the anim holds nothing (`0x756ca0`).
+/// A built vehicle with no model to play the anim holds nothing (`0x756ca0`).
 #[test]
 fn a_vehicle_that_cannot_play_the_anim_holds_nothing() {
     let mut app = world(waiting_seat());
     let w = app.world_mut();
+    let cart = entity(w, CART);
+    w.entity_mut(cart)
+        .insert(crate::units::entities::VisualAttached);
     send(w, vec![path(MOB, true, 1.0, false)]);
     assert!(w.get::<TransitWait>(entity(w, MOB)).is_none());
     assert_eq!(state(w, MOB), SEATED);
@@ -1513,8 +1523,11 @@ fn a_rooted_unit_s_deck_path_puts_it_at_the_end_facing_as_the_move_says() {
             );
             let r = w.get::<TransportRider>(e).expect("aboard");
             assert_eq!(r.local_pos, [at, 0.0, 0.0], "{facing:?} rooted={rooted}");
+            // A path faces its unit as it ends (`0x6eb0b0`).
+            let want = if rooted { faces } else { 0.25 };
+            let turned = Vec2::from_angle(r.local_orientation) - Vec2::from_angle(want);
             assert!(
-                (r.local_orientation - faces).abs() < 1.0e-5,
+                turned.length() < 1.0e-5,
                 "{facing:?} rooted={rooted}: {}",
                 r.local_orientation
             );

@@ -5,6 +5,7 @@
 //! `CANCEL_LOOT_ROLL` the `rollID`. The `rollID` is client-internal, as `CMSG_LOOT_ROLL` addresses
 //! `(lootedTarget, itemSlot)`, so the app allocates its own.
 
+use super::binding_abi;
 use mlua::{Lua, Value};
 
 use super::Model;
@@ -89,16 +90,14 @@ pub(crate) fn find(model: &Model, roll_id: i64) -> Option<LootRollEntry> {
 /// `CONFIRM_DISENCHANT_ROLL (id, 3)` (`0x6fbcfb`), any other on bind on pickup with
 /// `CONFIRM_LOOT_ROLL (id, rollType)` (`0x6fbd22`); else a vote its mask's byte allows
 /// (`0x6fbd38`) goes out through the host.
-fn roll(lua: &Lua, roll_id: i64, roll_type: i64, confirmed: bool) {
+fn roll(lua: &Lua, roll_id: u32, roll_type: i32, confirmed: bool) {
     let entry = {
         let model = crate::script::model_mut_of(lua);
-        find(&model, roll_id)
+        find(&model, i64::from(roll_id))
     };
     let Some(entry) = entry.filter(|e| !e.finished) else {
         return;
     };
-    // The binding's integer conversion (`0x588d9d`).
-    let roll_type = roll_type as i32;
     let id = i64::from(entry.roll_id);
     if roll_type != 0 && !confirmed {
         if let Some(quality) = entry.quality {
@@ -128,10 +127,11 @@ fn roll(lua: &Lua, roll_id: i64, roll_type: i64, confirmed: bool) {
     }
 }
 
-/// The two numeric arguments of `RollOnLoot` and `ConfirmLootRoll`, or the usage error.
-fn two_numbers(lua: &Lua, a: Value, b: Value, usage: &str) -> mlua::Result<(i64, i64)> {
+/// The two numeric arguments of `RollOnLoot` and `ConfirmLootRoll`, or the usage error; each
+/// binding casts them its own way.
+fn two_numbers(lua: &Lua, a: Value, b: Value, usage: &str) -> mlua::Result<(f64, f64)> {
     match (lua.coerce_number(a)?, lua.coerce_number(b)?) {
-        (Some(a), Some(b)) => Ok((a as i64, b as i64)),
+        (Some(a), Some(b)) => Ok((a, b)),
         _ => Err(mlua::Error::RuntimeError(usage.into())),
     }
 }
@@ -149,7 +149,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 ));
             };
             let model = crate::script::model_mut_of(lua);
-            let Some(r) = find(&model, roll_id as i64) else {
+            // Chopped to a qword, its low dword the id the roll list compares (`0x588a1d`,
+            // `0x6fb16d`): 2^32 + 7 is roll 7.
+            let Some(r) = find(&model, i64::from(binding_abi::chop(roll_id) as u32)) else {
                 return Ok(mlua::MultiValue::new());
             };
             drop(model);
@@ -211,7 +213,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "RollOnLoot",
         lua.create_function(|lua, (id, kind): (Value, Value)| {
             let (id, kind) = two_numbers(lua, id, kind, "Usage: RollOnLoot(id, rollType)")?;
-            roll(lua, id, kind, false);
+            // Both through `_ftol2` (`0x588d8e`, `0x588d9d`): past the i32 range either is
+            // 0x8000_0000.
+            roll(
+                lua,
+                binding_abi::ftol(id) as u32,
+                binding_abi::ftol(kind),
+                false,
+            );
             Ok(())
         })?,
     )?;
@@ -221,7 +230,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "ConfirmLootRoll",
         lua.create_function(|lua, (id, kind): (Value, Value)| {
             let (id, kind) = two_numbers(lua, id, kind, "Usage: ConfirmLootRoll(id, rollType)")?;
-            roll(lua, id, kind, true);
+            // The id chopped to a qword and its low dword kept (`0x588e16`), the type through
+            // `_ftol2` (`0x588e24`).
+            roll(
+                lua,
+                binding_abi::chop(id) as u32,
+                binding_abi::ftol(kind),
+                true,
+            );
             Ok(())
         })?,
     )?;
@@ -386,6 +402,33 @@ mod tests {
         s.run("ConfirmLootRoll(7, 33)").unwrap();
         assert_eq!(votes(&mut s), vec![(7, 33)]);
         assert!(s.run("RollOnLoot('x')").is_err(), "usage error");
+    }
+
+    /// 12340's casts (`0x588a1d` chop, `0x588d8e`/`0x588d9d` `_ftol2` for `RollOnLoot`, `0x588e16`
+    /// chop and `0x588e24` `_ftol2` for `ConfirmLootRoll`): a chopped id 2^32 + 7 is roll 7, and a
+    /// type past the i32 range is 0x8000_0000, which asks on bind on pickup and, confirmed, shifts
+    /// by 0 (the Pass bit) and sends its low byte 0.
+    #[test]
+    fn the_roll_ids_and_types_take_12340s_casts() {
+        let mut s = UiScript::new().unwrap();
+        s.run(
+            "ASKS = {} local f = CreateFrame('Frame') f:RegisterEvent('CONFIRM_LOOT_ROLL') \
+             f:SetScript('OnEvent', function(_, e, id, t) ASKS[#ASKS + 1] = e .. ':' .. id .. ':' .. t end)",
+        )
+        .unwrap();
+        s.set_loot_rolls(rolls());
+        assert_eq!(s.arity("GetLootRollItemInfo(4294967303)").unwrap(), 12);
+        assert_eq!(s.arity("GetLootRollItemInfo(-4294967289)").unwrap(), 12);
+        assert_eq!(s.arity("GetLootRollItemInfo(2^63)").unwrap(), 0);
+        s.run("RollOnLoot(7, 4294967296)").unwrap();
+        assert!(votes(&mut s).is_empty(), "not a Pass");
+        assert_eq!(asks(&s), ["CONFIRM_LOOT_ROLL:7:-2147483648"]);
+        s.run("RollOnLoot(4294967303, 0)").unwrap();
+        assert!(votes(&mut s).is_empty(), "_ftol2 makes the id 0x8000_0000");
+        s.run("ConfirmLootRoll(4294967303, 1)").unwrap();
+        assert_eq!(votes(&mut s), vec![(7, 1)], "the chop keeps roll 7");
+        s.run("ConfirmLootRoll(7, 4294967297)").unwrap();
+        assert_eq!(votes(&mut s), vec![(7, 0)]);
     }
 
     #[test]

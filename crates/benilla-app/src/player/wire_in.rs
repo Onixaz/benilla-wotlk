@@ -62,7 +62,7 @@ fn flush_queue(world: &mut World, halt_always: bool, unit: Option<u64>) {
         .run_system_cached(|t: super::TransportQuery| super::driven::decks(&t))
         .unwrap_or_default();
     // The packet clock less the clock now (`0x86ae20`).
-    let now_ms = crate::host::async_clock::now(world);
+    let now_ms = crate::runtime::async_clock::now(world);
     let packet_offset = benilla_protocol::client_uptime_ms().wrapping_sub(now_ms);
     let sender = world.get_resource::<NetCommands>().map(|n| n.0.clone());
     // The loop reads the queue's head afresh each pass (`0x6ed832`), so what a sync queues
@@ -156,7 +156,7 @@ fn flush_events(
 /// The snap of a flushed teleport that waited on its transport ([`flush_events`]).
 fn snap_flushed_teleport(
     In(t): In<TeleportMessage>,
-    clock: crate::host::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
     mut player: ResMut<Player>,
     mut cameras: Query<&mut FlyCam, With<Camera>>,
     transports: super::TransportQuery,
@@ -1112,7 +1112,7 @@ pub(super) fn apply_server_moves(
     driven: Option<(u64, MoveFlags, u16)>,
     own_body: Option<OwnBody>,
 ) -> Vec<movement_net::OwedAck> {
-    let mut creates: Vec<SelfCreateMover> = self_creates.read().copied().collect();
+    let creates: Vec<SelfCreateMover> = self_creates.read().copied().collect();
     // A teleport that waited on its transport lands once the transport is in view, ahead of the
     // executor that runs its event (`0x6ef8c2`-`0x6ef8d3`).
     if let Some(t) = player
@@ -1125,11 +1125,8 @@ pub(super) fn apply_server_moves(
     // Cross-map worldport: snap, bump `CurrentMap` for the terrain streamer, ack if required.
     for w in worldports.read() {
         player.teleported = true;
+        // The port's load ran at this pass's timers, so a create read beside it is the new map's.
         player.awaits_create = w.needs_ack;
-        if w.needs_ack {
-            // One beside the port is the old world's, whose bodies the port destroyed (`0x403ba7`).
-            creates.clear();
-        }
         let riding = w.transport_entry.is_some() && player.ride.is_some();
         if riding {
             // Riding through: the pose is deck-local (`Player.cpp:2114`) and the boat survived the
@@ -1221,7 +1218,7 @@ pub(super) fn apply_server_moves(
             let yaw = player.seat.map_or(yaw, |s| s.facing());
             // A mover change tears down the outgoing mover's state, as the reference's mover
             // setter halts the mover it takes (`0x6ed7e0` -> `0x6e9980`). A login needs none:
-            // `release_on_session_end` already reset the whole resource.
+            // the game's destroy already reset the whole resource.
             if !first {
                 player.vel_y = 0.0;
                 player.horiz_vel = Vec3::ZERO;
@@ -1308,7 +1305,7 @@ pub(super) fn apply_server_moves(
                 },
                 player.pos,
                 yaw.rem_euclid(std::f32::consts::TAU),
-                crate::run_mode::free_fly_hint()
+                crate::runtime::run_mode::free_fly_hint()
             );
         }
     }
@@ -1544,7 +1541,7 @@ pub(crate) fn receive_server_moves(world: &mut World) {
 /// [`receive_server_moves`]'s step.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn receive(
-    clock: crate::host::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
     mut commands: Commands,
     mut player: ResMut<Player>,
     mut cameras: Query<&mut FlyCam, With<Camera>>,
@@ -1818,6 +1815,11 @@ fn apply_self_create(player: &mut Player, c: &SelfCreateMover, now_ms: u32) {
     // The block's word zeroed (`0x6f1584`), then the create's forced in (`0x6eb730` at `0x6f161c`):
     // a key held into a far worldport leaves no move behind it.
     player.driven.block.flags = c.flags.bits() & CREATE_FLAG_MASK;
+    // A block left still by the apply is decided there (`0x6eb9a6`), in the constructor, over no
+    // liquid: dry, it runs the splash line with no sound yet ([`super::swim::DryDecision`]);
+    // swimming, it stops the swim. Our first decision makes it, ahead of the init's.
+    let still = player.driven.block.flags & benilla_movement::flags::KEEPS_LISTED == 0;
+    player.created_still = still;
     // The pitch goes into the block as it is, a write from outside the move.
     player.mover_pitch = c.pitch;
     player.driven.block.pitch = c.pitch;
@@ -1971,18 +1973,12 @@ pub(crate) fn movement_destroyed(world: &mut World) {
     p.teleport_wait = None;
 }
 
-/// On a `/logout` or a lost session, reset the whole resource to its boot state, so the next login
-/// owes nothing to the ended one. Whole, not by field: `/logout` roots us for the countdown
-/// (`MiscHandler.cpp:329`) and the next session never unroots, so any kept mover state persists.
-/// The reference also keeps no mover state, shutting the game down on logout.
-pub(super) fn release_on_session_end(
-    mut logouts: MessageReader<benilla_session::net::LoggedOutMessage>,
-    mut lost: MessageReader<crate::net::DisconnectedMessage>,
-    mut player: ResMut<Player>,
-) {
-    // `|`, not `||`: both readers must drain, or the unread one carries into the next frame.
-    if logouts.read().next().is_some() | lost.read().any(|m| m.session_over) {
-        // vmangos re-sends the modes the new session holds (`Player.cpp:19297-19311`).
+/// The game's end resets the whole resource to its boot state, so the next login owes nothing to
+/// the ended one. Whole, not by field: `/logout` roots us for the countdown
+/// (`MiscHandler.cpp:329`) and the next session never unroots, so any kept mover state persists; a
+/// server re-sends the modes the new session holds (`Player.cpp:19297-19311`).
+pub(crate) fn release(world: &mut World) {
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
         *player = Player::default();
     }
 }
@@ -2034,23 +2030,9 @@ mod worldport_teardown_tests {
 #[cfg(test)]
 mod session_end_tests {
     use super::*;
-    use crate::net::DisconnectedMessage;
-    use benilla_protocol::SessionEnd;
-    use benilla_session::net::LoggedOutMessage;
-
-    fn harness() -> App {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .init_resource::<Player>()
-            .add_message::<LoggedOutMessage>()
-            .add_message::<DisconnectedMessage>()
-            .add_systems(Update, release_on_session_end);
-        app
-    }
-
     /// A session that ran: in world, moving, every mode granted, the reins in other hands.
-    fn a_session_that_ran(app: &mut App) {
-        let mut p = app.world_mut().resource_mut::<Player>();
+    fn a_session_that_ran(world: &mut World) {
+        let mut p = world.resource_mut::<Player>();
         p.active = true;
         p.modes = super::super::state::MoveModes {
             rooted: true,
@@ -2078,12 +2060,12 @@ mod session_end_tests {
     /// Checked against `Player::default()` whole, so a new field is covered.
     #[test]
     fn a_logout_takes_every_grant_the_ended_session_made() {
-        let mut app = harness();
-        a_session_that_ran(&mut app);
-        app.world_mut().write_message(LoggedOutMessage);
-        app.update();
+        let mut world = World::new();
+        world.init_resource::<Player>();
+        a_session_that_ran(&mut world);
+        release(&mut world);
 
-        let p = app.world().resource::<Player>();
+        let p = world.resource::<Player>();
         assert!(
             p.modes == Default::default(),
             "the granted modes belonged to the mover that just ended — a root that survives \
@@ -2094,43 +2076,6 @@ mod session_end_tests {
             "and nothing else survives either: the session boundary returns the resource to the \
              state `player::setup` inserts at boot"
         );
-    }
-
-    /// A lost session is a different message on a different reader; the `|` draining both matters.
-    #[test]
-    fn a_lost_session_takes_them_too() {
-        let mut app = harness();
-        a_session_that_ran(&mut app);
-        app.world_mut().write_message(DisconnectedMessage {
-            reason: "world stream closed".into(),
-            end: SessionEnd::Lost,
-            session_over: true,
-            kick_reason: 0,
-        });
-        app.update();
-
-        assert!(*app.world().resource::<Player>() == Player::default());
-    }
-
-    /// `session_over: false` (the logout's own teardown, a seamless reconnect) keeps the body ours.
-    #[test]
-    fn a_teardown_that_is_not_the_end_keeps_the_avatar() {
-        let mut app = harness();
-        a_session_that_ran(&mut app);
-        app.world_mut().write_message(DisconnectedMessage {
-            reason: "logged out".into(),
-            end: SessionEnd::LoggedOut,
-            session_over: false,
-            kick_reason: 0,
-        });
-        app.update();
-
-        let p = app.world().resource::<Player>();
-        assert!(
-            p.active,
-            "the session is not over — the avatar is still ours"
-        );
-        assert!(p.modes.rooted, "and so is everything granted to its mover");
     }
 }
 
@@ -2238,6 +2183,33 @@ mod self_move_tests {
             0,
         );
         assert!(!p.modes.can_fly && !p.flying && !p.modes.hover && !p.modes.rooted);
+    }
+
+    /// A create block left still is swim-decided in the constructor (`0x6eb98f` -> `0x6eb9a6`),
+    /// swimming or not; a moving one (`0xc010ff`) is not.
+    #[test]
+    fn our_still_create_owes_its_constructor_decision() {
+        for (flags, want) in [
+            (MoveFlags::empty(), true),
+            (f::ROOT, true),
+            (f::FORWARD, false),
+            (f::FALLING, false),
+            (f::SWIMMING, true),
+            (f::SWIMMING | f::FORWARD, false),
+        ] {
+            let mut p = super::Player::default();
+            super::apply_self_create(
+                &mut p,
+                &benilla_session::net::SelfCreateMover {
+                    transport: None,
+                    flags,
+                    flags2: 0,
+                    pitch: 0.0,
+                },
+                0,
+            );
+            assert_eq!(p.created_still, want, "{flags:?}");
+        }
     }
 
     /// The create zeroes the block's word (`0x6f1584`) and forces its own in (`0x6eb8f3`): a move
@@ -4488,11 +4460,12 @@ mod handover_tests {
         assert!(!p.swimming, "the unit we drive takes none of its state");
     }
 
-    /// The poll runs a map change behind its batch (`0x6334f0`), so our create in the same frame is
-    /// the old world's, destroyed by the change (`0x403ba7`): it ends no wait. A login's worldport
-    /// destroys no body of ours, and its create in the same frame is the one to take.
+    /// A port's load runs at a pass's timers (`0x481100`), ahead of its poll: our create in the
+    /// port's own batch, a pass earlier, is the old world's, destroyed by the load (`0x403ba7`),
+    /// and ends no wait, while one the load's own pass polls is the new map's. A login's worldport
+    /// loads in its handler, and its create behind it is the one to take.
     #[test]
-    fn a_create_beside_a_map_change_is_the_old_world_s() {
+    fn a_create_ends_the_wait_of_the_map_change_ahead_of_it() {
         let port = |needs_ack| WorldportMessage {
             map_id: 571,
             position: [10.0, 20.0, 30.0],
@@ -4506,14 +4479,18 @@ mod handover_tests {
             flags2: 0,
             pitch: 0.0,
         };
+        let (mut app, ..) = harness();
+        app.world_mut().write_message(create);
+        app.update();
+        app.world_mut().write_message(port(true));
+        app.update();
+        assert!(
+            app.world().resource::<Player>().awaits_create,
+            "the create of the port's batch was the old world's"
+        );
         for needs_ack in [true, false] {
             let (mut app, ..) = harness();
-            app.world_mut().write_message(create);
             app.world_mut().write_message(port(needs_ack));
-            app.update();
-            let p = app.world().resource::<Player>();
-            assert_eq!(p.awaits_create, needs_ack, "needs_ack {needs_ack}");
-            assert_eq!(p.swimming, !needs_ack, "needs_ack {needs_ack}");
             app.world_mut().write_message(create);
             app.update();
             let p = app.world().resource::<Player>();

@@ -46,13 +46,13 @@ fn drinker(flags: u32, sheath_byte: u8) -> (App, Entity) {
         visual,
         ..Default::default()
     };
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([
             (MUG, spell(1)),
             (TORCH, spell(2)),
             (BROOM, spell(3)),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     let (unit, _) = spawn_mortal(&mut app, false, 0);
     set_byte(&mut app, unit, sheath_byte);

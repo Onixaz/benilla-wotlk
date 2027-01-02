@@ -23,9 +23,9 @@ use bevy::prelude::*;
 use benilla_protocol::EntityKind;
 
 use super::probes::ProbeClock;
+use crate::frames::quest::QuestStatuses;
 use crate::player::Player;
 use crate::units::quest_markers::{QuestMarkerRoot, GO_TYPE_QUESTGIVER};
-use crate::windows::quest::QuestStatuses;
 use benilla_session::net::{
     ChatKind, ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer,
 };

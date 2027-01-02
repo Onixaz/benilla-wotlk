@@ -19,10 +19,10 @@
 
 use bevy::prelude::*;
 
+use crate::frames::action::Spells;
 use crate::spell::{ground_cast_radius, SpellTargeting, TargetingWants};
 use crate::target::PickOcclusion;
 use crate::units::entities::PlacementPreview;
-use crate::windows::action::Spells;
 use benilla_session::net::{ObjectStore, SelfPlayer};
 use benilla_world::decal::{DecalFrame, ReceiverStamp, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;

@@ -215,7 +215,7 @@ fn hold_pick(
             crate::game_loop::WorldFrameWork,
             write_pick
                 .after(crate::target::WorldPick)
-                .before(crate::windows::tooltip::MouseoverTrackSet),
+                .before(crate::frames::tooltip::MouseoverTrackSet),
         );
     }
 }
@@ -441,7 +441,7 @@ fn pet_focused() -> Option<Rig> {
     )?;
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::party::GroupState>()
+        .resource_mut::<crate::frames::party::GroupState>()
         .apply_list(
             0,
             0,
@@ -1528,10 +1528,7 @@ fn a_unit_only_npc_names_hears_no_watch_but_its_player_flags() {
     };
     rig.app
         .world_mut()
-        .insert_resource(crate::windows::session::InteractTarget(
-            Some(OTHER),
-            Vec::new(),
-        ));
+        .insert_resource(crate::frames::session::InteractTarget::holding(OTHER));
     let seen = rig.packets(
         vec![
             values(MOB, &[(FIELD_UNIT_HEALTH, 400)]),
@@ -2243,25 +2240,14 @@ fn a_right_click_fires_player_target_changed_inside_its_step() {
     );
 }
 
-/// A loot close's queued deselect clears through the targeted clear and its tail (`0x5241b0`,
-/// `0x524321`) inside the drain's step, and the targeted clear at a caller's step fires there.
+/// The targeted clear at a caller's step fires its tail there (`0x5241b0`, `0x524321`).
 #[test]
-fn the_targeted_clears_fire_player_target_changed_inside_their_step() {
+fn the_targeted_clear_fires_player_target_changed_inside_its_step() {
     let Some(mut rig) = focused() else {
         return;
     };
     let log = at_the_write(&mut rig, |world| {
-        world.write_message(crate::target::DeselectGuid(MOB));
-        crate::target::click::clear_target_requests(world);
-    });
-    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
-    // One rig at a time holds the process.
-    drop(rig);
-    let Some(mut rig) = focused() else {
-        return;
-    };
-    let log = at_the_write(&mut rig, |world| {
-        assert!(crate::target::deselect_guid_now(world, MOB));
+        crate::target::deselect_guid_now(world, MOB);
     });
     assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
 }
@@ -2334,7 +2320,7 @@ const SHUTDOWN_SPY: &str = "RegisterCVar('charzShutdown', '') local f = CreateFr
 fn shutdown_log(rig: &Rig) -> String {
     rig.app
         .world()
-        .resource::<crate::host::cvars::Cvars>()
+        .resource::<crate::runtime::cvars::Cvars>()
         .get("charzShutdown")
         .unwrap_or_default()
         .to_string()
@@ -2426,7 +2412,7 @@ fn a_reload_ends_the_repeats_pending_record_before_the_stop() {
     };
     let world = rig.app.world_mut();
     world
-        .resource_mut::<crate::windows::action::ActionSlots>()
+        .resource_mut::<crate::frames::action::ActionSlots>()
         .buttons
         .insert(
             0,
@@ -2437,7 +2423,7 @@ fn a_reload_ends_the_repeats_pending_record_before_the_stop() {
             },
         );
     world
-        .resource_mut::<crate::windows::action::PlayerActions>()
+        .resource_mut::<crate::frames::action::PlayerActions>()
         .spells = [AUTO_SHOT].into();
     world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(AUTO_SHOT);
     world
@@ -2452,7 +2438,7 @@ fn a_reload_ends_the_repeats_pending_record_before_the_stop() {
     rig.reload();
     let world = rig.app.world();
     let log = world
-        .resource::<crate::host::cvars::Cvars>()
+        .resource::<crate::runtime::cvars::Cvars>()
         .get("charzShutdown")
         .unwrap_or_default()
         .to_string();
@@ -2491,7 +2477,7 @@ fn a_logout_zeroes_a_group_members_target_silently() {
         .expect("a VM")
         .expect("the spy loads");
     rx.try_iter().count();
-    super::lifecycle::end_ui_session(rig.app.world_mut());
+    crate::game_destroy::destroy_game(rig.app.world_mut(), crate::game_destroy::GameEnd::Logout);
     let selection = rig.app.world().resource::<crate::target::Selection>();
     assert_eq!((selection.guid, selection.last), (None, Some(OTHER)));
     assert!(!rx

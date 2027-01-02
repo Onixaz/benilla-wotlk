@@ -20,10 +20,6 @@ struct WeatherTable(WeatherCatalog);
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
     app.add_systems(Startup, load_weather_table.after(AssetSet::Open))
-        .add_systems(
-            OnExit(benilla_session::char_select::ClientState::InWorld),
-            reset_phase_mask,
-        )
         .net_handler(K::Weather, on_weather)
         .net_handler(K::WorldStates, on_world_states)
         .net_handler(K::PhaseShift, on_phase_shift);
@@ -95,8 +91,11 @@ fn on_phase_shift(
     }
 }
 
-fn reset_phase_mask(mut states: ResMut<WorldStates>) {
-    states.reset_phase_mask();
+/// The game's end: the next one starts in phase 1 (`0x52b8f5`).
+pub(crate) fn reset_phase_mask(world: &mut World) {
+    if let Some(mut states) = world.get_resource_mut::<WorldStates>() {
+        states.reset_phase_mask();
+    }
 }
 
 /// `SMSG_WEATHER`: the zone's weather change, `instant` on zone entry, a ramp otherwise. The id
@@ -208,7 +207,8 @@ mod tests {
     /// each with its own refresh, and a view per row made that run a slow frame.
     #[test]
     fn a_map_refresh_reads_every_landmark_state_through_one_view() {
-        use crate::ui_host::script::live::{with_live_world, VIEW_BUILDS};
+        use crate::frames::lua_api::live::VIEW_BUILDS;
+        use crate::ui_host::script::live::with_live_world;
         use benilla_ui::script::{
             UiScript, WorldMapCatalog, WorldMapContinentView, WorldMapPoiView, WorldMapPoint,
         };

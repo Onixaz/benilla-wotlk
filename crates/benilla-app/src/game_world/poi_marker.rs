@@ -1,5 +1,5 @@
 //! The static POI slots a handler or verb writes: the selected quest's template point (slot 0,
-//! minimap only, written by [`crate::windows::quest_log`]) and the guard's directions, the marker
+//! minimap only, written by [`crate::frames::quest_log`]) and the guard's directions, the marker
 //! `SMSG_GOSSIP_POI` drops on the minimap and world map (slot 1).
 //!
 //! The server volunteers `{flags, x, y, icon, data, name}` for a gossip option with an
@@ -10,7 +10,7 @@
 //! slot 1, which the minimap's candidate list appends unconditionally, past the DBC scan's
 //! `ContinentID`/`Flags & 1` gate. Every landmark rule then applies, including the 694.444 yd rank
 //! cut (only the corpse slot is exempt). This module holds the record and its lifetime; the drawing
-//! is [`crate::windows::minimap::blips`] and the world map's POI pool.
+//! is [`crate::frames::minimap::blips`] and the world map's POI pool.
 //!
 //! The marker clears on whichever comes first, the first two in the minimap's update, which runs
 //! only while the minimap draws (`0x5821c5` -> `0x7f5ba0`):
@@ -25,7 +25,7 @@ use benilla_formats::AreaPoi;
 use bevy::prelude::*;
 use bevy::time::Real;
 
-use benilla_session::net::{LoggedOutMessage, WorldportMessage};
+use benilla_session::net::WorldportMessage;
 
 /// The arrival radius squared, 100 yd^2, compared strictly.
 const ARRIVE_CLEAR_YD_SQ: f32 = 100.0;
@@ -33,7 +33,7 @@ const ARRIVE_CLEAR_YD_SQ: f32 = 100.0;
 const MARKER_TTL_SECS: f64 = 480.0;
 
 /// The live directions as the reference's synthetic `AreaPOI` record, read by
-/// [`crate::windows::minimap::blips`] and [`crate::windows::world_map`].
+/// [`crate::frames::minimap::blips`] and [`crate::frames::world_map`].
 #[derive(Resource, Default)]
 pub(crate) struct PoiMarker {
     /// Its z is 0: the wire carries x/y only, and the reference leaves `+0x18 Z` unwritten.
@@ -145,13 +145,19 @@ pub(crate) fn enter_world(world: &mut World) {
     }
 }
 
-/// World entry clears the marker: a worldport or a logout.
+/// World entry clears the marker: a worldport here, a character's end in [`leave_world`].
 fn clear_on_world_entry(
     mut marker: ResMut<PoiMarker>,
     mut worldports: MessageReader<WorldportMessage>,
-    mut logged_out: MessageReader<LoggedOutMessage>,
 ) {
-    if worldports.read().next().is_some() || logged_out.read().next().is_some() {
+    if worldports.read().next().is_some() {
+        marker.poi = None;
+    }
+}
+
+/// The slot goes with the game ([`crate::game_destroy`]).
+pub(crate) fn leave_world(world: &mut World) {
+    if let Some(mut marker) = world.get_resource_mut::<PoiMarker>() {
         marker.poi = None;
     }
 }

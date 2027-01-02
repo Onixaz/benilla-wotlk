@@ -8,6 +8,7 @@ use crate::units::vehicle::SeatPose;
 
 mod cast_and_stand;
 mod kit_loops;
+mod loading_seat;
 mod pass_ends;
 
 const STAND: u16 = 0;
@@ -50,11 +51,7 @@ const LOOT: u16 = 50;
 const LOAD_BOW: u16 = 105;
 
 /// A handler that re-picks whatever the state is.
-const ALWAYS: RepickBy = RepickBy {
-    stand: false,
-    always: true,
-    enter: false,
-};
+const ALWAYS: RepickBy = RepickBy::ALWAYS;
 
 /// The kits' and gaits' clips; the locking ones last two seconds.
 const CLIPS: [(u16, f32, bool); 37] = [
@@ -1422,7 +1419,13 @@ fn a_seats_anim_asked_for_while_the_vehicle_loads_plays_past_the_first_pick() {
             rig.insert(VehicleSeatLoop(vec![(0, HOLD)]));
         }
         rig.queue(CHEER, false);
-        rig.queue_seat(LIFT_OFF);
+        let lift_off = super::super::super::QueuedSeat {
+            anim: LIFT_OFF,
+            key_bone: None,
+            ride: None,
+            at_ms: rig.app.world().resource::<AnimClock>().now_ms,
+        };
+        super::super::super::LoadSeat::push(rig.app.world_mut(), rig.unit, lift_off);
         rig.queue(WAVE, false);
         rig.app.update();
         rig.app.update();
@@ -2370,7 +2373,7 @@ fn a_seated_feign_or_dead_stand_state_lies_down_in_its_seat() {
 /// later of the loot and a kit has the base.
 #[test]
 fn our_loot_and_a_kit_of_one_pass_take_the_base_in_arrival_order() {
-    use crate::windows::loot::LootKneel;
+    use crate::frames::loot::LootKneel;
     let looter = |kneels| {
         let mut rig = Rig::with_clips(&[(LOOT, 1.0, false)]);
         rig.app.insert_resource(LootKneel(kneels));
@@ -2852,7 +2855,7 @@ fn a_missed_swing_slows_on_the_torso_and_the_base() {
     let unit = rig.unit;
     rig.app
         .world_mut()
-        .write_message(crate::units::creature_anim::SwingSlowdown(unit));
+        .write_message(crate::units::creature_anim::KeyPlay::Slow(unit));
     rig.app.update();
     let torso = rig.drv().overlay.unwrap().bone;
     let slot = |rig: &Rig, bone| {

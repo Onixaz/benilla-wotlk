@@ -155,6 +155,59 @@ impl VehicleSeatLoop {
     }
 }
 
+/// A seated passenger whose ride loop a loading `model` has queued, until it is placed there.
+#[derive(Component, Clone, Copy, Debug)]
+pub(super) struct RideQueued {
+    pub(super) model: Entity,
+    seat: u8,
+    /// Whether it claims a key bone ([`SeatRide`]'s `key_loop`).
+    key_loop: bool,
+}
+
+/// `rider`'s queued ride loops on `model` hold their key bone no longer, on `key_bone` alone where
+/// one is named.
+pub(super) fn unclaim_queued(
+    commands: &mut Commands,
+    model: Entity,
+    rider: Entity,
+    key_bone: Option<u8>,
+) {
+    commands.queue(move |world: &mut World| {
+        let Some(mut queue) = world.get_mut::<crate::units::creature_anim::LoadSeat>(model) else {
+            return;
+        };
+        for ask in &mut queue.0 {
+            if key_bone.is_some() && ask.key_bone != key_bone {
+                continue;
+            }
+            if let Some(ride) = ask.ride.as_mut().filter(|r| r.rider == rider) {
+                ride.claims = false;
+            }
+        }
+    });
+}
+
+/// A seat's ride loop asked of a loading `model` (`0x748f91`): queued there, and the whole model's
+/// held as a seated loop for its passes.
+fn queue_ride(
+    commands: &mut Commands,
+    model: Entity,
+    ask: crate::units::creature_anim::QueuedSeat,
+    seat: u8,
+) {
+    commands.queue(move |world: &mut World| {
+        if ask.key_bone.is_none() {
+            if let Ok(mut e) = world.get_entity_mut(model) {
+                e.entry::<VehicleSeatLoop>()
+                    .or_insert_with(|| VehicleSeatLoop(Vec::new()))
+                    .get_mut()
+                    .set(seat, ask.anim);
+            }
+        }
+        crate::units::creature_anim::LoadSeat::push(world, model, ask);
+    });
+}
+
 /// Runs `f` on the [`AnimPlayer`] of the model playing `vehicle`'s seat anims, the claims of
 /// passengers no longer held dropped first (`0x7572f2`).
 pub(super) fn key_bones(
@@ -367,6 +420,12 @@ impl SeatModels<'_, '_> {
             }
         };
         built.then_some((model, points))
+    }
+
+    /// [`anim_model`] of a held vehicle.
+    fn playing(&self, vehicle: Entity) -> Option<Entity> {
+        let (_, _, mount, _) = self.vehicles.get(vehicle).ok()?;
+        Some(anim_model(vehicle, mount))
     }
 
     /// Whether the model `vehicle`'s seats hang from is up.
@@ -749,8 +808,9 @@ pub(super) fn ride_seats(
             Option<&SeatRecord>,
             Option<&Transit>,
             Option<&crate::net::DisplayFacing>,
+            Option<&RideQueued>,
         ),
-        Or<(With<Passenger>, With<SeatRide>)>,
+        Or<(With<Passenger>, With<SeatRide>, With<RideQueued>)>,
     >,
     vehicles: Query<&Vehicle, Without<DespawnFade>>,
     // On the model playing a vehicle's seat anims ([`anim_model`]).
@@ -768,11 +828,76 @@ pub(super) fn ride_seats(
     tables: Res<VehicleTables>,
     creatures: Option<Res<crate::units::entities::Creatures>>,
     anim_data: Option<Res<crate::units::creature_anim::AnimData>>,
+    unbuilt: Query<(), super::passenger::Unbuilt>,
+    clock: Option<Res<AnimClock>>,
+    time: Option<Res<Time>>,
 ) {
     let catalog = anim_data.as_deref().map(|d| &d.0);
-    for (entity, net, passenger, rider, ride, in_transit, flags2, record, transit, turned) in
-        &passengers
+    let now_ms = clock
+        .map(|c| c.now_ms)
+        .or_else(|| time.map(|t| AnimClock::from_time(&t).now_ms))
+        .unwrap_or(0);
+    for (
+        entity,
+        net,
+        passenger,
+        rider,
+        ride,
+        in_transit,
+        flags2,
+        record,
+        transit,
+        turned,
+        queued,
+    ) in &passengers
     {
+        // A passenger is asked its seat's ride loop as it is seated (`0x748f91`): a loading model
+        // queues it, ahead of the placing, which waits for the model's points.
+        let seated = passenger.filter(|p| p.state == SEATED).and_then(|p| {
+            let (guid, slot) = held_seat(p, record)?;
+            let v = *index.0.get(&guid)?;
+            let seat = tables.seat(vehicles.get(v).ok()?.id, usize::from(slot))?;
+            Some((v, models.playing(v)?, slot, seat))
+        });
+        let mut queued = queued.copied();
+        if let Some(q) = queued {
+            // A body still loading hands its queue to a mount just spawned at the next tracking.
+            let held = seated.is_some_and(|(v, model, slot, _)| {
+                slot == q.seat && (model == q.model || (q.model == v && unbuilt.contains(v)))
+            });
+            if !held {
+                unclaim_queued(&mut commands, q.model, entity, None);
+                if let Ok((Some(mut rides), _)) = anim_models.get_mut(q.model) {
+                    rides.clear(q.seat);
+                }
+                commands.entity(entity).remove::<RideQueued>();
+                queued = None;
+            }
+        }
+        if let Some((_, model, slot, seat)) = seated.filter(|_| queued.is_none() && ride.is_none())
+        {
+            let anim = seat_anim(seat.vehicle_anims[2]).filter(|_| seat.flags & 0x2_0000 != 0);
+            if let Some(anim) = anim.filter(|_| unbuilt.contains(model)) {
+                let key_bone = super::passenger::vehicle_anim_bone(seat.vehicle_anim_bones[2]);
+                let ask = crate::units::creature_anim::QueuedSeat {
+                    anim,
+                    key_bone,
+                    ride: Some(crate::units::creature_anim::QueuedRide {
+                        rider: entity,
+                        seat: slot,
+                        claims: true,
+                    }),
+                    at_ms: now_ms,
+                };
+                queue_ride(&mut commands, model, ask, slot);
+                commands.entity(entity).insert(RideQueued {
+                    model,
+                    seat: slot,
+                    key_loop: key_bone.is_some(),
+                });
+                continue;
+            }
+        }
         let wanted = passenger.and_then(|p| {
             let (guid, slot) = held_seat(p, record)?;
             let v = *index.0.get(&guid)?;
@@ -912,9 +1037,13 @@ pub(super) fn ride_seats(
         // A seat flagged `0x20000` loops its ride anim (column 35) on the vehicle while seated
         // (`0x7489c0`, through `0x756f80`): on its key bone when `< 35` (excluding 26), else on
         // the whole model.
-        let mut key_loop = false;
+        // One the model queued while it loaded is not asked again.
+        let mut key_loop = queued.is_some_and(|q| q.key_loop);
+        if queued.is_some() {
+            commands.entity(entity).remove::<RideQueued>();
+        }
         if let Some(anim) = seat_anim(seat.vehicle_anims[2])
-            .filter(|_| seat.flags & 0x2_0000 != 0 && p.state == SEATED)
+            .filter(|_| seat.flags & 0x2_0000 != 0 && p.state == SEATED && queued.is_none())
         {
             if let Ok((seat_loop, anims)) = anim_models.get_mut(model) {
                 match super::passenger::vehicle_anim_bone(seat.vehicle_anim_bones[2]) {

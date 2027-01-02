@@ -4,6 +4,7 @@
 //! live components by the time the next packet reads them.
 use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::bevy_to_wow;
+use benilla_movement::matrix::{affine_inverse, transform};
 use benilla_protocol::{
     guid, EntityKind, MonsterMoveFacing, MoveSpeeds, ObjectFields, SpeedKind, SplineMode,
 };
@@ -50,9 +51,9 @@ fn gameobject_despawn_anim(guid: u64, commands: &mut Commands, index: &GuidIndex
 /// Registers the object layer's handlers.
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
-    app.init_resource::<crate::windows::honor::PvpCooldown>()
-        .init_resource::<crate::windows::arena_team::ArenaTeams>()
-        .init_resource::<crate::windows::arena_team::RosterThrottle>();
+    app.init_resource::<crate::frames::honor::PvpCooldown>()
+        .init_resource::<crate::frames::arena_team::ArenaTeams>()
+        .init_resource::<crate::frames::arena_team::RosterThrottle>();
     app.net_handler(K::ObjectCreate, on_object_create)
         .net_handler(K::ItemCreate, on_item)
         .net_handler(K::ItemTemplate, on_item)
@@ -125,7 +126,7 @@ pub(crate) struct Scene<'w, 's> {
     selection: Option<Res<'w, crate::target::Selection>>,
     names: Res<'w, NameCache>,
     /// The pet list whose head the pet number's handler compares (`0x72d041`).
-    pets: Option<Res<'w, crate::windows::pet::PetList>>,
+    pets: Option<Res<'w, crate::frames::pet::PetList>>,
     items: ResMut<'w, Items>,
     /// The item records' callbacks, in ask order across every subsystem.
     record_waits: NonSendMut<'w, crate::items::RecordWaits>,
@@ -134,27 +135,27 @@ pub(crate) struct Scene<'w, 's> {
     death_net: ResMut<'w, crate::player::death::DeathNet>,
     death_globals: ResMut<'w, crate::player::death::DeathGlobals>,
     player_init: ResMut<'w, crate::player::death::ActivePlayerInit>,
-    arena: crate::windows::arena::ArenaInstance<'w>,
-    arena_slots: ResMut<'w, crate::windows::arena::ArenaOpponents>,
-    pvp: ResMut<'w, crate::windows::honor::PvpCooldown>,
-    arena_teams: ResMut<'w, crate::windows::arena_team::ArenaTeams>,
-    roster_throttle: ResMut<'w, crate::windows::arena_team::RosterThrottle>,
-    group: ResMut<'w, crate::windows::party::GroupState>,
+    arena: crate::frames::arena::ArenaInstance<'w>,
+    arena_slots: ResMut<'w, crate::frames::arena::ArenaOpponents>,
+    pvp: ResMut<'w, crate::frames::honor::PvpCooldown>,
+    arena_teams: ResMut<'w, crate::frames::arena_team::ArenaTeams>,
+    roster_throttle: ResMut<'w, crate::frames::arena_team::RosterThrottle>,
+    group: ResMut<'w, crate::frames::party::GroupState>,
     auras: Query<'w, 's, &'static crate::units::unit_auras::UnitAuras>,
     /// The templates the item watches test the logged quests' required items against.
-    quest_log: Option<Res<'w, crate::windows::quest_log::QuestLog>>,
+    quest_log: Option<Res<'w, crate::frames::quest_log::QuestLog>>,
     /// The log's quest rows the stack watch walks.
-    quest_rows: Option<NonSend<'w, crate::windows::quest_log::rows::RebuildMarks>>,
+    quest_rows: Option<NonSend<'w, crate::frames::quest_log::rows::RebuildMarks>>,
     /// `Item.dbc`'s classes the currency slot leg reads (`0x5d98f2`).
     icons: Option<Res<'w, crate::units::entities::ItemDisplays>>,
     /// The refund records the post-init asks (`0x70ae34`).
-    refunds: Option<NonSendMut<'w, crate::windows::socket::RefundRecords>>,
+    refunds: Option<NonSendMut<'w, crate::frames::socket::RefundRecords>>,
     /// `GlyphProperties.dbc`, which the glyph watch tests both values against (`0x6daadb`).
-    glyphs: Option<Res<'w, crate::windows::glyph::Glyphs>>,
+    glyphs: Option<Res<'w, crate::frames::glyph::Glyphs>>,
     /// The possess spell our pet and far-sight watches look up (`0x6d1ab1`, `0x6e5034`).
     possess: (
-        ResMut<'w, crate::windows::pet::possess::PossessSpell>,
-        Option<Res<'w, crate::windows::action::Spells>>,
+        ResMut<'w, crate::frames::pet::possess::PossessSpell>,
+        Option<Res<'w, crate::frames::action::Spells>>,
         Option<Res<'w, crate::spell::SummonSlots>>,
     ),
 }
@@ -230,9 +231,9 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         // Our own player's init runs its guild change (`0x6e82c0` -> `0x6df7a0`) before the active player's init (`0x6e8378`).
         if sc.self_guid.0 == Some(guid) && kind == EntityKind::Player {
             sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
-            crate::windows::guild::player_guild_signal(&mut sc.ui, guid);
+            crate::frames::guild::player_guild_signal(&mut sc.ui, guid);
             // Then the guild-recruitment cascade (`0x6e82c5`).
-            sc.ui.world(crate::windows::chat::update_guild_status_step);
+            sc.ui.world(crate::frames::chat::update_guild_status_step);
         }
         // Our own create's init replays the known-spell buffer into the companion lists and updates them, and files the recipes by line (`0x6e8378` -> `0x6e7f50`), ahead of the control below.
         if sc.self_guid.0 == Some(guid) {
@@ -243,7 +244,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             );
             sc.ui.world(move |world| {
                 if let Err(e) =
-                    world.run_system_cached_with(crate::windows::companion::active_player_init, me)
+                    world.run_system_cached_with(crate::frames::companion::active_player_init, me)
                 {
                     warn!("companions: the active player's init did not run: {e}");
                 }
@@ -254,8 +255,8 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         if sc.self_guid.0 == Some(guid) && !std::mem::replace(&mut sc.control.0, true) {
             sc.ui.fire("PLAYER_CONTROL_GAINED", Vec::new());
             // The control change's usable update (`0x521007`).
-            sc.ui.world(crate::windows::action::usable_cache::step(
-                crate::windows::action::usable_cache::Pass::Full,
+            sc.ui.world(crate::frames::action::usable_cache::step(
+                crate::frames::action::usable_cache::Pass::Full,
             ));
         }
         // The same grant hands our body its control back, a possession in hand aside (`0x6e80b6`).
@@ -283,9 +284,12 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             sc.player_init.0 = true;
             // Then the session's in-game set, which cancels a logout still pending (`0x6e8199`).
             sc.ui
-                .world(|world| crate::windows::logout::set_in_game(world, true));
+                .world(|world| crate::frames::logout::set_in_game(world, true));
             // Then the cinematic trigger that waited on the init starts (`0x6e819e`, `0x6e81aa`).
             sc.ui.world(crate::game_world::cinematic::start_waiting);
+            // With none started, the loading screen stops hiding the UI (`0x6e81c9`, `0x6e81d3`).
+            sc.ui
+                .world(crate::ui_host::loading_screen::see_through_at_create);
             // The init's PvP cooldown stamp, after the in-game set (`0x6e8378` -> `0x6e81f2`).
             sc.pvp
                 .enter(fields.player_flags(), std::time::Instant::now());
@@ -379,13 +383,14 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             unit_body::now_ms(&sc.real),
         );
         // A revived unit runs no constructor (`0x4d6c44`), so only a new one has yet to take its box.
-        // A new player's init decides it again, on its own box (`0x6e8397`).
+        // A new player's init decides it again, on its own box (`0x6e8397`). A block the create
+        // leaves still is decided in the constructor first (`0x6eb98f` -> `0x6eb9a6`).
         if let Some(b) = body.as_mut().filter(|b| b.swim_owed != SwimOwed::None) {
-            b.swim_owed = match (kind, mover) {
-                (EntityKind::Player, Some(m)) => SwimOwed::CreatePlayer {
-                    still: m.flags.bits() & benilla_movement::flags::KEEPS_LISTED == 0,
-                },
-                _ => SwimOwed::Create,
+            let still =
+                mover.is_some_and(|m| m.flags.bits() & benilla_movement::flags::KEEPS_LISTED == 0);
+            b.swim_owed = match kind {
+                EntityKind::Player => SwimOwed::CreatePlayer { still },
+                _ => SwimOwed::Create { still },
             };
         }
         object_create(
@@ -424,15 +429,15 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         }
         // Another player's init runs its guild change (`0x6e82c0` -> `0x6df7a0`), then, a party
         // slot's, its enable (`0x6e82f0`).
-        if kind == EntityKind::Player && crate::windows::party::net::member_enabled(&sc.group, guid)
+        if kind == EntityKind::Player && crate::frames::party::net::member_enabled(&sc.group, guid)
         {
             sc.signals.unique_signal("PARTY_MEMBER_ENABLE");
         }
         if kind == EntityKind::Player && sc.self_guid.0 != Some(guid) {
             sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
-            crate::windows::guild::player_guild_signal(&mut sc.ui, guid);
+            crate::frames::guild::player_guild_signal(&mut sc.ui, guid);
             // Then the guild-recruitment cascade, whoever the player is (`0x6e82c5`).
-            sc.ui.world(crate::windows::chat::update_guild_status_step);
+            sc.ui.world(crate::frames::chat::update_guild_status_step);
         }
         // The focus our `PLAYER_FARSIGHT` already names takes the toggle from its own init
         // (`0x70538e` -> `0x6e4940`).
@@ -451,7 +456,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 if g == guid {
                     return Some(own_pet);
                 }
-                crate::windows::arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?)
+                crate::frames::arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?)
             };
             sc.arena_slots
                 .streamed_player(side, &sc.arena, guid, &pet_of, &mut sc.ui);
@@ -471,7 +476,7 @@ fn revive(
     let parked = sc.parked.take(guid)?;
     // A party slot's player re-enabled (`0x6e1d81`).
     if benilla_protocol::guid::is_player(guid)
-        && crate::windows::party::net::member_enabled(&sc.group, guid)
+        && crate::frames::party::net::member_enabled(&sc.group, guid)
     {
         sc.signals.unique_signal("PARTY_MEMBER_ENABLE");
     }
@@ -516,7 +521,7 @@ fn revive(
             if g == guid {
                 return Some(own_pet);
             }
-            crate::windows::arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?)
+            crate::frames::arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?)
         };
         sc.arena_slots
             .streamed_player(side, &sc.arena, guid, &pet_of, &mut sc.ui);
@@ -885,7 +890,7 @@ fn record_callback(sc: &mut Scene, entry: u32, landed: bool, wait: crate::items:
                 item_record_watch(sc, item, (entry, owner));
             } else {
                 sc.ui.world(move |world| {
-                    crate::windows::items::watch::entry_record(world, item);
+                    crate::frames::items::watch::entry_record(world, item);
                 });
             }
         }
@@ -897,33 +902,33 @@ fn record_callback(sc: &mut Scene, entry: u32, landed: bool, wait: crate::items:
         }
         RecordWait::QuestReward(count) => {
             let info = sc.items.template_cached(entry);
-            crate::windows::quest::lines::reward_landed(&mut sc.ui, entry, info, count);
+            crate::frames::quest::lines::reward_landed(&mut sc.ui, entry, info, count);
         }
         RecordWait::GuildBank(callback) => sc
             .ui
-            .world(move |world| crate::windows::guild_bank::record_callback(world, callback)),
+            .world(move |world| crate::frames::guild_bank::record_callback(world, callback)),
         RecordWait::ItemText(item) => sc.ui.world(move |world| {
-            crate::windows::item_text::item_record_callback(world, item, landed)
+            crate::frames::item_text::item_record_callback(world, item, landed)
         }),
-        RecordWait::Merchant => sc.ui.world(crate::windows::merchant::record_callback),
+        RecordWait::Merchant => sc.ui.world(crate::frames::merchant::record_callback),
         RecordWait::Loot(generation) => sc
             .ui
-            .world(move |world| crate::windows::loot::record_callback(world, entry, generation)),
+            .world(move |world| crate::frames::loot::record_callback(world, entry, generation)),
         RecordWait::GroupRollStart(roll_id) => sc.ui.world(move |world| {
-            crate::windows::loot_roll::start_callback(world, roll_id, entry, landed)
+            crate::frames::loot_roll::start_callback(world, roll_id, entry, landed)
         }),
         RecordWait::GroupRollLine(line_id) => sc.ui.world(move |world| {
-            crate::windows::loot_roll::line_record_callback(world, line_id, landed)
+            crate::frames::loot_roll::line_record_callback(world, line_id, landed)
         }),
         RecordWait::ItemPush => sc
             .ui
-            .world(move |world| crate::windows::loot::push_callback(world, entry, landed)),
+            .world(move |world| crate::frames::loot::push_callback(world, entry, landed)),
         RecordWait::CombatLog(wait) => sc
             .ui
             .world(move |world| crate::spell::combat_log::record_landed(world, wait)),
         // Found or not, the line reads the record again (`0x6cfff0`).
         RecordWait::Inebriation { player, threshold } => sc.ui.world(move |world| {
-            crate::windows::notices::inebriation_record_landed(world, entry, player, threshold);
+            crate::frames::notices::inebriation_record_landed(world, entry, player, threshold);
         }),
         // A found record queues `MAIL_INBOX_UPDATE` with the frame's unique signals (`0x56d4be`);
         // an auction notice's subject reads its name at the call.
@@ -933,13 +938,13 @@ fn record_callback(sc: &mut Scene, entry: u32, landed: bool, wait: crate::items:
             }
         }
         // Found or not, one fewer in flight (`0x571520`).
-        RecordWait::MailStationery => sc.ui.world(crate::windows::mail::stationery_callback),
+        RecordWait::MailStationery => sc.ui.world(crate::frames::mail::stationery_callback),
         RecordWait::DressUp(pane) => sc.ui.world(move |world| {
-            crate::windows::dressup::record_callback(world, entry, landed, pane)
+            crate::frames::dressup::record_callback(world, entry, landed, pane)
         }),
         RecordWait::Buyback => sc
             .ui
-            .world(crate::windows::merchant::buyback_record_callback),
+            .world(crate::frames::merchant::buyback_record_callback),
         // The trainer's callback fires on a found record (`0x593ca0`).
         RecordWait::Trainer => {
             if landed {
@@ -947,13 +952,11 @@ fn record_callback(sc: &mut Scene, entry: u32, landed: bool, wait: crate::items:
             }
         }
         // The list's product callback counts down whatever the answer (`0x5d9f80`).
-        RecordWait::TradeSkillList => sc
-            .ui
-            .world(crate::windows::tradeskill::list_record_callback),
+        RecordWait::TradeSkillList => sc.ui.world(crate::frames::tradeskill::list_record_callback),
         // A reagent's or tool's rebuilds on a found record (`0x5de103`).
         RecordWait::TradeSkillItem => sc
             .ui
-            .world(move |world| crate::windows::tradeskill::item_record_callback(world, landed)),
+            .world(move |world| crate::frames::tradeskill::item_record_callback(world, landed)),
         // The petition vendor's callback fires on a found record (`0x5a1f30`).
         RecordWait::PetitionVendor => {
             if landed {
@@ -967,15 +970,15 @@ fn record_callback(sc: &mut Scene, entry: u32, landed: bool, wait: crate::items:
         RecordWait::ActionBar => {
             if landed {
                 sc.ui
-                    .world(move |world| crate::windows::action::slots::record_landed(world, entry));
+                    .world(move |world| crate::frames::action::slots::record_landed(world, entry));
             }
         }
         // An unknown item names "UNKNOWN".
         RecordWait::CastFailure(fail) => sc.ui.world(move |world| {
-            crate::windows::action::show_refusal(world, fail);
+            crate::frames::action::show_refusal(world, fail);
         }),
         RecordWait::Auction(callback) => sc.ui.world(move |world| {
-            crate::windows::auction::record_callback(world, entry, landed, callback);
+            crate::frames::auction::record_callback(world, entry, landed, callback);
         }),
         // A found record composes the line again with the player read now; a missing one shows
         // nothing (`0x4fb977`, `0x4fb957`).
@@ -1225,7 +1228,7 @@ fn on_object_destroyed(In(ev): In<SessionEvent>, mut sc: Scene) {
     if let SessionEvent::ObjectDestroyed(guid) = ev {
         item_disable_watch(&mut sc, guid);
         sc.ui
-            .world(move |world| crate::windows::item_text::item_disabled(world, guid));
+            .world(move |world| crate::frames::item_text::item_disabled(world, guid));
         // An item leaves our trade offer (`0x70b0df`).
         if benilla_protocol::guid::is_item(guid) {
             sc.ui.write(move |script| script.trade_item_destroyed(guid));
@@ -1242,10 +1245,10 @@ fn on_object_destroyed(In(ev): In<SessionEvent>, mut sc: Scene) {
         // The unit's disable clears its threat list (`0x73509e` -> `0x7345c0`), then releases its
         // plate (`0x7350a3`-`0x7350e1`).
         sc.ui
-            .world(move |world| crate::windows::threat::unit_disabled(world, guid));
+            .world(move |world| crate::frames::threat::unit_disabled(world, guid));
         sc.ui.write(move |script| script.release_nameplate(guid));
-        let held = crate::windows::party::net::held_member(&sc.index, &sc.stores, &sc.auras, guid);
-        if crate::windows::party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
+        let held = crate::frames::party::net::held_member(&sc.index, &sc.stores, &sc.auras, guid);
+        if crate::frames::party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
             sc.signals.unique_signal("PARTY_MEMBER_DISABLE");
         }
         object_destroyed(guid, &mut sc.commands, &mut sc.index);
@@ -1270,7 +1273,7 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
             if sc.arena.active() && sc.index.0.contains_key(&guid) {
                 let (index, stores) = (&sc.index, &sc.stores);
                 let pet_of = |g: u64| {
-                    crate::windows::arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?)
+                    crate::frames::arena::pet_of_store(stores.get(*index.0.get(&g)?).ok()?)
                 };
                 sc.arena_slots
                     .mark_left_view(guid, &sc.arena, &pet_of, &mut sc.ui);
@@ -1278,15 +1281,15 @@ fn on_objects_removed(In(ev): In<SessionEvent>, mut sc: Scene) {
             }
             item_disable_watch(&mut sc, guid);
             sc.ui
-                .world(move |world| crate::windows::item_text::item_disabled(world, guid));
+                .world(move |world| crate::frames::item_text::item_disabled(world, guid));
             // The unit's disable clears its threat list (`0x73509e` -> `0x7345c0`), then releases
             // its plate (`0x7350a3`-`0x7350e1`).
             sc.ui
-                .world(move |world| crate::windows::threat::unit_disabled(world, guid));
+                .world(move |world| crate::frames::threat::unit_disabled(world, guid));
             sc.ui.write(move |script| script.release_nameplate(guid));
             let held =
-                crate::windows::party::net::held_member(&sc.index, &sc.stores, &sc.auras, guid);
-            if crate::windows::party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
+                crate::frames::party::net::held_member(&sc.index, &sc.stores, &sc.auras, guid);
+            if crate::frames::party::net::member_deactivated(guid, &mut sc.group, held, &sc.net) {
                 sc.signals.unique_signal("PARTY_MEMBER_DISABLE");
             }
             if held_for_unseen.contains(&guid) {
@@ -1462,10 +1465,12 @@ fn take_monster_move(
                 )
             })
             .filter(|_| transport.is_none_or(deck));
-        // The movement layer moves any unit by its path but ours, and a deck path stays the
-        // rider's.
+        // The movement layer moves any unit by its path but ours, in the world or on a deck; a
+        // vehicle seat's path stays the rider's.
         let bodied = entity.filter(|&e| {
-            transport.is_none() && sc.self_guid.0 != Some(guid) && !sc.active_movers.contains(e)
+            !transport.is_some_and(crate::units::vehicle::is_vehicle_transport)
+                && sc.self_guid.0 != Some(guid)
+                && !sc.active_movers.contains(e)
         });
         // Our own body away from the mover we drive keeps its root in its own modes; a seat's
         // path stays the rider's.
@@ -1580,9 +1585,8 @@ fn take_monster_move(
                     .map_or(drawn, yaw),
             )
         });
-        // The move takes the unit off its transport first (`0x73c926` -> `0x98c730`): it stands in the
-        // world where that carried it.
-        let off = bodied.filter(|&e| sc.riders.contains(e)).and_then(|e| {
+        // Where a unit off a vehicle's seat stands, in the world where that carried it.
+        let stood = bodied.and_then(|e| {
             let own = sc.transforms.get(e).ok()?;
             Some(own.translation).zip(faces)
         });
@@ -1600,20 +1604,19 @@ fn take_monster_move(
                     &sc.transforms,
                 )),
             };
-            if let Some((at, yaw)) = off {
-                body.off_transport(at, yaw);
-            }
             let index = &sc.index;
             let transforms = &sc.transforms;
+            let at = |g: u64| transforms.get(*index.0.get(&g)?).ok();
+            let matrix = |g: u64| at(g).map(crate::game_world::facet_objects::world_object_matrix);
+            // The move changes its transport first (`0x73c926` -> `0x6ec400`).
+            let tail = sc.riders.get(e).ok();
+            let from = tail.and_then(|r| matrix(r.transport_guid));
+            body.ride(tail, from, stood, transport.map(|t| (t, matrix(t))));
+            let into = body.deck.as_ref().map(affine_inverse);
             let target = |g: u64| {
-                index
-                    .0
-                    .get(&g)
-                    .and_then(|&te| transforms.get(te).ok())
-                    .map(|t| {
-                        let [x, y, z] = bevy_to_wow(t.translation);
-                        benilla_movement::math::Vec3::new(x, y, z)
-                    })
+                let [x, y, z] = bevy_to_wow(at(g)?.translation);
+                let p = benilla_movement::math::Vec3::new(x, y, z);
+                Some(into.as_ref().map_or(p, |m| transform(p, m)))
             };
             unit_body::monster_move(
                 body,
@@ -1634,11 +1637,17 @@ fn take_monster_move(
                 .path
                 .as_ref()
                 .is_some_and(benilla_movement::spline::Path::live);
-            let faced = body.block.facing;
+            let p = body.block.position;
+            let took = TookPath {
+                live,
+                position: [p.x, p.y, p.z],
+                facing: body.block.facing,
+            };
+            let faced = took.facing + body.deck_yaw();
             if let Some(b) = seeded {
                 sc.commands.entity(e).insert(b);
             }
-            (live, faced)
+            (took, faced)
         });
         monster_move(
             guid,
@@ -1657,7 +1666,7 @@ fn take_monster_move(
             cycle,
             spline_flags,
             rooted,
-            took.map(|(live, _)| live),
+            took.map(|(took, _)| took),
             drawn_at,
             faces,
             cue,
@@ -1667,7 +1676,8 @@ fn take_monster_move(
             &sc.riders,
         );
         // A relayed unit left with no path stands on its body, level at that facing.
-        if let Some((e, (false, faced))) = bodied.filter(|&e| sc.remote.contains(e)).zip(took) {
+        let stands = took.filter(|(took, _)| !took.live);
+        if let Some((e, (_, faced))) = bodied.filter(|&e| sc.remote.contains(e)).zip(stands) {
             sc.commands
                 .entity(e)
                 .remove::<(RemoteMotion, super::motion::RemoteBody)>();
@@ -1846,7 +1856,7 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
             crate::game_world::outdoor_pvp::template_landed(world, entry)
         });
         sc.ui
-            .world(move |world| crate::windows::item_text::go_template_landed(world, entry));
+            .world(move |world| crate::frames::item_text::go_template_landed(world, entry));
         // The combat log's callbacks on the template (`0x74fe90`), after the item text's by module (#1487).
         sc.ui.world(move |world| {
             crate::spell::combat_log::gameobject_landed(world, entry);
@@ -2355,7 +2365,7 @@ fn objects_removed(guids: Vec<u64>, commands: &mut Commands, index: &mut GuidInd
 pub(crate) fn tear_down(mut ent: EntityWorldMut) {
     // The disable destroys the totem slot the unit holds (`0x73574a`).
     if let Some(&Guid(guid)) = ent.get::<Guid>() {
-        ent.world_scope(|world| crate::windows::totem::unit_disabled(world, guid));
+        ent.world_scope(|world| crate::frames::totem::unit_disabled(world, guid));
         // A capture point's disable unlists it and clears its world state (`0x70ca30`).
         ent.world_scope(|world| crate::game_world::outdoor_pvp::object_disabled(world, guid));
         // The disable removes the unit's chat bubble (`0x7350e3`).
@@ -2365,7 +2375,13 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
         // A vehicle's disable takes its passengers off (`0x7576e0`).
         if ent.contains::<crate::units::vehicle::Vehicle>() {
             let e = ent.id();
+            ent.world_scope(|world| crate::units::vehicle::tracked_disabled(world, guid, e));
             ent.world_scope(|world| crate::units::vehicle::vehicle_disabled(world, guid, e));
+        }
+        // A transport's takes off the units its deck carries (`0x70ffd0`).
+        if ent.contains::<crate::game_world::transport::Transport>() {
+            let e = ent.id();
+            ent.world_scope(|world| super::motion::transport_disabled(world, guid, e));
         }
     }
     ent.remove::<Guid>();
@@ -2401,11 +2417,21 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
     });
 }
 
+/// A body as its monster move left it: whether a path moves it, and where it is and faces in the
+/// frame of its transport, or the world's.
+#[derive(Clone, Copy)]
+struct TookPath {
+    live: bool,
+    position: [f32; 3],
+    facing: f32,
+}
+
 /// `SMSG_MONSTER_MOVE` or `SMSG_MONSTER_MOVE_TRANSPORT`: settles transport membership, snaps the
 /// facing, then attaches or clears the spline. With a `transport`, `start`, the path and an
 /// `Angle` or `Spot` facing are deck-local and the unit rides as a [`TransportRider`]; without one,
 /// a riding unit leaves the deck, as vmangos drops it (`MoveSplineInit.cpp:156-159`). `faces` is the
-/// unit's movement facing in the world, and `cue` animates its change of seat (`0x74b840`).
+/// unit's movement facing in the world, and `cue` animates its change of seat (`0x74b840`). A unit
+/// with a `body` is where that has it.
 fn monster_move(
     guid: u64,
     transport: Option<u64>,
@@ -2423,7 +2449,7 @@ fn monster_move(
     cycle: Option<benilla_protocol::SplineCycle>,
     spline_flags: u32,
     rooted: bool,
-    body: Option<bool>,
+    body: Option<TookPath>,
     drawn_at: Option<[f32; 3]>,
     faces: Option<f32>,
     cue: bool,
@@ -2521,8 +2547,8 @@ fn monster_move(
             };
             let ride = crate::game_world::transport::TransportRider {
                 transport_guid: t,
-                local_pos,
-                local_orientation: local_facing.unwrap_or(held),
+                local_pos: body.map_or(local_pos, |b| b.position),
+                local_orientation: body.map_or_else(|| local_facing.unwrap_or(held), |b| b.facing),
                 seat,
             };
             // Its transport change animates a vehicle seat's enter (`0x73c8ee`), but behind a teleport
@@ -2548,8 +2574,9 @@ fn monster_move(
             crate::units::creature_anim::RangedHold,
         )>();
         // A body's path is the movement layer's; the walk beside it only tells the animation.
-        if let Some(live) = body {
-            let walk = live
+        if let Some(body) = body {
+            let walk = body
+                .live
                 .then(|| {
                     monster_move_spline(
                         path,
@@ -2874,7 +2901,7 @@ fn field_watches(
     fields: impl std::ops::RangeBounds<u16>,
 ) {
     if !merged.pet_edges.is_empty() && fields.contains(&benilla_protocol::field::FIELD_UNIT_CHARM) {
-        crate::windows::focus::pet_watch(&mut sc.ui, guid, merged.pet_edges.clone());
+        crate::frames::focus::pet_watch(&mut sc.ui, guid, merged.pet_edges.clone());
     }
     let mut steps: Vec<u16> = merged
         .watches
@@ -2929,7 +2956,7 @@ fn run_watches(
         .and_then(|&e| sc.stores.get(e).ok())
         .is_some_and(|s| {
             sc.self_guid.0.is_some()
-                && crate::windows::pet::pet_combat_flag(s, sc.self_guid.0).is_some()
+                && crate::frames::pet::pet_combat_flag(s, sc.self_guid.0).is_some()
         });
     for &event in merged
         .watches
@@ -2942,9 +2969,9 @@ fn run_watches(
                     continue;
                 };
                 if matches!(event, FieldWatch::Health) {
-                    crate::windows::tooltip::health_watch(&mut sc.ui, guid, store);
+                    crate::frames::tooltip::health_watch(&mut sc.ui, guid, store);
                 } else {
-                    crate::windows::tooltip::object_health_watch(&mut sc.ui, guid, store);
+                    crate::frames::tooltip::object_health_watch(&mut sc.ui, guid, store);
                 }
             }
             // The player flags type handler (`0x6e1c20`, set for every player at `0x6e46ba`) signals
@@ -2957,9 +2984,7 @@ fn run_watches(
             // The unit's script watch, present only while the unit is registered (`0x614190`).
             FieldWatch::Signal(_, event) => sc.ui.watch_signal(guid, event),
             FieldWatch::Reaction(_) => reaction_update(sc, guid),
-            FieldWatch::NameUpdate(_) => {
-                crate::windows::tooltip::unit_name_update(&mut sc.ui, guid)
-            }
+            FieldWatch::NameUpdate(_) => crate::frames::tooltip::unit_name_update(&mut sc.ui, guid),
             // The signal, then the pet-attacking global (`0x5d30b2` then `0x5d30ba`, `0x5d30c8` then `0x5d30d0`): a handler of the event reads the old value.
             FieldWatch::Attack(on) if ours => {
                 sc.ui.fire(
@@ -2971,34 +2996,34 @@ fn run_watches(
                     Vec::new(),
                 );
                 sc.ui.world(move |world| {
-                    if let Some(mut bar) = world.get_resource_mut::<crate::windows::pet::PetBar>() {
+                    if let Some(mut bar) = world.get_resource_mut::<crate::frames::pet::PetBar>() {
                         bar.attacking = on;
                     }
                 });
             }
-            FieldWatch::Skinnable => crate::windows::tooltip::skinnable_watch(&mut sc.ui, guid),
+            FieldWatch::Skinnable => crate::frames::tooltip::skinnable_watch(&mut sc.ui, guid),
             FieldWatch::Aura => sc.signals.unique_unit_signal(guid, "UNIT_AURA"),
-            FieldWatch::Unselectable => crate::windows::focus::unselectable_watch(&mut sc.ui, guid),
-            FieldWatch::Renamed => crate::windows::pet::pet_renamed(guid, ours, &mut sc.ui),
+            FieldWatch::Unselectable => crate::frames::focus::unselectable_watch(&mut sc.ui, guid),
+            FieldWatch::Renamed => crate::frames::pet::pet_renamed(guid, ours, &mut sc.ui),
             FieldWatch::Number => pet_number_watch(sc, guid),
             FieldWatch::StandDead => sc
                 .ui
-                .world(move |world| crate::windows::focus::stand_state_died(world, guid)),
+                .world(move |world| crate::frames::focus::stand_state_died(world, guid)),
             FieldWatch::Level => sc
                 .ui
                 .world(move |world| crate::units::vplates::level_watch(world, guid)),
             // The guild change's event, then its unit signal (`0x6e1bd9` -> `0x6df7a0`, `0x6df7d2`).
             FieldWatch::Guild => {
                 sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
-                crate::windows::guild::player_guild_signal(&mut sc.ui, guid);
+                crate::frames::guild::player_guild_signal(&mut sc.ui, guid);
             }
             // A bare `PLAYER_GUILD_UPDATE` (`0x6d1b02`).
             FieldWatch::GuildRank => sc.ui.fire("PLAYER_GUILD_UPDATE", Vec::new()),
             FieldWatch::GuildStamp(stamp) => guild_stamp_watch(sc, guid, stamp),
             // The trade-skill list's refresh in place (`0x6e1e9c`), the alert recompute (`0x6e1ea4`), the rest ours alone (`0x6e1eb6`).
             FieldWatch::VisibleEntry(_) => {
-                sc.ui.world(crate::windows::tradeskill::refresh_in_place);
-                sc.ui.world(crate::windows::char::update_inventory_alerts);
+                sc.ui.world(crate::frames::tradeskill::refresh_in_place);
+                sc.ui.world(crate::frames::char::update_inventory_alerts);
             }
             // `UNIT_INVENTORY_CHANGED` to every token naming the player (`0x4d567b` -> `0x60c260` -> `0x60bf10`), ungated until #1670.
             FieldWatch::Inventory(_) => sc.ui.write(move |script| {
@@ -3085,7 +3110,7 @@ fn pet_number_watch(sc: &mut Scene, guid: u64) {
 
 /// The entry watch (`0x72ceb0`): the unit's creature record re-read under its new
 /// `OBJECT_FIELD_ENTRY`, asking on a miss, whose answer runs the record callback
-/// ([`crate::windows::tooltip::creature_landed`], `0x72cde0`). With the record cached: the
+/// ([`crate::frames::tooltip::creature_landed`], `0x72cde0`). With the record cached: the
 /// nameplate released (`0x72cf01`), the unit-name update and `UNIT_CLASSIFICATION_CHANGED` to every
 /// token naming the guid (`0x72cf10`, `0x72cf1e`), then the totem slot it holds renamed
 /// (`0x72cf2b`). A script's entry swap reaches this: Svala Sorrowgrave turns from a normal unit
@@ -3101,11 +3126,11 @@ fn entry_watch(sc: &mut Scene, guid: u64) {
         return;
     }
     sc.ui.write(move |script| script.release_nameplate(guid));
-    crate::windows::tooltip::unit_name_update(&mut sc.ui, guid);
+    crate::frames::tooltip::unit_name_update(&mut sc.ui, guid);
     sc.ui
         .unit_signal(guid, "UNIT_CLASSIFICATION_CHANGED", Vec::new());
     sc.ui
-        .world(move |world| crate::windows::totem::entry_changed(world, guid));
+        .world(move |world| crate::frames::totem::entry_changed(world, guid));
 }
 
 /// Our own unit's watches in field order (`0x4d5550`): critter (`0x6cf6c0`), health (`0x73f330`), flags (`0x60c240`), dynamic and player flags (`0x6e103a`, `0x6e10fb`), honor.
@@ -3144,37 +3169,36 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
     // The count watch's quest log and currency legs sit in its own handler, past its container and character page legs (`0x707820`, `0x70782c`).
     if merged.item_stack {
         sc.ui
-            .world(move |world| crate::windows::items::watch::stack_changed(world, guid));
+            .world(move |world| crate::frames::items::watch::stack_changed(world, guid));
         item_quest_watch(sc, guid);
         // Its tail: an `INVTYPE_AMMO` item runs the alert recompute (`0x707837`-`0x707864`).
         sc.ui
-            .world(move |world| crate::windows::items::watch::stack_alerts(world, guid));
+            .world(move |world| crate::frames::items::watch::stack_alerts(world, guid));
     }
     // The charges watch (`0x707880`), between the count's and the enchants' in field order.
     if merged.item_charges {
         sc.ui
-            .world(move |world| crate::windows::items::watch::charges_changed(world, guid));
+            .world(move |world| crate::frames::items::watch::charges_changed(world, guid));
     }
     // The flags watch (`0x707a30`): the moved `0x10` bit on our worn item runs the alert recompute (`0x707a66`-`0x707ac6`).
     if let Some((old, new)) = merged.item_flags {
         if (old ^ new) & 0x10 != 0 {
             sc.ui
-                .world(move |world| crate::windows::items::watch::flags_changed(world, guid));
+                .world(move |world| crate::frames::items::watch::flags_changed(world, guid));
         }
     }
     if merged.item_enchants {
         sc.ui
-            .world(move |world| crate::windows::items::watch::enchants_changed(world, guid));
+            .world(move |world| crate::frames::items::watch::enchants_changed(world, guid));
     }
     // The durability watch ends in the alert recompute whatever the item (`0x707c08`).
     if merged.item_durability {
-        sc.ui.world(crate::windows::char::update_inventory_alerts);
+        sc.ui.world(crate::frames::char::update_inventory_alerts);
     }
     // The bag's slot watch (`0x5d9600`), once per slot field that moved, only on a bag the UI watches.
     for (j, old) in merged.bag_slots.clone() {
-        sc.ui.world(move |world| {
-            crate::windows::items::watch::bag_slot_changed(world, guid, j, old)
-        });
+        sc.ui
+            .world(move |world| crate::frames::items::watch::bag_slot_changed(world, guid, j, old));
     }
     // Another unit's death logs its `UNIT_DIED` and cries in its death anim (`0x72929d` ->
     // `0x7561ed`), once per watch that ran it, behind the anim's seated gate
@@ -3217,9 +3241,9 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
                 .world(move |world| crate::player::death::death_anim(world, guid));
         }
         // Then our casts at it and our target (`0x7292e7`, `0x7292f1`).
-        crate::windows::focus::unit_died(&mut sc.ui, guid);
+        crate::frames::focus::unit_died(&mut sc.ui, guid);
         sc.ui
-            .world(move |world| crate::windows::session::clear_interact_target(world, guid));
+            .world(move |world| crate::frames::session::clear_interact_target(world, guid));
     };
     // The entry watch (`0x72ceb0`, a type handler on field 3, `0x741d53`), first in field order.
     if merged.unit_entry {
@@ -3272,10 +3296,10 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         if old & NPC_FLAG_QUESTGIVER != 0 && new & NPC_FLAG_QUESTGIVER == 0 {
             sc.ui.world(move |world| {
                 let open = world
-                    .get_non_send_resource::<crate::windows::quest::QuestGiver>()
+                    .get_non_send_resource::<crate::frames::quest::QuestGiver>()
                     .is_some_and(|q| q.npc == Some(guid));
                 if open {
-                    crate::windows::quest::giver_finished(world, false, 0, false);
+                    crate::frames::quest::giver_finished(world, false, 0, false);
                 }
             });
         }
@@ -3283,10 +3307,10 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         if old & NPC_FLAG_FLIGHTMASTER != 0 && new & NPC_FLAG_FLIGHTMASTER == 0 {
             sc.ui.world(move |world| {
                 let open = world
-                    .get_resource::<crate::windows::taxi::TaxiState>()
+                    .get_resource::<crate::frames::taxi::TaxiState>()
                     .is_some_and(|t| t.unit == Some(guid));
                 if open {
-                    crate::windows::taxi::close_map(world);
+                    crate::frames::taxi::close_map(world);
                 }
             });
         }
@@ -3294,10 +3318,10 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         if old & NPC_FLAG_TRAINER != 0 && new & NPC_FLAG_TRAINER == 0 {
             sc.ui.world(move |world| {
                 let open = world
-                    .get_resource::<crate::windows::trainer::TrainerOpen>()
+                    .get_resource::<crate::frames::trainer::TrainerOpen>()
                     .is_some_and(|t| t.trainer == Some(guid));
                 if open {
-                    crate::windows::trainer::set_none(world);
+                    crate::frames::trainer::set_none(world);
                 }
             });
         }
@@ -3305,10 +3329,10 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         if old & NPC_FLAG_BANKER != 0 && new & NPC_FLAG_BANKER == 0 {
             sc.ui.world(move |world| {
                 let open = world
-                    .get_non_send_resource::<crate::windows::bank::BankOpen>()
+                    .get_non_send_resource::<crate::frames::bank::BankOpen>()
                     .is_some_and(|b| b.banker == Some(guid));
                 if open {
-                    crate::windows::bank::set_banker_none(world);
+                    crate::frames::bank::set_banker_none(world);
                 }
             });
         }
@@ -3316,13 +3340,13 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         if old & NPC_FLAG_GUILD_BANKER != 0 && new & NPC_FLAG_GUILD_BANKER == 0 {
             sc.ui.world(move |world| {
                 let open = world
-                    .get_non_send_resource::<crate::windows::guild_bank::GuildBankState>()
+                    .get_non_send_resource::<crate::frames::guild_bank::GuildBankState>()
                     .is_some_and(|b| b.banker() == Some(guid));
                 if let (true, Some(mut ui)) = (
                     open,
                     world.get_resource_mut::<crate::ui_host::script::live::UiEvents>(),
                 ) {
-                    crate::windows::guild_bank::set_guild_banker_none(&mut ui);
+                    crate::frames::guild_bank::set_guild_banker_none(&mut ui);
                 }
             });
         }
@@ -3345,8 +3369,8 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
             .and_then(|&e| sc.stores.get(e).ok())
             .and_then(|s| s.0.unit_pet_guid());
         if merged.power_moved && our_pet == Some(guid) {
-            sc.ui.world(crate::windows::action::usable_cache::step(
-                crate::windows::action::usable_cache::Pass::Power,
+            sc.ui.world(crate::frames::action::usable_cache::step(
+                crate::frames::action::usable_cache::Pass::Power,
             ));
         }
         return;
@@ -3356,7 +3380,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
     };
     // The pet-change handler on our charm and summon halves (`0x6d1970`).
     if !merged.pet_edges.is_empty() {
-        crate::windows::focus::pet_watch(&mut sc.ui, guid, merged.pet_edges.clone());
+        crate::frames::focus::pet_watch(&mut sc.ui, guid, merged.pet_edges.clone());
     }
     if merged.pet_moved {
         possess_lookup(sc, guid);
@@ -3376,11 +3400,11 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         let old = (u64::from(hi.unwrap_or((new >> 32) as u32)) << 32)
             | u64::from(lo.unwrap_or(new as u32));
         for critter in [old, new] {
-            let entry = crate::windows::companion::critter_entry(critter);
+            let entry = crate::frames::companion::critter_entry(critter);
             sc.ui
-                .world(move |world| crate::windows::action::slots::critter_changed(world, entry));
+                .world(move |world| crate::frames::action::slots::critter_changed(world, entry));
         }
-        crate::windows::companion::critter_update(&mut sc.ui);
+        crate::frames::companion::critter_update(&mut sc.ui);
     }
     let split = merged
         .death
@@ -3407,7 +3431,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
     // for the next walk (`0x6d6709` -> `0x7153a0`), then its battleground event (`0x6d6715`).
     if merged.level_moved {
         sc.ui.fire("SPELLS_CHANGED", Vec::new());
-        sc.ui.world(crate::windows::trainer::refresh);
+        sc.ui.world(crate::frames::trainer::refresh);
         sc.ui.write(|script| script.set_nameplate_levels(true));
         sc.ui.fire("PVPQUEUE_ANYWHERE_UPDATE_AVAILABLE", Vec::new());
     }
@@ -3431,10 +3455,10 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
             .write(move |script| script.set_regen_enabled(!in_combat));
         // `0x524600` updates combat binding mode 1 (`0x5206e0`) on combat state edges.
         sc.ui
-            .world(crate::host::bindings::refresh_combat_binding_layer);
+            .world(crate::runtime::bindings::refresh_combat_binding_layer);
     }
     if merged.taxi_landed {
-        sc.ui.world(crate::windows::chat::zone_update_on_landing);
+        sc.ui.world(crate::frames::chat::zone_update_on_landing);
     }
     own_field_steps(sc, guid, &merged, FIELD_UNIT_FLAGS..=FIELD_UNIT_FLAGS);
     // The flags 2 watch on our player: feign death set stops the mover, a sync that may neither
@@ -3476,7 +3500,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
     );
     // Our display id's watch (`0x716860`) closes an open barber shop, in field order.
     if merged.display_moved {
-        sc.ui.world(crate::windows::barber::display_changed);
+        sc.ui.world(crate::frames::barber::display_changed);
     }
     own_field_steps(
         sc,
@@ -3498,14 +3522,11 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
     // triggers PvP for the active player (`0x724dd6`), ahead of the form byte's in byte order.
     own_field_steps(sc, guid, &merged, FIELD_UNIT_BYTES_2..=FIELD_UNIT_BYTES_2);
     if merged.pvp_byte_set {
-        crate::windows::tutorial::queue_trigger(
-            &mut sc.ui,
-            crate::windows::tutorial::id::PVP_COMBAT,
-        );
+        crate::frames::tutorial::queue_trigger(&mut sc.ui, crate::frames::tutorial::id::PVP_COMBAT);
     }
     if let Some((old_form, form)) = merged.form {
         sc.ui
-            .world(move |world| crate::windows::bank::form_entered(world, form));
+            .world(move |world| crate::frames::bank::form_entered(world, form));
         // The form watch (`0x6da130`): a form entered with nothing tracked casts the first tracking
         // spell the form admits, or a druid form left sounds (`0x6da377`), then the usable update,
         // the selection update (`0x6da389`), the form's preset bar and the bonus update
@@ -3515,11 +3536,11 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         }
         sc.ui
             .world(move |world| crate::sound::form_moved(world, old_form, form));
-        sc.ui.world(crate::windows::action::usable_cache::step(
-            crate::windows::action::usable_cache::Pass::Full,
+        sc.ui.world(crate::frames::action::usable_cache::step(
+            crate::frames::action::usable_cache::Pass::Full,
         ));
-        crate::windows::action::signals::selection(&mut sc.ui);
-        sc.ui.world(crate::windows::action::bonus::form_changed);
+        crate::frames::action::signals::selection(&mut sc.ui);
+        sc.ui.world(crate::frames::action::bonus::form_changed);
         sc.ui.fire("UPDATE_SHAPESHIFT_FORM", Vec::new());
     }
     own_field_steps(
@@ -3530,16 +3551,16 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
     );
     // Our own fields' usable updates, then the aura state's (`0x716810`), not yet at their fields (#1660).
     for _ in 0..merged.usable_updates {
-        sc.ui.world(crate::windows::action::usable_cache::step(
-            crate::windows::action::usable_cache::Pass::Full,
+        sc.ui.world(crate::frames::action::usable_cache::step(
+            crate::frames::action::usable_cache::Pass::Full,
         ));
     }
     if merged.aura_state_moved {
         aura_state_watch(sc);
     }
     if merged.power_moved {
-        sc.ui.world(crate::windows::action::usable_cache::step(
-            crate::windows::action::usable_cache::Pass::Power,
+        sc.ui.world(crate::frames::action::usable_cache::step(
+            crate::frames::action::usable_cache::Pass::Power,
         ));
     }
     use benilla_protocol::field::{
@@ -3549,7 +3570,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
     if let Some((old, new)) = merged.pvp_flags {
         // The player-flags watch's AFK mirror write (`0x6e1026`), ahead of its PvP stamp (`0x6e102c`).
         sc.ui
-            .world(move |world| crate::windows::chat::away::flags_watch(world, old, new));
+            .world(move |world| crate::frames::chat::away::flags_watch(world, old, new));
         sc.pvp.watch(old, new, std::time::Instant::now());
         // Then the watcher's unit signal, any bit (`0x6e107a` -> `0x60bf10`).
         sc.ui.unit_signal(guid, "PLAYER_FLAGS_CHANGED", Vec::new());
@@ -3590,7 +3611,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         if let Some(store) = sc.index.0.get(&guid).and_then(|&e| sc.stores.get(e).ok()) {
             let edges = quest_slot_edges(&merged.quest_slots, &store.0);
             sc.ui
-                .world(move |world| crate::windows::quest_log::rows::slot_watch(world, edges));
+                .world(move |world| crate::frames::quest_log::rows::slot_watch(world, edges));
         }
     }
     own_player_watches(
@@ -3613,7 +3634,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         farsight_possess(sc, guid);
         // The far-sight callback's temporary bar update (`0x6e504a`), then its event whatever the
         // subject (`0x6e5056`), then at or below 0 health the active-player refresh (`0x6e5064`).
-        sc.ui.world(crate::windows::pet::update_pet_temp_bar_step);
+        sc.ui.world(crate::frames::pet::update_pet_temp_bar_step);
         sc.ui.fire("PLAYER_FARSIGHT_FOCUS_CHANGED", Vec::new());
         let health = sc
             .index
@@ -3635,14 +3656,14 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
     // `PLAYER_FIELD_BYTES2`: the override-spell watch's selection update after its usable update
     // (`0x6d1c58`), then the override bar and the bonus update (`0x6d1c5d`, `0x6d1c62`).
     if merged.override_moved {
-        crate::windows::action::signals::selection(&mut sc.ui);
-        sc.ui.world(crate::windows::action::bonus::override_changed);
+        crate::frames::action::signals::selection(&mut sc.ui);
+        sc.ui.world(crate::frames::action::bonus::override_changed);
     }
     // The aura vision watch walks every visible unit with the moved bits (`0x6da7ba`).
     let vision = merged.aura_vision;
     if vision != 0 {
         sc.ui
-            .world(move |world| crate::windows::aura::aura_vision_moved(world, vision));
+            .world(move |world| crate::frames::aura::aura_vision_moved(world, vision));
     }
     own_player_watches(sc, guid, &watched_in(FIELD_PLAYER_FIELD_BYTES2..u16::MAX));
 }
@@ -3651,7 +3672,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
 /// `UNIT_HEALTH` and the shown power's event (`0x7405e0`, `0x740605`), ahead of its death (`0x740623`).
 fn dynamic_flags_head(sc: &mut Scene, guid: u64, merged: &Merged) {
     if merged.looting {
-        crate::windows::tutorial::queue_trigger(&mut sc.ui, crate::windows::tutorial::id::LOOTING);
+        crate::frames::tutorial::queue_trigger(&mut sc.ui, crate::frames::tutorial::id::LOOTING);
     }
     if merged.dead_bit_moved {
         sc.ui
@@ -3663,7 +3684,7 @@ fn dynamic_flags_head(sc: &mut Scene, guid: u64, merged: &Merged) {
             .get(&guid)
             .and_then(|&e| sc.stores.get(e).ok())
             .map_or(0, |s| s.0.unit_power_type());
-        if let Some(event) = crate::windows::unit::power_event(power) {
+        if let Some(event) = crate::frames::unit::power_event(power) {
             sc.ui.unit_signal(guid, event, Vec::new());
         }
     }
@@ -3701,14 +3722,14 @@ fn visible_entry_watch(sc: &mut Scene, slot: u8, old: u32, new: u32) {
     if old.unsigned_abs() == new.unsigned_abs() && (old > 0) == (new > 0) {
         return;
     }
-    sc.ui.world(crate::windows::tradeskill::refresh_in_place);
-    sc.ui.world(crate::windows::char::update_inventory_alerts);
-    sc.ui.world(crate::windows::action::usable_cache::step(
-        crate::windows::action::usable_cache::Pass::Bar,
+    sc.ui.world(crate::frames::tradeskill::refresh_in_place);
+    sc.ui.world(crate::frames::char::update_inventory_alerts);
+    sc.ui.world(crate::frames::action::usable_cache::step(
+        crate::frames::action::usable_cache::Pass::Bar,
     ));
     for entry in [old.unsigned_abs(), new.unsigned_abs()] {
         sc.ui
-            .world(move |world| crate::windows::action::slots::update_item(world, entry));
+            .world(move |world| crate::frames::action::slots::update_item(world, entry));
     }
     let player = || vec![benilla_ui::script::ScriptValue::Str("player".into())];
     match slot {
@@ -3727,8 +3748,8 @@ fn visible_entry_watch(sc: &mut Scene, slot: u8, old: u32, new: u32) {
 
 /// The aura state's watch for us or the target (`0x716810`): the full usable update, then `PET_BAR_UPDATE_USABLE` (`0x716836`, `0x716842`).
 fn aura_state_watch(sc: &mut Scene) {
-    sc.ui.world(crate::windows::action::usable_cache::step(
-        crate::windows::action::usable_cache::Pass::Full,
+    sc.ui.world(crate::frames::action::usable_cache::step(
+        crate::frames::action::usable_cache::Pass::Full,
     ));
     sc.ui.fire("PET_BAR_UPDATE_USABLE", Vec::new());
 }
@@ -3746,7 +3767,7 @@ fn guild_stamp_watch(sc: &mut Scene, guid: u64, stamp: u32) {
     };
     let net = NetCommands(sc.net.0.clone());
     sc.ui
-        .world(move |world| crate::windows::guild::stamp_changed(world, guild_id, stamp, &net));
+        .world(move |world| crate::frames::guild::stamp_changed(world, guild_id, stamp, &net));
 }
 
 /// The possess lookup (`0x5d62a0`) over our held fields, auras and transport.
@@ -3763,7 +3784,7 @@ fn possess_lookup(sc: &mut Scene, guid: u64) {
         .as_deref()
         .map(|s| &s.catalog)
         .zip(summons.as_deref().map(|s| &s.0));
-    crate::windows::pet::possess::find_possessed(
+    crate::frames::pet::possess::find_possessed(
         &store.0,
         sc.auras.get(e).ok(),
         riding,
@@ -3791,7 +3812,7 @@ fn farsight_possess(sc: &mut Scene, guid: u64) {
     } else {
         // The immediate clear (`0x6e503b`).
         sc.ui.world(crate::player::far_sight::release_if_engaged);
-        crate::windows::pet::possess::set_possess_spell(&mut sc.possess.0, 0, &mut sc.ui);
+        crate::frames::pet::possess::set_possess_spell(&mut sc.possess.0, 0, &mut sc.ui);
     }
 }
 
@@ -3800,7 +3821,7 @@ fn is_currency_watch(index: u16) -> bool {
     use benilla_protocol::field::{player_slot_of_field, FIELD_PLAYER_KNOWN_CURRENCIES};
     (FIELD_PLAYER_KNOWN_CURRENCIES..FIELD_PLAYER_KNOWN_CURRENCIES + 2).contains(&index)
         || player_slot_of_field(index)
-            .is_some_and(|(slot, _)| crate::windows::currency::watched_slot(slot))
+            .is_some_and(|(slot, _)| crate::frames::currency::watched_slot(slot))
 }
 
 /// The buyback prices and stamps, the one range `0x585f80` watches.
@@ -3827,18 +3848,18 @@ fn skill_watches(sc: &mut Scene, index: u16, old: u32, new: u32) {
         if low {
             let old_value = old as u16;
             sc.ui.world(move |world| {
-                crate::windows::char::skill_value_watch(world, slot, old_value);
+                crate::frames::char::skill_value_watch(world, slot, old_value);
             });
         }
         if high {
-            sc.ui.world(crate::windows::char::skill_max_watch);
+            sc.ui.world(crate::frames::char::skill_max_watch);
         }
     } else {
         if high {
-            sc.ui.world(crate::windows::char::skill_max_watch);
+            sc.ui.world(crate::frames::char::skill_max_watch);
         }
         if low {
-            sc.ui.world(crate::windows::char::skill_temp_watch);
+            sc.ui.world(crate::frames::char::skill_temp_watch);
         }
     }
 }
@@ -3895,7 +3916,7 @@ fn own_slot_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)], at: us
     }
     if let Some((slot, old, new)) = slot_edge(sc, guid, edges, at) {
         sc.ui.world(move |world| {
-            crate::windows::items::watch::inv_slot_changed(world, slot, old, new)
+            crate::frames::items::watch::inv_slot_changed(world, slot, old, new)
         });
     }
     if is_currency_watch(index) || player_slot_of_field(index).is_none() {
@@ -3946,7 +3967,7 @@ fn own_currency_watch(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)], at: 
         return;
     }
     if (FIELD_PLAYER_KNOWN_CURRENCIES..FIELD_PLAYER_KNOWN_CURRENCIES + 2).contains(&index) {
-        crate::windows::currency::known_update(&mut sc.ui);
+        crate::frames::currency::known_update(&mut sc.ui);
         return;
     }
     let Some((slot, _)) = player_slot_of_field(index) else {
@@ -3986,8 +4007,8 @@ fn own_currency_watch(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)], at: 
         let row = sc.icons.as_deref()?.item_dbc.get(&entry)?;
         Some(u32::from(row.class))
     };
-    if crate::windows::currency::slot_fires(slot, old, new, class_of) {
-        crate::windows::currency::display_update(&mut sc.ui);
+    if crate::frames::currency::slot_fires(slot, old, new, class_of) {
+        crate::frames::currency::display_update(&mut sc.ui);
     }
 }
 
@@ -4038,8 +4059,8 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
         }
         // The ammo watch (`0x5e84a2` -> `0x5e83e0`): the bar's usable update (`0x5e8413`), then `UNIT_INVENTORY_CHANGED` with `"player"` (`0x5e8427`).
         if index == benilla_protocol::field::FIELD_PLAYER_AMMO_ID {
-            sc.ui.world(crate::windows::action::usable_cache::step(
-                crate::windows::action::usable_cache::Pass::Bar,
+            sc.ui.world(crate::frames::action::usable_cache::step(
+                crate::frames::action::usable_cache::Pass::Bar,
             ));
             sc.ui.fire(
                 "UNIT_INVENTORY_CHANGED",
@@ -4047,9 +4068,11 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
             );
             continue;
         }
-        // The coinage watch (`0x6da070`): the trainer's re-evaluation (`0x6da085`), then `PLAYER_MONEY` (`0x6da091`), then an offer past the new purse trimmed to it (`0x6da104`); its coin sound plays from [`crate::sound`].
+        // The coinage watch (`0x6da070`): the coin sound for a change either way (`0x6da07b`), the trainer's re-evaluation (`0x6da085`), then `PLAYER_MONEY` (`0x6da091`), then an offer past the new purse trimmed to it (`0x6da104`).
         if index == benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE {
-            sc.ui.world(crate::windows::trainer::refresh);
+            sc.ui
+                .write(|script| script.play_sound_kit("LOOTWINDOWCOINSOUND"));
+            sc.ui.world(crate::frames::trainer::refresh);
             sc.ui.fire("PLAYER_MONEY", Vec::new());
             // The givers' status (`0x6da0b7`).
             sc.ui.world(crate::units::quest_markers::ask_all);
@@ -4058,7 +4081,7 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
         }
         // The daily-quest slots, each its own watch (`0x6e5310`).
         if is_daily_quest_watch(index) {
-            sc.ui.world(crate::windows::quest::daily::slot_watch);
+            sc.ui.world(crate::frames::quest::daily::slot_watch);
             continue;
         }
         // The skill slots' halves, each its own watch (`0x6e5426`-`0x6e548c`).
@@ -4080,7 +4103,7 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
         if let Some(range) = rating_watch(index) {
             if at == 0 || rating_watch(edges[at - 1].0) != Some(range) {
                 sc.ui.fire("COMBAT_RATING_UPDATE", Vec::new());
-                sc.ui.world(crate::windows::char::rebuild_skills);
+                sc.ui.world(crate::frames::char::rebuild_skills);
             }
             continue;
         }
@@ -4092,7 +4115,7 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
         // The buyback prices' and stamps' watch, one handler over the range, once per update (`0x585f60`).
         if is_buyback_watch(index) {
             if !std::mem::replace(&mut buyback_done, true) {
-                sc.ui.world(crate::windows::merchant::buyback_changed);
+                sc.ui.world(crate::frames::merchant::buyback_changed);
             }
             continue;
         }
@@ -4101,9 +4124,9 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
             continue;
         }
         // The known-titles watches, registered once per u64 (`0x6e53cf`): `KNOWN_TITLES_UPDATE` with `"player"` (`0x6cddd0` -> `0x6cdde1`), once per moved field.
-        if let Some(watch) = crate::windows::title::known_titles_watch(index) {
+        if let Some(watch) = crate::frames::title::known_titles_watch(index) {
             let low_moved =
-                at > 0 && crate::windows::title::known_titles_watch(edges[at - 1].0) == Some(watch);
+                at > 0 && crate::frames::title::known_titles_watch(edges[at - 1].0) == Some(watch);
             if !low_moved {
                 sc.ui.fire(
                     "KNOWN_TITLES_UPDATE",
@@ -4113,9 +4136,9 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
             continue;
         }
         // Our character points' watch, one handler over both fields (`0x5e8470`): `CHARACTER_POINTS_CHANGED` with each point's delta, read once the update stands (`0x5e8330`).
-        if crate::windows::talent::is_character_points_watch(index) {
+        if crate::frames::talent::is_character_points_watch(index) {
             let low_moved =
-                at > 0 && crate::windows::talent::is_character_points_watch(edges[at - 1].0);
+                at > 0 && crate::frames::talent::is_character_points_watch(edges[at - 1].0);
             if !low_moved {
                 let now = sc
                     .index
@@ -4130,7 +4153,7 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
                     })
                     .unwrap_or((new, 0));
                 let (talent, professions) =
-                    crate::windows::talent::character_points_deltas(edges, now);
+                    crate::frames::talent::character_points_deltas(edges, now);
                 sc.ui.fire(
                     "CHARACTER_POINTS_CHANGED",
                     vec![
@@ -4166,20 +4189,20 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
         if index == benilla_protocol::field::FIELD_PLAYER_GUILDID {
             if old != new {
                 sc.ui.fire("TABARD_CANSAVE_CHANGED", Vec::new());
-                crate::windows::guild::player_guild_signal(&mut sc.ui, guid);
+                crate::frames::guild::player_guild_signal(&mut sc.ui, guid);
                 // The active player's calendar guild change, which only this watch asks for, after `PLAYER_GUILD_UPDATE` (`0x6e1bd5`, `0x6df7f1`).
                 let in_guild = new != 0;
                 sc.ui
-                    .world(move |w| crate::windows::calendar::guild_changed(w, in_guild));
+                    .world(move |w| crate::frames::calendar::guild_changed(w, in_guild));
                 // The active player's guild-recruitment cascade (`0x6e1beb`).
-                sc.ui.world(crate::windows::chat::update_guild_status_step);
+                sc.ui.world(crate::frames::chat::update_guild_status_step);
                 // Then the permission asks (`0x6e1bf0`).
                 let net = NetCommands(sc.net.0.clone());
                 sc.ui
-                    .world(move |_| crate::windows::guild::query_permissions(&net));
+                    .world(move |_| crate::frames::guild::query_permissions(&net));
                 // The merchant's refresh with a vendor set (`0x6e1c09`), ahead of the tabs' clear.
-                sc.ui.world(crate::windows::merchant::refresh);
-                crate::windows::guild_bank::guild_id_changed(&mut sc.ui);
+                sc.ui.world(crate::frames::merchant::refresh);
+                crate::frames::guild_bank::guild_id_changed(&mut sc.ui);
             }
             continue;
         }
@@ -4189,7 +4212,7 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
             if old != new {
                 let net = NetCommands(sc.net.0.clone());
                 sc.ui
-                    .world(move |_| crate::windows::guild::query_permissions(&net));
+                    .world(move |_| crate::frames::guild::query_permissions(&net));
                 sc.ui.fire("PLAYER_GUILD_UPDATE", Vec::new());
             }
             continue;
@@ -4235,8 +4258,8 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
             );
             continue;
         }
-        if !crate::windows::arena_team::is_team_info(index) {
-            crate::windows::honor::own_field_changed(index, old, new, &mut sc.ui);
+        if !crate::frames::arena_team::is_team_info(index) {
+            crate::frames::honor::own_field_changed(index, old, new, &mut sc.ui);
             continue;
         }
         if std::mem::replace(&mut teams_done, true) {
@@ -4248,7 +4271,7 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
         let Ok(store) = sc.stores.get(e) else {
             continue;
         };
-        crate::windows::arena_team::info_changed(
+        crate::frames::arena_team::info_changed(
             &mut sc.arena_teams,
             &mut sc.roster_throttle,
             &store.0,
@@ -4268,13 +4291,13 @@ fn rest_state_watch(sc: &mut Scene, state: u8) {
         _ => None,
     };
     if let Some(key) = key {
-        crate::windows::action::signals::SignalSink::line(
+        crate::frames::action::signals::SignalSink::line(
             &mut *sc.ui,
             benilla_ui::frames::action::errors::UiError::key(key),
         );
     }
-    if let Some(id) = crate::windows::tutorial::rest_state_tutorial(state) {
-        crate::windows::tutorial::queue_trigger(&mut sc.ui, id);
+    if let Some(id) = crate::frames::tutorial::rest_state_tutorial(state) {
+        crate::frames::tutorial::queue_trigger(&mut sc.ui, id);
     }
 }
 
@@ -4285,7 +4308,7 @@ fn look_watch(sc: &mut Scene, old: u32, new: u32, byte: u32, dial: usize) {
         return;
     }
     sc.ui
-        .world(move |world| crate::windows::barber::look_changed(world, dial, value));
+        .world(move |world| crate::frames::barber::look_changed(world, dial, value));
     sc.signals.unique_signal("BARBER_SHOP_APPEARANCE_APPLIED");
 }
 
@@ -4430,7 +4453,7 @@ fn merge_into(
         merged.farsight_moved |= own && pair(FIELD_PLAYER_FARSIGHT);
         merged.comprehend_moved |= own
             && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2)
-            && (e.old ^ e.new) & crate::windows::unit::player::UNIT_FLAG2_COMPREHEND_LANG != 0;
+            && (e.old ^ e.new) & crate::frames::unit::player::UNIT_FLAG2_COMPREHEND_LANG != 0;
         if own && e.unit_field(FIELD_UNIT_CRITTER) {
             merged.critter_moved = true;
             merged.critter_old.0 = Some(e.old);
@@ -4472,13 +4495,13 @@ fn merge_into(
                 merged.watches.push(FieldWatch::Attack(e.new & 0x800 != 0));
             }
             // Then its tooltip update (`0x73c545`), its `UNIT_AURA` (`0x73c567`) and its unselectable break (`0x73c5b4`).
-            if moved & crate::windows::tooltip::UNIT_FLAG_SKINNABLE != 0 {
+            if moved & crate::frames::tooltip::UNIT_FLAG_SKINNABLE != 0 {
                 merged.watches.push(FieldWatch::Skinnable);
             }
             if moved & 0x0800_0000 != 0 {
                 merged.watches.push(FieldWatch::Aura);
             }
-            if moved & e.new & crate::windows::focus::UNIT_FLAG_NOT_SELECTABLE != 0 {
+            if moved & e.new & crate::frames::focus::UNIT_FLAG_NOT_SELECTABLE != 0 {
                 merged.watches.push(FieldWatch::Unselectable);
             }
         }
@@ -4544,16 +4567,16 @@ fn merge_into(
             }
         }
         if own
-            && (crate::windows::honor::is_honor_watch(e.index)
-                || crate::windows::arena_team::is_team_info(e.index)
+            && (crate::frames::honor::is_honor_watch(e.index)
+                || crate::frames::arena_team::is_team_info(e.index)
                 || e.unit_field(benilla_protocol::field::FIELD_PLAYER_BYTES)
                 || e.unit_field(benilla_protocol::field::FIELD_PLAYER_BYTES_2)
                 || e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILDID)
                 || e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILDRANK)
                 || e.unit_field(benilla_protocol::field::FIELD_PLAYER_GUILD_TIMESTAMP)
                 || e.unit_field(benilla_protocol::field::FIELD_PLAYER_WATCHED_FACTION_INDEX)
-                || crate::windows::title::known_titles_watch(e.index).is_some()
-                || crate::windows::talent::is_character_points_watch(e.index)
+                || crate::frames::title::known_titles_watch(e.index).is_some()
+                || crate::frames::talent::is_character_points_watch(e.index)
                 || benilla_ui::frames::glyph::is_glyph_watch(e.index)
                 || is_currency_watch(e.index)
                 || is_slot_watch(e.index)
@@ -4767,8 +4790,8 @@ fn track_in_form(world: &mut World, form: u8) {
     let bit = u64::from(form) - 1;
     let allowed: std::collections::HashSet<u32> = {
         let (Some(spells), Some(book)) = (
-            world.get_resource::<crate::windows::action::Spells>(),
-            world.get_resource::<crate::windows::spellbook::SpellBook>(),
+            world.get_resource::<crate::frames::action::Spells>(),
+            world.get_resource::<crate::frames::spellbook::SpellBook>(),
         ) else {
             return;
         };
@@ -4833,11 +4856,11 @@ fn item_entry_watch(sc: &mut Scene, guid: u64, old: u32) {
     let entry = item.0.object_entry().unwrap_or(0);
     // The bar's item update for the old entry (`0x7079ad`), before its record is dropped.
     sc.ui
-        .world(move |world| crate::windows::action::slots::update_item(world, old));
+        .world(move |world| crate::frames::action::slots::update_item(world, old));
     sc.items.evict_template(old);
     if sc.items.template(entry, guid, &sc.net).is_some() {
         sc.ui
-            .world(move |world| crate::windows::items::watch::entry_record(world, guid));
+            .world(move |world| crate::frames::items::watch::entry_record(world, guid));
     } else {
         sc.record_waits
             .wait(entry, crate::items::RecordWait::Entry(guid), false);
@@ -4861,7 +4884,7 @@ fn item_quest_watch(sc: &mut Scene, guid: u64) {
         .and_then(|&e| sc.stores.get(e).ok());
     // The quest legs read the log's templates; the currency leg below does not (`0x70782c`).
     if let (Some(rows), Some(log)) = (sc.quest_rows.as_deref(), sc.quest_log.as_deref()) {
-        crate::windows::quest_log::rows::item_moved(
+        crate::frames::quest_log::rows::item_moved(
             item.0.object_entry().unwrap_or(0),
             me.is_some(),
             log,
@@ -4876,8 +4899,8 @@ fn item_quest_watch(sc: &mut Scene, guid: u64) {
         .object_entry()
         .and_then(|e| sc.items.template_cached(e))
         .map(|r| r.class);
-    if crate::windows::currency::item_count_fires(item.0.item_owner(), sc.self_guid.0, class) {
-        crate::windows::currency::display_update(&mut sc.ui);
+    if crate::frames::currency::item_count_fires(item.0.item_owner(), sc.self_guid.0, class) {
+        crate::frames::currency::display_update(&mut sc.ui);
     }
 }
 
@@ -4914,19 +4937,19 @@ fn item_record_watch(sc: &mut Scene, item: u64, (entry, owner): (u32, Option<u64
 /// The post-init's legs on an item we own (`0x70ad35`-`0x70ae4c`).
 fn owned_item_record_watch(sc: &mut Scene, item: u64, entry: u32) {
     sc.ui
-        .world(move |world| crate::windows::items::watch::post_init_unlock(world, item));
+        .world(move |world| crate::frames::items::watch::post_init_unlock(world, item));
     item_log_walk(sc, entry, true);
     sc.ui
-        .world(move |world| crate::windows::items::watch::item_updated(world, item));
+        .world(move |world| crate::frames::items::watch::item_updated(world, item));
     // A refundable purchase without a record or a pending ask asks it (`0x70ae13`-`0x70ae34`).
-    if crate::windows::socket::refundable(&sc.items, entry) {
+    if crate::frames::socket::refundable(&sc.items, entry) {
         if let Some(refunds) = sc.refunds.as_deref_mut() {
             refunds.ask(item, &sc.net);
         }
     }
 }
 
-/// An item's disable on a destroy or out-of-range (`0x70afc0`): on an item we own (`0x70b0b5`-`0x70b0be`), the stack watch's walk (`0x70b0eb` -> `0x5e1250`), then the character page's refresh (`0x70b0fa`).
+/// An item's disable on a destroy or out-of-range (`0x70afc0`): on an item we own (`0x70b0b5`-`0x70b0be`), the stack watch's walk (`0x70b0eb` -> `0x5e1250`), then the character page's refresh (`0x70b0fa`) and the socketing window's removal (`0x70b109`).
 fn item_disable_watch(sc: &mut Scene, guid: u64) {
     if !guid::is_item(guid) {
         return;
@@ -4939,30 +4962,30 @@ fn item_disable_watch(sc: &mut Scene, guid: u64) {
         return;
     }
     // The trade-skill list's refresh in place (`0x70b0c4`), then the bar's item update (`0x70b0d0`) before the walk.
-    sc.ui.world(crate::windows::tradeskill::refresh_in_place);
+    sc.ui.world(crate::frames::tradeskill::refresh_in_place);
     sc.ui
-        .world(move |world| crate::windows::action::slots::update_item(world, entry));
+        .world(move |world| crate::frames::action::slots::update_item(world, entry));
     let me = sc.self_guid.0.is_some_and(|g| sc.index.0.contains_key(&g));
     item_log_walk(sc, entry, me);
-    // The character page's refresh (`0x70b0fa`).
+    // The character page's refresh (`0x70b0fa`), then the socketing window's removal (`0x70b109`).
     sc.ui
-        .world(move |world| crate::windows::items::watch::disabled(world, guid, entry));
+        .world(move |world| crate::frames::items::watch::disabled(world, guid, entry));
 }
 
 /// The stack watch's walk over the logged quests for `entry`
-/// ([`crate::windows::quest_log::rows::item_moved`]).
+/// ([`crate::frames::quest_log::rows::item_moved`]).
 fn item_log_walk(sc: &mut Scene, entry: u32, me: bool) {
     let (Some(log), Some(rows)) = (sc.quest_log.as_deref(), sc.quest_rows.as_deref()) else {
         return;
     };
-    crate::windows::quest_log::rows::item_moved(entry, me, log, rows, &sc.net, &mut sc.signals);
+    crate::frames::quest_log::rows::item_moved(entry, me, log, rows, &sc.net, &mut sc.signals);
 }
 
 /// The slots `fields` moved, in slot order, each slot's `(quest id, state)` before and after.
 fn quest_slot_edges(
     fields: &[(u16, u32, u32)],
     store: &benilla_protocol::ObjectFields,
-) -> Vec<crate::windows::quest_log::rows::SlotEdge> {
+) -> Vec<crate::frames::quest_log::rows::SlotEdge> {
     use benilla_protocol::messages::QUEST_LOG_SLOT_FIELDS;
     let base = benilla_protocol::field::FIELD_PLAYER_QUEST_LOG_1_1;
     let mut slots: Vec<u8> = fields
@@ -4984,7 +5007,7 @@ fn quest_slot_edges(
                     .find(|&&(i, ..)| i == index)
                     .map_or(now, |&(_, old, _)| old)
             };
-            crate::windows::quest_log::rows::SlotEdge {
+            crate::frames::quest_log::rows::SlotEdge {
                 was: (old(at, now_id), old(at + 1, now_state) as u8),
                 now: (now_id, now_state as u8),
             }
@@ -5742,6 +5765,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod deck_tests;
 #[cfg(test)]
 mod relay_tests;
 #[cfg(test)]

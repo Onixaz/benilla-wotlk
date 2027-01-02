@@ -1183,7 +1183,7 @@ fn the_battle_map_reads_the_live_positions_with_the_world_map_hidden() {
         let mut group = rig
             .app
             .world_mut()
-            .resource_mut::<crate::windows::party::GroupState>();
+            .resource_mut::<crate::frames::party::GroupState>();
         if let Some(state) = group.stats.get_mut(&0x20) {
             state.position = Some((-9464, 62));
         }

@@ -121,6 +121,12 @@ pub struct RealmInfo {
     /// mismatch, `0x02` offline, `0x04` a build follows, `0x20`/`0x40`/`0x80` Recommended, New and
     /// Full.
     pub flags: u8,
+    /// The lock byte (record `+0x140`): bit `0x01` is locked.
+    pub lock: u8,
+    /// Major, minor and patch (record `+0x141`), zero unless `flags` has `0x04`.
+    pub version: [u8; 3],
+    /// The build (record `+0x144`), zero unless `flags` has `0x04`.
+    pub build: u16,
     /// The category (timezone) byte the list's tabs group on, matched by equality, not an index.
     pub category: u8,
     /// The wire's realm id, which `CMSG_AUTH_SESSION` names back to the world server.

@@ -464,7 +464,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
             let quest = match row.and_then(|v| lua.coerce_number(v).ok().flatten()) {
-                Some(n) => quest_at_row(&model, n as i64),
+                // Chopped to a qword, its low dword the row (`0x5e42bc`): 2^32 + 1 is row 1.
+                Some(n) => quest_at_row(&model, i64::from(super::binding_abi::chop(n))),
                 None => selected_quest(&model),
             };
             let get = |key: &str| crate::strings::global(lua, key);

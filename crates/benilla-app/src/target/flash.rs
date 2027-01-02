@@ -64,7 +64,7 @@ pub(super) fn drive_flash(
     engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
     factions: Option<Res<Factions>>,
     reputations: Res<Reputations>,
-    group: Option<Res<crate::windows::party::GroupState>>,
+    group: Option<Res<crate::frames::party::GroupState>>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     units: Query<Option<&ObjectStore>, Without<SelfPlayer>>,
 ) {

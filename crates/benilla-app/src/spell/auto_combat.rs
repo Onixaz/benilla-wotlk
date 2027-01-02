@@ -26,9 +26,9 @@ impl Default for AutoRangedCombat {
 }
 
 /// The CVar's change callback; a script's set runs it inside its call
-/// (`crate::host::cvars::set_in_call`), as 12340 reads the row at each use (`0x6e4995`, `0x6e2c38`,
+/// (`crate::runtime::cvars::set_in_call`), as 12340 reads the row at each use (`0x6e4995`, `0x6e2c38`,
 /// `0x6e16aa`).
-fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut cvar: ResMut<AutoRangedCombat>) {
+fn on_cvar(ev: On<crate::runtime::cvars::CvarChanged>, mut cvar: ResMut<AutoRangedCombat>) {
     if ev.is("autoRangedCombat") {
         cvar.0 = ev.flag();
     }
@@ -62,7 +62,7 @@ impl CombatModeFlags {
 #[derive(SystemParam)]
 pub(crate) struct ModalNextSpell<'w> {
     cvar: Option<Res<'w, AutoRangedCombat>>,
-    learned: Option<Res<'w, crate::windows::action::LearnedAbilities>>,
+    learned: Option<Res<'w, crate::frames::action::LearnedAbilities>>,
 }
 
 impl ModalNextSpell<'_> {
@@ -75,7 +75,7 @@ impl ModalNextSpell<'_> {
 /// `0x6d71e0` over its two reads; a harness without the CVar reads its default, on.
 fn modal(
     cvar: Option<&AutoRangedCombat>,
-    learned: Option<&crate::windows::action::LearnedAbilities>,
+    learned: Option<&crate::frames::action::LearnedAbilities>,
 ) -> Option<u32> {
     if cvar.is_some_and(|c| !c.0) {
         return None;
@@ -94,7 +94,7 @@ pub(crate) fn leave_mode(
     auto_repeat: &mut crate::spell::AutoRepeatActive,
     ecs: &mut Commands,
     net: &benilla_session::net::NetCommands,
-    sink: &mut dyn crate::windows::action::signals::SignalSink,
+    sink: &mut dyn crate::frames::action::signals::SignalSink,
 ) {
     if auto_repeat.ranged().is_some() {
         auto_repeat.set_ranged(None, sink);
@@ -109,14 +109,14 @@ pub(crate) fn leave_mode(
         }
     }
     ecs.queue(|world: &mut World| {
-        if let Some(mut last) = world.get_resource_mut::<crate::windows::action::LastFailure>() {
+        if let Some(mut last) = world.get_resource_mut::<crate::frames::action::LastFailure>() {
             last.clear_auto_ranged_reason();
         }
         if let Some(mut flags) = world.get_resource_mut::<CombatModeFlags>() {
             flags.0 &= !MODE_BITS;
         }
         crate::game_loop::unregister_idle(world, IdleHandler::AutoCombat);
-        crate::host::bindings::refresh_combat_binding_layer(world);
+        crate::runtime::bindings::refresh_combat_binding_layer(world);
     });
 }
 
@@ -129,7 +129,7 @@ pub(crate) fn at_destroy(world: &mut World) {
     if let Some(mut flags) = world.get_resource_mut::<CombatModeFlags>() {
         flags.0 &= !MODE_BITS;
     }
-    crate::host::bindings::refresh_combat_binding_layer(world);
+    crate::runtime::bindings::refresh_combat_binding_layer(world);
 }
 
 /// The auto-ranged spell's clear (`0x7fe140` with 0), in a world that may have no spell state.
@@ -165,8 +165,8 @@ struct Sight<'w, 's> {
     auto_dismount: Option<Res<'w, crate::spell::cast_target::AutoDismount>>,
     factions: Option<Res<'w, crate::target::Factions>>,
     reputations: Option<Res<'w, benilla_session::net::Reputations>>,
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     range_units: crate::spell::RangeUnits<'w, 's>,
 }
@@ -347,12 +347,12 @@ pub(crate) fn enter(world: &mut World, target: u64, queue_ranged: bool) {
         bits |= MODE_RANGED;
     }
     world.get_resource_or_init::<CombatModeFlags>().0 |= bits;
-    crate::host::bindings::refresh_combat_binding_layer(world);
+    crate::runtime::bindings::refresh_combat_binding_layer(world);
 }
 
 /// `ERR_CLIENT_LOCKED_OUT` (`0x6e4af8`).
 fn refuse_locked_out(mut ui: ResMut<UiEvents>) {
-    crate::windows::action::signals::SignalSink::line(
+    crate::frames::action::signals::SignalSink::line(
         &mut *ui,
         benilla_ui::frames::action::errors::UiError::key("ERR_CLIENT_LOCKED_OUT"),
     );
@@ -396,7 +396,7 @@ fn exit(
     flags.0 &= !MODE_BITS;
     ecs.queue(|world: &mut World| {
         crate::game_loop::unregister_idle(world, IdleHandler::AutoCombat);
-        crate::host::bindings::refresh_combat_binding_layer(world);
+        crate::runtime::bindings::refresh_combat_binding_layer(world);
     });
 }
 
@@ -548,8 +548,7 @@ pub(crate) fn idle(world: &mut World) {
             pending.next_count() != c && pending.went(c)
         });
         if went {
-            if let Some(mut last) = world.get_resource_mut::<crate::windows::action::LastFailure>()
-            {
+            if let Some(mut last) = world.get_resource_mut::<crate::frames::action::LastFailure>() {
                 last.clear_auto_ranged_reason();
             }
         }
@@ -609,7 +608,7 @@ mod tests {
     /// harness without the CVar reads its default, on.
     #[test]
     fn the_modal_next_spell_reads_the_cvar_and_the_learned_spell() {
-        let learned = crate::windows::action::LearnedAbilities {
+        let learned = crate::frames::action::LearnedAbilities {
             auto_ranged: Some(75),
             ..Default::default()
         };

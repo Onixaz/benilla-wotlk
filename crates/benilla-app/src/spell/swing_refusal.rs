@@ -16,7 +16,7 @@
 //!
 //! latch(c):   code = c ; due = now                           ; the code + "show at"
 //!
-//! the local player's tick:
+//! our player's pre-animate (0x6d5eb0), in the scene's render:
 //!             this is the active player          else out
 //!             [this+0xa20] != 0                  else out   ; an attack target is set
 //!             now - due >= 0                     else out
@@ -24,12 +24,11 @@
 //!             due = now + 0xfa0                             ; re-arm, 4000 ms
 //! ```
 //!
-//! So the first line shows on the next tick and repeats every 4 s while the latch stands. A landed
-//! swing clears it: when the attacker is the active player and the victim resolves,
+//! So the first line shows in the frame's render and repeats every 4 s while the latch stands. A
+//! landed swing clears it: when the attacker is the active player and the victim resolves,
 //! `SMSG_ATTACKERSTATEUPDATE`'s arm calls a routine whose first act is `latch(0)`. A second refusal
 //! rewrites the deadline to now, defeating the cooldown, and the re-arm precedes the print, so it
-//! happens even when the string is missing. Both edges ride one message ([`SwingRefusalEdge`]) so
-//! they are consumed in packet order.
+//! happens even when the string is missing. Each packet's handler writes the latch itself.
 
 use std::time::Duration;
 
@@ -37,29 +36,16 @@ use benilla_protocol::messages::AttackSwingError;
 use bevy::prelude::*;
 
 use crate::units::creature_anim::Engaged;
-use crate::windows::action::signals::{QueuedSignals, SignalSink};
 use benilla_session::net::SelfPlayer;
 use benilla_ui::frames::action::errors::UiError;
 
 /// The reference's re-arm interval.
 const REPEAT: Duration = Duration::from_millis(0xfa0);
 
-/// One edge of the swing-refusal seam, off the net drain in packet order.
-#[derive(Message, Clone, Copy, Debug)]
-pub(crate) enum SwingRefusalEdge {
-    /// The server refused our swing with a latching code (`0x145`/`0x146`); the silent arm and
-    /// `SMSG_CANCEL_COMBAT` tear down in their handler's turn ([`crate::units::creature_anim`]).
-    Refused(AttackSwingError),
-    /// One of our swings landed on a victim we can see. The write site applies both gates: the
-    /// attacker is the local player and the victim resolves as a unit; benilla checks presence
-    /// only, which is equivalent since the victim is always a unit or player.
-    Landed,
-}
-
 /// The latched refusal: the reference's code and due time (the absolute time the next line shows).
 /// `None` is code 0, whose timestamp the tick never reads.
 #[derive(Resource, Default)]
-struct SwingRefusal(Option<(Latched, Duration)>);
+pub(crate) struct SwingRefusal(Option<(Latched, Duration)>);
 
 /// The two refusals that latch; arm 4 writes no latch.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -86,90 +72,79 @@ impl SwingRefusal {
         self.0 = Some((code, now));
     }
 
-    /// `latch(0)`: drop the latch.
-    fn clear(&mut self) {
+    /// The server refused our swing with a latching code (`0x145`/`0x146`), inside its handler. The
+    /// silent arm writes no latch: it tears down in its handler, as `SMSG_CANCEL_COMBAT` does
+    /// ([`crate::units::creature_anim`]).
+    pub(crate) fn refused(&mut self, error: AttackSwingError, now: Duration) {
+        debug!("swing refused: {error:?}");
+        match error {
+            AttackSwingError::NotInRange => self.latch(Latched::NotInRange, now),
+            AttackSwingError::BadFacing => self.latch(Latched::BadFacing, now),
+            AttackSwingError::DeadOrUnattackable => {}
+        }
+    }
+
+    /// `latch(0)`: drop the latch, as the handler of a swing of ours that landed on a unit does.
+    pub(crate) fn clear(&mut self) {
         self.0 = None;
     }
 }
 
-/// Consume this frame's edges in packet order: latch a refusal, clear on a landing.
-fn apply_swing_refusals(
-    mut edges: MessageReader<SwingRefusalEdge>,
-    time: Res<Time>,
-    mut refusal: ResMut<SwingRefusal>,
-) {
-    for edge in edges.read() {
-        match edge {
-            SwingRefusalEdge::Refused(AttackSwingError::NotInRange) => {
-                debug!("swing refused: out of range");
-                refusal.latch(Latched::NotInRange, time.elapsed());
-            }
-            SwingRefusalEdge::Refused(AttackSwingError::BadFacing) => {
-                debug!("swing refused: bad facing");
-                refusal.latch(Latched::BadFacing, time.elapsed());
-            }
-            // The silent arm never writes an edge: its handler tears down in its turn.
-            SwingRefusalEdge::Refused(AttackSwingError::DeadOrUnattackable) => {}
-            SwingRefusalEdge::Landed => refusal.clear(),
-        }
-    }
+/// The latch's leg of our player's pre-animate (`0x6d5eb0`), which shows its line inside the
+/// render's scene, ahead of what the units' keys raise: here the first of the key rounds, nothing
+/// before them running a listener.
+pub(crate) fn show_swing_refusal(world: &mut World) {
+    let Ok(Some(code)) = world.run_system_cached(line_due) else {
+        return;
+    };
+    crate::frames::action::show_line_in_world(world, "swing", UiError::key(code.key()));
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
-/// The reference's per-player tick (`0x6d5eb0`), gated in its order: an attack target set
-/// ([`Engaged`] is `[+0xa20]`), the cooldown, then the code; it re-arms only when a line shows. It
-/// runs once per rendered frame, as an `Update` system does.
-fn show_swing_refusal(world: &mut World) {
-    crate::ui_host::script_calls::raising_step(world, show_swing_refusal_body);
-}
-
-/// [`show_swing_refusal`]'s body: what it raises fires as the step returns.
-fn show_swing_refusal_body(
+/// The line due now, its next due time moved on. The gates in the reference's order: an attack
+/// target set ([`Engaged`] is `[+0xa20]`), the cooldown, then the code; it re-arms only when a line
+/// shows.
+fn line_due(
     time: Res<Time>,
     mut refusal: ResMut<SwingRefusal>,
     engaged: Query<(), (With<SelfPlayer>, With<Engaged>)>,
-    mut lines: QueuedSignals,
-) {
-    let Some((code, due)) = refusal.0 else {
-        return;
-    };
+) -> Option<Latched> {
+    let (code, due) = refusal.0?;
     if engaged.is_empty() {
-        return; // `[+0xa20] == 0`: no attack target
+        return None; // `[+0xa20] == 0`: no attack target
     }
     let now = time.elapsed();
     if now < due {
-        return;
+        return None;
     }
     refusal.0 = Some((code, now + REPEAT));
-    // The tick's line shows in the tick, as its message display runs there.
-    lines.line(UiError::key(code.key()));
+    Some(code)
+}
+
+/// Whether a refusal is latched.
+fn latched(refusal: Res<SwingRefusal>) -> bool {
+    refusal.0.is_some()
 }
 
 /// Entering the world drops the latch: the reference clears it from the game's initialization,
 /// which runs once per world entry.
-fn on_world_enter(mut refusal: ResMut<SwingRefusal>) {
-    refusal.clear();
+pub(crate) fn initialize_game(world: &mut World) {
+    if let Some(mut refusal) = world.get_resource_mut::<SwingRefusal>() {
+        refusal.clear();
+    }
 }
 
 pub(crate) struct SwingRefusalPlugin;
 
 impl Plugin for SwingRefusalPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SwingRefusal>()
-            .add_message::<SwingRefusalEdge>()
-            .add_systems(
-                Update,
-                // In the poll after the drain that writes the edges and the rank pass, before the
-                // feeds; chained so a refusal latches before the tick.
-                (apply_swing_refusals, show_swing_refusal)
-                    .chain()
-                    .in_set(crate::game_loop::NetStep::Raise)
-                    .after(crate::windows::action::ActionRanks)
-                    .before(crate::ui_host::script::UiFeed),
-            )
-            .add_systems(
-                OnEnter(benilla_session::char_select::ClientState::InWorld),
-                on_world_enter,
-            );
+        app.init_resource::<SwingRefusal>().add_systems(
+            PostUpdate,
+            show_swing_refusal
+                .run_if(latched)
+                .in_set(crate::units::creature_anim::KeyRounds)
+                .before(crate::units::creature_anim::route_swing_impacts),
+        );
     }
 }
 
@@ -227,21 +202,32 @@ mod tests {
         assert_eq!(facing.kind, benilla_ui::messages::MsgKind::Error);
     }
 
-    /// The line shows inside the tick, its due time already moved on (`0xfa0` ms), so the next tick
-    /// is silent.
+    /// The line shows in the scene's render (`0x6d5eb0`), its due time already moved on (`0xfa0` ms):
+    /// the next one waits out the four seconds, and a landed swing ends it.
     #[test]
-    fn the_line_shows_inside_the_tick() {
-        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+    fn the_line_shows_in_our_players_pre_animate_every_four_seconds() {
+        let mut rig = crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(
             &["UI_ERROR_MESSAGE"],
             "(...)",
         );
         rig.lua("ERR_BADATTACKFACING = 'facing'");
-        let me = rig.me;
-        rig.world().entity_mut(me).insert(Engaged(0x9));
+        let frame = |rig: &mut crate::frames::lua_api::calls::raise_step_tests::RaiseRig,
+                     secs: f32| {
+            rig.advance(secs);
+            show_swing_refusal(rig.world());
+            rig.heard()
+        };
+        let now = rig.world().resource::<Time>().elapsed();
         rig.world()
             .resource_mut::<SwingRefusal>()
-            .latch(Latched::BadFacing, Duration::ZERO);
-        assert_eq!(rig.frame(show_swing_refusal), ["UI_ERROR_MESSAGE facing 1"]);
-        assert!(rig.frame(show_swing_refusal).is_empty(), "re-armed");
+            .refused(AttackSwingError::BadFacing, now);
+        assert!(frame(&mut rig, 0.1).is_empty(), "no attack target");
+        let me = rig.me;
+        rig.world().entity_mut(me).insert(Engaged(0x9));
+        assert_eq!(frame(&mut rig, 0.1), ["UI_ERROR_MESSAGE facing 1"]);
+        assert!(frame(&mut rig, 3.5).is_empty(), "re-armed");
+        assert_eq!(frame(&mut rig, 0.6), ["UI_ERROR_MESSAGE facing 1"]);
+        rig.world().resource_mut::<SwingRefusal>().clear();
+        assert!(frame(&mut rig, 5.0).is_empty(), "a landed swing");
     }
 }

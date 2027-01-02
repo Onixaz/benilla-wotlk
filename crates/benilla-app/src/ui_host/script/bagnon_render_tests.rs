@@ -267,7 +267,8 @@ fn the_item_button_helpers_paint_a_slots_icon_and_count() {
 /// What the roster seat puts in the VM, and `None` with no pick, so a capture loads unchanged.
 #[test]
 fn the_roster_seat_names_the_character_the_addons_will_meet() {
-    let seat = super::seat_from_roster(&roster()).expect("a pending pick seats a player");
+    let seat = crate::frames::lifecycle::seat_from_roster(&roster())
+        .expect("a pending pick seats a player");
     assert_eq!(seat.name.as_deref(), Some("Harness"));
     // 0, not 60: `UnitLevel` has no `"player"` fast path, so with no object it pushes the number 0.
     // The level arrives with the descriptor.
@@ -288,7 +289,7 @@ fn the_roster_seat_names_the_character_the_addons_will_meet() {
     assert_eq!((seat.health, seat.max_health), (0, 0));
 
     assert!(
-        super::seat_from_roster(&benilla_session::char_select::Roster::default()).is_none(),
+        crate::frames::lifecycle::seat_from_roster(&benilla_session::char_select::Roster::default()).is_none(),
         "no pick, no seat — a capture must load exactly as it did before"
     );
 }
@@ -348,9 +349,10 @@ impl benilla_ui::script::LiveState for LiveView {
 fn the_player_record_answers_faction_group_without_resolving_a_unit() {
     let mut s = UiScript::new().expect("VM");
     let roster = roster();
-    let record =
-        super::lifecycle::record_from_roster(&roster, None).expect("a pending pick seeds a record");
-    let seat = super::seat_from_roster(&roster).expect("a pending pick seats a player");
+    let record = crate::frames::lifecycle::record_from_roster(&roster, None)
+        .expect("a pending pick seeds a record");
+    let seat =
+        crate::frames::lifecycle::seat_from_roster(&roster).expect("a pending pick seats a player");
     s.set_player_record(record);
     s.set_unit("player", Some(seat));
 

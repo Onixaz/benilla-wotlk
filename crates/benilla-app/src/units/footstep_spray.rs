@@ -13,7 +13,6 @@
 use bevy::prelude::*;
 
 use benilla_formats::SpellVisualCatalog;
-use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 
 use crate::sound::footsteps::Footsteps;
@@ -21,7 +20,7 @@ use crate::units::creature_anim::{
     footfall_side, move_flags, walks, AnimSoundEvent, MovementState, SpellVisuals,
     DEFAULT_WALK_SPEED,
 };
-use crate::units::entities::dest_fx::GroundBurst;
+use crate::units::entities::dest_fx::{GroundBurst, KeyBurst};
 use crate::units::entities::effect_size::EffectSizes;
 use crate::units::entities::{CollisionHeight, Creatures};
 use crate::units::footfall::{FootfallSwitches, Footfalls};
@@ -91,7 +90,7 @@ fn spray_footsteps(
     sizes: EffectSizes,
     liquids: UnitLiquids,
     world: WorldPoint,
-    mut bursts: MessageWriter<GroundBurst>,
+    mut bursts: MessageWriter<KeyBurst>,
 ) {
     let (Some(creatures), Some(visuals), Some(footsteps)) = (creatures, visuals, footsteps) else {
         events.clear();
@@ -144,7 +143,7 @@ fn spray_footsteps(
         };
         let size = sizes.of(Some(net), store, at);
         let yaw = at.rotation().to_euler(EulerRot::YXZ).0;
-        bursts.write(GroundBurst {
+        bursts.write(KeyBurst(GroundBurst {
             path: path.to_string(),
             pos,
             attach: None,
@@ -156,7 +155,7 @@ fn spray_footsteps(
             looping: false,
             ride: None,
             voice: None,
-        });
+        }));
     }
 }
 
@@ -179,12 +178,11 @@ pub(crate) fn plugin(app: &mut App) {
     app.add_systems(
         PostUpdate,
         sprays()
-            // Off the keys' bones once animation and transforms settle, as the prints are: one
-            // handler (`0x723a50`) does both, called from the scene's key walk (`0x81c9c0` at
-            // `0x79ac08`).
-            .in_set(WorldStage::Present)
-            // Ahead of the emitters' pump that moves its own sounds.
-            .before(crate::sound::EmitterPump),
+            // One handler (`0x723a50`) places the prints and the sprays, called from the scene's key
+            // walk (`0x81c9c0` at `0x79ac08`): each is a model that the walk's animate poses.
+            .in_set(crate::units::creature_anim::KeyRounds)
+            .after(crate::units::creature_anim::route_swing_impacts)
+            .before(crate::units::creature_anim::KeyEffects),
     );
 }
 
@@ -255,7 +253,7 @@ mod tests {
         fn on(terrain: u32) -> Self {
             let (mut world, unit, _) = crate::sound::footsteps::tests::on_deck(terrain, 0);
             world.init_resource::<Messages<AnimSoundEvent>>();
-            world.init_resource::<Messages<GroundBurst>>();
+            world.init_resource::<Messages<KeyBurst>>();
             world.init_resource::<FootfallSwitches>();
             world.insert_resource(Footsteps(FootstepCatalog::from_sprays([
                 (SNOW, RUN, WALK),
@@ -317,8 +315,9 @@ mod tests {
                 .resource_mut::<Messages<AnimSoundEvent>>()
                 .clear();
             self.world
-                .resource_mut::<Messages<GroundBurst>>()
+                .resource_mut::<Messages<KeyBurst>>()
                 .drain()
+                .map(|burst| burst.0)
                 .collect()
         }
 
@@ -453,10 +452,7 @@ mod tests {
             before.iter().for_each(|&k| key(world, k));
             frame.run(world);
             after.iter().for_each(|&k| key(world, k));
-            let bursts = world
-                .resource_mut::<Messages<GroundBurst>>()
-                .drain()
-                .count();
+            let bursts = world.resource_mut::<Messages<KeyBurst>>().drain().count();
             assert_eq!(bursts, want, "frame {at}");
         }
         assert_eq!(world.resource::<Ran>().0, 3, "the frames with a step");
