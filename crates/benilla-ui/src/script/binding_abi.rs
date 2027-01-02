@@ -381,6 +381,36 @@ pub(crate) fn str_bool_or_default(bytes: &[u8], default: bool) -> bool {
     }
 }
 
+/// The Lua stack's limit for a C function's own slots: 12340's `lua_checkstack` (`0x84dab0`)
+/// refuses when the slots above the function's base and the ones asked for pass 2048 (Lua 5.1.1's
+/// `LUAI_MAXCSTACK`, the vendored Lua's `LUAI_REFCSTACK`). mlua's own checks keep 5.1.5's 8000, so
+/// each list getter checks this limit where 12340's does.
+pub(crate) const STACK_SLOTS: usize = 2048;
+
+/// A list getter's own `lua_checkstack(L, count)` with its `nargs` arguments below: past the limit
+/// it raises its `Stack overflow` error through `luaL_error` (`0x84f280`), at the calling line.
+pub(crate) fn check_list(
+    lua: &Lua,
+    nargs: usize,
+    count: usize,
+    message: impl FnOnce() -> String,
+) -> mlua::Result<()> {
+    if nargs.saturating_add(count) > STACK_SLOTS {
+        return Err(super::formatted_text::raise(lua, &message()));
+    }
+    Ok(())
+}
+
+/// The name an object's error gives, as the client's `GetName` (vtable `+4`), or `<unnamed>`
+/// (`0x9ea280`).
+pub(crate) fn object_name(this: &mlua::Table) -> String {
+    this.get::<mlua::Function>("GetName")
+        .and_then(|f| f.call::<Option<String>>(this.clone()))
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "<unnamed>".to_string())
+}
+
 /// The 1.12 predicate return: `1` for true, nil for false, never a Lua boolean. The widget and
 /// `Unit*` predicates push the number 1 or nil; outside the base library (`rawequal`, `pcall`,
 /// `xpcall`), the one binding that calls `lua_pushboolean` is `IsPetAttackActive`. Direct

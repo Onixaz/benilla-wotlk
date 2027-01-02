@@ -174,6 +174,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     })
                     .unwrap_or_default()
             };
+            // `0x81bed6`: `GetFramesRegisteredForEvent(%s): Stack overflow` (`0xa4525c`), the event
+            // as given.
+            super::binding_abi::check_list(lua, args.len(), ids.len(), || {
+                format!(
+                    "GetFramesRegisteredForEvent({}): Stack overflow",
+                    event.to_string_lossy()
+                )
+            })?;
             ids.into_iter()
                 .map(|id| super::object::frame_wrapper(lua, id).map(Value::Table))
                 .collect::<mlua::Result<MultiValue>>()

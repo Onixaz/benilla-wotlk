@@ -138,7 +138,7 @@ LUALIB_API void *luaL_checkudata (lua_State *L, int ud, const char *tname) {
 
 
 LUALIB_API void luaL_checkstack (lua_State *L, int space, const char *mes) {
-  if (!lua_checkstack(L, space))
+  if (!lua_checkstackref(L, space))  /* Benilla: 3.3.5a's limit */
     luaL_error(L, "stack overflow (%s)", mes);
 }
 

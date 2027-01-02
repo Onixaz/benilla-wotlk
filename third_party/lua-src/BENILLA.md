@@ -3,7 +3,7 @@
 Upstream: [`mlua-rs/lua-src-rs`](https://github.com/mlua-rs/lua-src-rs), MIT, version `550.0.0`,
 the version mlua 0.11 resolves to. Wired in through `[patch.crates-io]` in the workspace root.
 
-## The Lua sources are upstream's, but for the owner tag and the integer conversions
+## The Lua sources are upstream's, but for the owner tag, the integer conversions and the reference's library code
 
 `lua-5.1.5/` is upstream's tree but for the hunks below. The reference client, 3.3.5a, embeds stock Lua 5.1
 (`$Lua: Lua 5.1.1` at `0xa470a0` in `Wow.exe`), and its own strings show the grammar and messages
@@ -70,6 +70,32 @@ may drop a test that relies on a wrap. Three hunks give the reference's answers 
   (`0x84dac5`), so a count above 2147483647 less the number of arguments wraps and runs off its
   stack, where 5.1.5's check raises.
 
+## The reference's library code
+
+Where 5.1.5 changed a library function's answer, the reference keeps 5.1.1's, and it adds its own:
+
+- `ltablib.c`: `table.remove` has no bounds test (`0x851a90`). Only an empty table returns nothing;
+  a position outside `1..#t` still returns `t[pos]`, moves the slots from there up to `#t` down by
+  one and clears `t[#t]`, where 5.1.5 returns nothing and leaves the table alone.
+- `ltablib.c`: `table.removemulti(t [, pos [, count]])`, which stock Lua lacks, is the reference's
+  (`0x851b20`): it takes `count` elements out from `pos` and returns them, and raises `parameters
+  out of bounds` for a range outside `1..#t`. Two answers stay Benilla's: the reference adds
+  `pos + count - 1` in 32 bits, so a count near 2^31 wraps past its test, and it ignores its
+  stack check's answer (`0x851b89`), so a count the 2048-slot limit refuses writes past its stack
+  there and raises here.
+- `lbaselib.c`: `setfenv`'s level is optional, as `getfenv`'s is (`0x85436b`, one `luaL_optint(1, 1)`
+  for both): `setfenv(nil, t)` sets the caller's environment, where stock 5.1 raises.
+- `lbaselib.c`: `getfenv` answers the `__environment` field of the environment's metatable, when
+  it has one, in place of the environment (`0x854413`).
+- `luaconf.h`, `lapi.c`, `lua.h`, `lauxlib.c`, `lbaselib.c`: the reference's `lua_checkstack`
+  (`0x84dab0`) refuses when a C function's slots and the ones asked for pass 2048 (`0x84dac7`),
+  5.1.1's `LUAI_MAXCSTACK`, where 5.1.5 has 8000. `lua_checkstackref` tests that limit, and
+  `luaL_checkstack` and `coroutine.resume`'s two checks use it, so `unpack`, `string.byte`,
+  `string.find`'s captures and `coroutine.resume` refuse where the reference does (`resume` checks
+  its results alone, `0x854c84`). `lua_checkstack` itself keeps 8000: mlua leaves a callback's
+  arguments on the stack and asks one slot more than its results, so at 2048 it would refuse lists
+  the reference returns. The host's list getters check the reference's limit themselves.
+
 ## The command that proves it
 
 ```sh
@@ -78,5 +104,8 @@ diff -r --strip-trailing-cr third_party/lua-src/lua-5.1.5 \
   ~/.cargo/registry/src/*/lua-src-550.0.0/lua-5.1.5
 ```
 
-That must print the owner tag's hunks and the integer conversions' hunks (`lapi.c`, `lstrlib.c`,
-`lbaselib.c`'s `unpack`), and nothing else.
+That must print the owner tag's hunks, the integer conversions' hunks (`lapi.c`, `lstrlib.c`,
+`lbaselib.c`'s `unpack`) and the reference's library code's (`ltablib.c`'s `table.remove` and
+`table.removemulti`, `lbaselib.c`'s `getfunc` and
+`getfenv`, and the stack limit's `luaconf.h`, `lapi.c`, `lua.h`, `lauxlib.c` and `lbaselib.c`
+hunks), and nothing else.

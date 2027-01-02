@@ -447,6 +447,14 @@
 */
 #define LUAI_MAXCSTACK	8000
 
+/*
+** Benilla: 3.3.5a's lua_checkstack (0x84dab0) refuses past 2048 slots, Lua
+** 5.1.1's LUAI_MAXCSTACK. The library's own checks use that limit through
+** lua_checkstackref; lua_checkstack keeps 5.1.5's 8000 for the host's
+** bindings, which check 3.3.5a's limit themselves where 3.3.5a's do.
+*/
+#define LUAI_REFCSTACK	2048
+
 
 
 /*
