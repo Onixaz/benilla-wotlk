@@ -1971,7 +1971,7 @@ mod tests {
                 "the slot's item is back on the cursor"
             );
         }
-        crate::ui_host::script_calls::apply_recorded_calls(app.world_mut());
+        crate::frames::lua_api::calls::apply_recorded_calls(app.world_mut());
         // The placement, then the clear, in call order (`0x7040b0`, `0x7041a0`).
         assert!(matches!(
             rx.try_recv(),
@@ -1995,7 +1995,7 @@ mod tests {
     /// line's listener runs after the busy answer is out, and its own send follows it.
     #[test]
     fn a_blocked_requests_line_shows_inside_the_status_handler() {
-        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(
             &["CHAT_MSG_SYSTEM"],
             "(...)",
         );

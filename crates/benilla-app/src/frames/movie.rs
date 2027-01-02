@@ -12,7 +12,7 @@
 //!
 //! The picture draws where the MovieFrame's ARTWORK callback sits: a black clear over the whole
 //! screen (`0x95eed0`), then the movie across the full width at the height its tile layout gives
-//! (`0x95e350`, [`Layout`]).
+//! (`0x95e350`, [`crate::ui_host::movie_pane`]).
 //!
 //! Deviation: the reference plays the sound in a `MOVIE` channel group outside the master group
 //! (`0x95e62c`), so the master slider does not reach it; here it plays on the main track, behind
@@ -45,58 +45,13 @@ use benilla_ui::widget::{FrameHandle, MovieCaption};
 
 use crate::sound::mixer::{self, StreamingSoundHandle};
 use crate::sound::SoundOutput;
-use crate::ui_host::pass::UiQuad;
+use crate::ui_host::movie_pane::{layout, MovieDraw, MoviePicture};
 
 /// `wFormatTag` of MPEG layer 3, the only audio the movies carry.
 const WAVE_FORMAT_MP3: u16 = 0x55;
 
 /// Decoded frames the worker may hold ahead of the one shown.
 const DECODE_AHEAD: usize = 4;
-
-/// One of `0x95e350`'s six tile layouts: the decoded frame sits `offset` rows up a
-/// `buffer_h`-row buffer, drawn across the full width between `y_min` and `y_max` of an ortho
-/// space `−0.5..0.5` tall, each scaled by the aspect compensation (`s_textureRects`, `0xa9e900`;
-/// `s_frameOffset`; `s_frameHeight`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Layout {
-    buffer_h: f32,
-    y_min: f32,
-    y_max: f32,
-    offset: f32,
-}
-
-/// The layout for a `width`×`height` video, or `None` for a width the client has no layout for,
-/// which fails `StartMovie`.
-pub(crate) fn layout(width: u32, height: u32) -> Option<Layout> {
-    let (buffer_h, y, offset) = match (width, height) {
-        (1024, 576) => (576.0, 0.42, 0.0),
-        (1024, 436) => (512.0, 0.333, 38.0),
-        (1024, _) => (512.0, 0.333, 24.0),
-        (800, 448) => (512.0, 0.42, 32.0),
-        (800, 342 | 340) => (384.0, 0.33, 21.0),
-        (800, _) => (384.0, 0.33, 6.0),
-        _ => return None,
-    };
-    Some(Layout {
-        buffer_h,
-        y_min: -y,
-        y_max: y,
-        offset,
-    })
-}
-
-impl Layout {
-    /// The movie's rect on a `w`×`h` screen, y down: the frame's rows mapped through the buffer's
-    /// span, `y·(w/h)·0.75` in a space whose `−0.5..0.5` is the screen's height, bottom up.
-    pub(crate) fn screen_rect(&self, movie_h: u32, w: f32, h: f32) -> Rect {
-        let aspect = w / h * 0.75;
-        let span = (self.y_max - self.y_min) * aspect;
-        let y0 = self.y_min * aspect;
-        let bottom = y0 + span * self.offset / self.buffer_h;
-        let top = y0 + span * (self.offset + movie_h as f32) / self.buffer_h;
-        Rect::new(0.0, (0.5 - top) * h, w, (0.5 - bottom) * h)
-    }
-}
 
 /// What `StartMovie` opened, waiting for [`drive_movie`] to start it.
 struct Opened {
@@ -107,62 +62,17 @@ struct Opened {
     volume: f32,
 }
 
-/// The playing movie's frame and size, which the quad conversion draws.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct MovieDraw {
-    pub(crate) frame: FrameHandle,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) layout: Layout,
-}
-
 #[derive(Default)]
 struct Mailbox {
     opened: Option<Opened>,
     closed: Vec<FrameHandle>,
-    draw: Option<MovieDraw>,
 }
 
-/// The state the VM's [`Host`] and the app's systems share, and the one texture every movie
-/// draws from.
+/// The state the VM's [`Host`] and the app's systems share, and the picture the host draws.
 #[derive(Resource, Clone)]
-pub(crate) struct MovieShared {
+struct MovieShared {
     mailbox: Arc<Mutex<Mailbox>>,
-    pub(crate) image: Handle<Image>,
-}
-
-impl MovieShared {
-    /// The movie to draw for `frame`'s quad, if it is the playing one.
-    pub(crate) fn draw_for(&self, frame: FrameHandle) -> Option<MovieDraw> {
-        self.mailbox
-            .lock_recover()
-            .draw
-            .filter(|d| d.frame == frame)
-    }
-}
-
-/// The black clear and the movie, for the MovieFrame quad at `z` on a `w`×`h` screen.
-pub(crate) fn emit_quads(
-    draw: MovieDraw,
-    image: &Handle<Image>,
-    z: u64,
-    w: f32,
-    h: f32,
-) -> [UiQuad; 2] {
-    [
-        UiQuad {
-            rect: Rect::new(0.0, 0.0, w, h),
-            z_key: z,
-            color: [0.0, 0.0, 0.0, 1.0],
-            ..Default::default()
-        },
-        UiQuad {
-            rect: draw.layout.screen_rect(draw.height, w, h),
-            z_key: z,
-            texture: Some(image.clone()),
-            ..Default::default()
-        },
-    ]
+    picture: MoviePicture,
 }
 
 /// `<file>.avi`'s bytes, opened as `0x95dcc4` opens it (flag 1): the install's loose files
@@ -212,14 +122,13 @@ impl MovieHost for Host {
                 text: c.text,
             })
             .collect();
-        let mut mb = self.shared.mailbox.lock_recover();
-        mb.draw = Some(MovieDraw {
+        self.shared.picture.show(Some(MovieDraw {
             frame,
             width: avi.video.width,
             height: avi.video.height,
             layout,
-        });
-        mb.opened = Some(Opened {
+        }));
+        self.shared.mailbox.lock_recover().opened = Some(Opened {
             frame,
             file: file.to_owned(),
             bytes: Arc::new(bytes),
@@ -235,8 +144,8 @@ impl MovieHost for Host {
         if mb.opened.as_ref().is_some_and(|o| o.frame == frame) {
             mb.opened = None;
         }
-        if mb.draw.is_some_and(|d| d.frame == frame) {
-            mb.draw = None;
+        if self.shared.picture.draw_for(frame).is_some() {
+            self.shared.picture.show(None);
         }
     }
 }
@@ -292,7 +201,7 @@ impl Playing {
 #[derive(Default)]
 struct Player(Option<Playing>);
 
-/// The newest decoded frame for the render world, which writes it into [`MovieShared::image`].
+/// The newest decoded frame for the render world, which writes it into [`MoviePicture::image`].
 #[derive(Resource, Default)]
 struct MovieUpload(Option<(AssetId<Image>, u32, u32, Vec<u8>)>);
 
@@ -526,7 +435,7 @@ fn movie_frame(
         if let Some(mut p) = player.0.take() {
             p.close();
         }
-        shared.mailbox.lock_recover().draw = None;
+        shared.picture.show(None);
     }
     let session = session?;
     apply_mailbox(
@@ -545,7 +454,7 @@ fn movie_frame(
     let p = player.0.as_mut()?;
     let (tick, newest) = update_timing(p);
     if let Some(px) = newest {
-        upload.0 = Some((shared.image.id(), p.width, p.height, px));
+        upload.0 = Some((shared.picture.image.id(), p.width, p.height, px));
     }
     Some((p.frame, tick))
 }
@@ -590,7 +499,7 @@ fn apply_mailbox(
         if let Some(mut p) = player.0.take() {
             p.close();
         }
-        player.0 = Some(start(o, session, out, images, &shared.image));
+        player.0 = Some(start(o, session, out, images, &shared.picture.image));
     }
 }
 
@@ -651,24 +560,26 @@ impl Plugin for MoviePlayerPlugin {
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .reserve_handle();
-        app.insert_resource(MovieShared {
-            mailbox: Arc::default(),
-            image,
-        })
-        .init_non_send_resource::<Player>()
-        .init_resource::<MovieUpload>()
-        .add_systems(
-            PostUpdate,
-            // The movie frame's render queues its callback into the UI's batches (`0x95f340`
-            // queues `0x95f2e0` at `0x95f362`), which runs the timing (`0x95ebf0` at `0x95f2f2`),
-            // its finish's stop (`0x95eba0` at `0x95ed1a`) and its captions (`0x95dae0` at
-            // `0x95ee2a`) as the batches render: its strata's last, behind every other batch and
-            // ahead of the loading screen's layer.
-            drive_movie
-                .in_set(crate::ui_host::script::UiPaint)
-                .in_set(crate::game_loop::RenderStep::Layers)
-                .before(crate::glue::loading_screen::LoadingCoverLayer),
-        );
+        let picture = MoviePicture::new(image);
+        app.insert_resource(picture.clone())
+            .insert_resource(MovieShared {
+                mailbox: Arc::default(),
+                picture,
+            })
+            .init_non_send_resource::<Player>()
+            .init_resource::<MovieUpload>()
+            .add_systems(
+                PostUpdate,
+                // The movie frame's render queues its callback into the UI's batches (`0x95f340`
+                // queues `0x95f2e0` at `0x95f362`), which runs the timing (`0x95ebf0` at
+                // `0x95f2f2`), its finish's stop (`0x95eba0` at `0x95ed1a`) and its captions
+                // (`0x95dae0` at `0x95ee2a`) as the batches render: its strata's last, behind every
+                // other batch and ahead of the loading screen's layer.
+                drive_movie
+                    .in_set(crate::ui_host::script::UiPaint)
+                    .in_set(crate::game_loop::RenderStep::Layers)
+                    .before(crate::ui_host::loading_screen::LoadingCoverLayer),
+            );
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
                 .init_resource::<MovieUploadRender>()
@@ -681,39 +592,6 @@ impl Plugin for MoviePlayerPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Each layout puts the movie across the full width at its own aspect within a few percent,
-    /// centred where the reference centres it: on a 4:3 screen the 1024×436 frame stands
-    /// `0.666·436/512` of the screen tall, and the 1024×576 one, whose layout stretches it,
-    /// `0.84` of it.
-    #[test]
-    fn layouts_place_the_movie_across_the_width() {
-        let (w, h) = (1024.0, 768.0);
-        let r = layout(1024, 436).unwrap().screen_rect(436, w, h);
-        assert_eq!((r.min.x, r.max.x), (0.0, w));
-        assert!(
-            (r.height() - 0.666 * 436.0 / 512.0 * h).abs() < 0.01,
-            "{r:?}"
-        );
-        assert!((r.min.y - (h - r.max.y)).abs() < 0.01, "centred: {r:?}");
-        let r = layout(1024, 576).unwrap().screen_rect(576, w, h);
-        assert!((r.height() - 0.84 * h).abs() < 0.01, "{r:?}");
-        // 800×368: six rows up a 384-row buffer, two rows below centre.
-        let r = layout(800, 368).unwrap().screen_rect(368, w, h);
-        let row = 0.66 * h / 384.0;
-        assert!(
-            ((h - r.max.y) - r.min.y - (-4.0 * row)).abs() < 0.01,
-            "{r:?}"
-        );
-        // Widescreen keeps the movie's shape: 16:9 at 1024×436 is 436/1024 of the width tall.
-        let (w, h) = (1600.0, 900.0);
-        let r = layout(1024, 436).unwrap().screen_rect(436, w, h);
-        assert!(
-            (r.height() / w - 0.666 * 0.75 * 436.0 / 512.0).abs() < 1e-4,
-            "{r:?}"
-        );
-        assert!(layout(640, 480).is_none());
-    }
 
     /// A movie is the install's loose file when there is one, in the index's order: the install
     /// folder, `Data\`, then `Data\<locale>\` (`0x95dcc4` -> `0x424780`), whatever the case.

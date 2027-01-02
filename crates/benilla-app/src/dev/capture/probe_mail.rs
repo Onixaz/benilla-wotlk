@@ -269,7 +269,7 @@ fn mail_probe(world: &mut World) {
     }
     let clock = f64::from(super::probes::probe_secs(world));
     if world
-        .resource::<crate::glue::loading_screen::LoadingScreen>()
+        .resource::<crate::ui_host::loading_screen::LoadingScreen>()
         .covering()
     {
         world.resource_mut::<MailProbe>().clear_since = None;

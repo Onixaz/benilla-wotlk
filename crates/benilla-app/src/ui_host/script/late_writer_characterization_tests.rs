@@ -29,11 +29,11 @@ fn lift_cover(rig: &mut Rig) {
                 ..default()
             };
         })
-        .before(crate::glue::loading_screen::LoadingCoverLayer),
+        .before(crate::ui_host::loading_screen::LoadingCoverLayer),
     );
     rig.app
         .world_mut()
-        .insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+        .insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
     rig.run(2);
     assert!(!covering(rig), "the cover stays down with the load in");
 }
@@ -41,7 +41,7 @@ fn lift_cover(rig: &mut Rig) {
 fn covering(rig: &Rig) -> bool {
     rig.app
         .world()
-        .resource::<crate::glue::loading_screen::LoadingScreen>()
+        .resource::<crate::ui_host::loading_screen::LoadingScreen>()
         .covering()
 }
 

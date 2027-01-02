@@ -4216,7 +4216,7 @@ fn a_self_pressing_macro_ends_in_the_lua_stack_error() {
 /// The binary links the main thread's stack the self-pressing macro above runs on.
 #[test]
 fn the_binary_links_the_main_thread_stack() {
-    let build = include_str!("../../../../benilla/build.rs");
+    let build = include_str!("../../../../../benilla/build.rs");
     let linked = build
         .lines()
         .find_map(|l| l.strip_prefix("const MAIN_THREAD_STACK: usize = "))

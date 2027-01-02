@@ -1818,7 +1818,7 @@ mod tests {
                     |mut script: NonSendMut<UiScript>,
                      mut cancel: SelfCancel,
                      mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
-                        crate::ui_host::script_calls::in_call_order(&mut script, |_, call| {
+                        crate::frames::lua_api::calls::in_call_order(&mut script, |_, call| {
                             if call == ScriptCall::SpellStopCasting {
                                 cancel.stop_casting();
                                 // The cancel's edges, queued in turn as the call returns (`0x806200`).

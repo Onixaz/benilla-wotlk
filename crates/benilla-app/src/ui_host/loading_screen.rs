@@ -228,7 +228,7 @@ pub(crate) struct LoadingScreen {
     entry_ui: Option<EntryUiBar>,
     /// Decoded backdrop art by BLP path.
     art_cache: HashMap<String, Handle<Image>>,
-    /// The dismiss took the tip down, for [`crate::glue::game_tip::drop_dismissed_tip`].
+    /// The dismiss took the tip down, for [`crate::ui_host::game_tip::drop_dismissed_tip`].
     pub(crate) tip_dropped: bool,
 
     /// `Time::elapsed_secs` at the last raise and at the last wait log line.
@@ -663,7 +663,7 @@ impl TransferRaise<'_, '_> {
 /// loads behind it and the login goes, held across the server's character load. The tip is picked
 /// ahead of this raise alone: the reference's setter has one caller, in the same call.
 pub(crate) fn raise_for_entry(world: &mut World) {
-    crate::glue::game_tip::pick_for_entry(world);
+    crate::ui_host::game_tip::pick_for_entry(world);
     let map = world
         .get_resource::<benilla_session::char_select::Roster>()
         .and_then(|r| r.pending_map());
@@ -1097,7 +1097,7 @@ pub(crate) fn paint_loading_screen(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     bar: Option<Res<LoadingBar>>,
     ship: Option<Res<ShipRouteData>>,
-    mut tips: ResMut<crate::glue::game_tip::GameTips>,
+    mut tips: ResMut<crate::ui_host::game_tip::GameTips>,
     atlas: Option<Res<crate::ui_host::text::UiFontAtlas>>,
     mut quads: ResMut<UiQuads>,
 ) {
@@ -1479,7 +1479,7 @@ mod tests {
             return;
         };
         let sheet = atlas.image();
-        let mut tips = crate::glue::game_tip::GameTips::default();
+        let mut tips = crate::ui_host::game_tip::GameTips::default();
         tips.set_shown_for_test(Some("|cffffd100Tip:|r Talk to the innkeeper.\r\n"));
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);

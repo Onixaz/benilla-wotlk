@@ -326,7 +326,7 @@ impl GuildState {
                     .to_string()
             },
             |class| {
-                crate::frames::unit::class_names(class)
+                crate::runtime::locale_names::class_names(class)
                     .map(|(name, _)| name.to_string())
                     .unwrap_or_default()
             },

@@ -1,6 +1,6 @@
 //! The cover-input wall: every input channel the workspace names must carry a verdict in
-//! [`VERDICTS`], because the loading cover (`glue/loading_screen/input.rs`) swallows input at the
-//! source only for the channels it names.
+//! [`VERDICTS`], because the loading cover (`ui_host/loading_screen/input.rs`) swallows input at
+//! the source only for the channels it names.
 //!
 //! - `Swallowed`: the cover empties it; the name must appear in the gate's source.
 //! - `Open`: deliberately not swallowed, with the reason.
@@ -126,7 +126,7 @@ const VERDICTS: &[(&str, Verdict)] = &[
 ];
 
 /// The gate's source, which every `Swallowed` row must name.
-const GATE: &str = "crates/benilla-app/src/glue/loading_screen/input.rs";
+const GATE: &str = "crates/benilla-app/src/ui_host/loading_screen/input.rs";
 
 /// Prelude re-exports, scanned for by bare identifier since no `bevy::input::` path names them.
 const PRELUDE_INPUT_NAMES: &[&str] = &[

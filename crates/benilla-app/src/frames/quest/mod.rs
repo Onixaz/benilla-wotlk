@@ -1663,7 +1663,7 @@ mod tests {
             let mut at_call = None;
             crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 s.run("AcceptQuest()").unwrap();
-                at_call = crate::ui_host::script::live::interact_target();
+                at_call = crate::frames::lua_api::live::interact_target();
             });
             assert!(!app.world().non_send_resource::<QuestGiver>().is_open());
             assert_eq!(

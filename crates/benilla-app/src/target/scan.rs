@@ -691,7 +691,7 @@ impl SetterHead {
 #[derive(SystemParam)]
 pub(crate) struct SetterInputs<'w, 's> {
     pets: Option<Res<'w, crate::frames::pet::PetList>>,
-    reload: Option<Res<'w, crate::ui_host::script::ReloadEntry>>,
+    reload: Option<Res<'w, crate::frames::lifecycle::ReloadEntry>>,
     own: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
     targeting: Option<Res<'w, crate::spell::SpellTargeting>>,
     factions: Option<Res<'w, Factions>>,

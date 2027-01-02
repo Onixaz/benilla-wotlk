@@ -1095,9 +1095,9 @@ pub(crate) fn fire_cvar_changes(
 const OUTBOX_KEEP: usize = 256;
 
 /// Fold the dying VM's last writes into the registry. Called from
-/// [`crate::ui_host::script::end_ui_session`] after the shutdown events (a `PLAYER_LOGOUT` handler
-/// may `SetCVar`, and the reference keeps that write, made in its call) and before the VM is
-/// replaced. The observers fire here.
+/// [`crate::frames::lifecycle::end_ui_session`] after the shutdown events (a `PLAYER_LOGOUT`
+/// handler may `SetCVar`, and the reference keeps that write, made in its call) and before the VM
+/// is replaced. The observers fire here.
 pub(crate) fn fold_dying_vm_cvars(world: &mut World) {
     // No registry: a test or stripped world without the plugin.
     if !world.contains_resource::<Cvars>() {
@@ -2370,13 +2370,13 @@ mod tests {
             .init_resource::<crate::runtime::perf::FpsJournalSetting>()
             .init_resource::<crate::runtime::fps_limit::FrameCaps>()
             .init_resource::<crate::ui_host::text_filter::TextFilterSwitches>()
-            .init_resource::<crate::glue::game_tip::GameTipSetting>()
+            .init_resource::<crate::ui_host::game_tip::GameTipSetting>()
             .add_plugins(CvarPlugin)
             // The calls a test's chunk made where no `World` was lent, which the fixture recorded,
             // each through the in-call applier with the `World` lent; its lend seeds the VM.
             .add_systems(
                 Update,
-                crate::ui_host::script_calls::apply_recorded_calls.before(CvarSync),
+                crate::frames::lua_api::calls::apply_recorded_calls.before(CvarSync),
             );
         for observer in ALL_OBSERVERS {
             observer(&mut app);
@@ -2419,7 +2419,7 @@ mod tests {
             app.add_observer(crate::units::nameplates::on_cvar);
         },
         |app| {
-            app.add_observer(crate::glue::game_tip::on_cvar);
+            app.add_observer(crate::ui_host::game_tip::on_cvar);
         },
         |app| {
             app.add_observer(crate::ui_host::text_filter::on_cvar);
@@ -2507,7 +2507,7 @@ mod tests {
         app.update();
         // Enter World writes the row (`0x4d9d82`) and saves (`0x4d9ed8`) inside its call, ahead of
         // the next frame.
-        crate::ui_host::script::glue_mgr::enter_world_at(app.world_mut(), roster(), 2);
+        crate::glue::glue_mgr::enter_world_at(app.world_mut(), roster(), 2);
         assert_eq!(
             res::<Roster>(&app).pending_pick,
             Some(3),

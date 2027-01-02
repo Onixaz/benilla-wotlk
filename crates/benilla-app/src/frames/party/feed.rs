@@ -195,7 +195,7 @@ pub(super) fn raid_roster_row(
                ninth: bool,
                class_byte: Option<u8>,
                roles: u8| {
-        let class = class_byte.and_then(crate::frames::unit::class_names);
+        let class = class_byte.and_then(crate::runtime::locale_names::class_names);
         RaidMemberInfo {
             name,
             guid,
@@ -409,10 +409,10 @@ pub(crate) fn unheld_arena_opponent_state(
 ) -> UnitState {
     let stats = Some(stats);
     let (race, class, gender) = names.player_traits(guid).unwrap_or((0, 0, 0));
-    let (class_name, class_file) = crate::frames::unit::class_names(class)
+    let (class_name, class_file) = crate::runtime::locale_names::class_names(class)
         .map(|(n, f)| (Some(n.to_string()), Some(f.to_string())))
         .unwrap_or((None, None));
-    let (race_name, race_file) = crate::frames::unit::race_names(race)
+    let (race_name, race_file) = crate::runtime::locale_names::race_names(race)
         .map(|(n, f)| (Some(n.to_string()), Some(f.to_string())))
         .unwrap_or((None, None));
     UnitState {
@@ -2539,15 +2539,15 @@ mod tests {
             let mut world = World::new();
             let (tx, rx) = crossbeam_channel::unbounded();
             world.insert_resource(NetCommands(tx));
-            world.init_resource::<crate::ui_host::script::LeavingWorldArmed>();
-            world.init_resource::<Messages<crate::ui_host::script::WorldLeaveSweepMessage>>();
+            world.init_resource::<crate::frames::lifecycle::LeavingWorldArmed>();
+            world.init_resource::<Messages<crate::frames::lifecycle::WorldLeaveSweepMessage>>();
             world
-                .resource_mut::<crate::ui_host::script::LeavingWorldArmed>()
+                .resource_mut::<crate::frames::lifecycle::LeavingWorldArmed>()
                 .arm();
             if held {
                 world.spawn((SelfPlayer, Guid(ME)));
             }
-            assert!(crate::ui_host::script::run_leave_world_sweep(&mut world));
+            assert!(crate::frames::lifecycle::run_leave_world_sweep(&mut world));
             // The trade part's cancels (`0x528d05`) go out ahead of the party's.
             let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
             let mut want = vec![format!("{:?}", ClientCommand::CancelTrade); 2];

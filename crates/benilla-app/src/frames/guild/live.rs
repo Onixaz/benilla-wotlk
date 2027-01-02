@@ -67,7 +67,7 @@ impl GuildLive<'_, '_> {
         let Some(m) = guild.members.get(index as usize) else {
             return Some(None);
         };
-        let class = crate::frames::unit::class_names_of(m.class, Some(m.gender));
+        let class = crate::runtime::locale_names::class_names_of(m.class, Some(m.gender));
         Some(Some(GuildMember {
             guid: m.guid,
             name: m.name.clone(),

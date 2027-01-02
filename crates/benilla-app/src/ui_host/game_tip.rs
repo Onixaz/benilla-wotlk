@@ -260,9 +260,9 @@ impl Plugin for GameTipPlugin {
             .add_systems(
                 PostUpdate,
                 drop_dismissed_tip
-                    .in_set(crate::glue::loading_screen::LoadingCoverLayer)
-                    .after(crate::glue::loading_screen::drive_loading_screen)
-                    .before(crate::glue::loading_screen::paint_loading_screen),
+                    .in_set(crate::ui_host::loading_screen::LoadingCoverLayer)
+                    .after(crate::ui_host::loading_screen::drive_loading_screen)
+                    .before(crate::ui_host::loading_screen::paint_loading_screen),
             );
     }
 }
@@ -299,7 +299,7 @@ pub(crate) fn pick_for_entry(world: &mut World) {
 
 /// The dismiss takes its screen's tip with it.
 pub(crate) fn drop_dismissed_tip(
-    mut screen: ResMut<crate::glue::loading_screen::LoadingScreen>,
+    mut screen: ResMut<crate::ui_host::loading_screen::LoadingScreen>,
     mut tips: ResMut<GameTips>,
 ) {
     if screen.tip_dropped {
@@ -508,13 +508,13 @@ mod tests {
         app.init_resource::<crate::runtime::cvars::Cvars>();
         app.init_resource::<GameTipSetting>();
         app.insert_resource(tips(&["|cffffd100Tip:|r Talk to the innkeeper.\r\n"]));
-        app.init_resource::<crate::glue::loading_screen::LoadingScreen>();
+        app.init_resource::<crate::ui_host::loading_screen::LoadingScreen>();
         app.add_systems(Update, drop_dismissed_tip);
         // A dismiss just ahead of the entry, whose mark the entry's own tip outlives.
         app.world_mut()
-            .resource_mut::<crate::glue::loading_screen::LoadingScreen>()
+            .resource_mut::<crate::ui_host::loading_screen::LoadingScreen>()
             .tip_dropped = true;
-        crate::glue::loading_screen::raise_for_entry(app.world_mut());
+        crate::ui_host::loading_screen::raise_for_entry(app.world_mut());
         let shown = |app: &App| {
             app.world()
                 .resource::<GameTips>()
@@ -535,7 +535,7 @@ mod tests {
         app.update();
         assert!(shown(&app).is_some());
         app.world_mut()
-            .resource_mut::<crate::glue::loading_screen::LoadingScreen>()
+            .resource_mut::<crate::ui_host::loading_screen::LoadingScreen>()
             .tip_dropped = true;
         app.update();
         assert_eq!(shown(&app), None);

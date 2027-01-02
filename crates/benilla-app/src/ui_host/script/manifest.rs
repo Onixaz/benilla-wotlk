@@ -15,7 +15,7 @@ pub(super) const LAYER_MANIFEST: &str = "layer.toc";
 
 /// Whether this run loads the layer: always in a player build; a dev build boots the stock UI
 /// alone under `WOW_STOCK_UI=1`.
-pub(super) fn layer_enabled() -> bool {
+pub(crate) fn layer_enabled() -> bool {
     layer_enabled_by(
         crate::runtime::run_mode::dev_affordances(),
         std::env::var("WOW_STOCK_UI").ok().as_deref(),
@@ -111,7 +111,7 @@ end
 /// call in between. `PLAYER_LOGIN` fires inside it only on `/reloadui`; a fresh login fires it from
 /// the player's create, a cascade with its own scope. The stock `TargetFrame_OnHide` at load is one
 /// sound it swallows.
-pub(super) fn silenced_ui_load<S: std::borrow::Borrow<UiScript>, R>(
+pub(crate) fn silenced_ui_load<S: std::borrow::Borrow<UiScript>, R>(
     script: &mut S,
     body: impl FnOnce(&mut S) -> R,
 ) -> R {
@@ -157,7 +157,7 @@ pub(crate) fn load_default_ui(script: &UiScript) -> Vec<String> {
 /// Deviation: no `FrameXML.toc` signature check, where the UI init loads on a failed one and then
 /// quits, because the check verifies Blizzard's signature with a key carried in the client binary,
 /// which benilla does not ship, and a modified interface file is loaded rather than refused.
-pub(super) fn load_core(script: &UiScript) -> Vec<String> {
+pub(crate) fn load_core(script: &UiScript) -> Vec<String> {
     match CoreLoad::begin(script) {
         Err(failures) => failures,
         Ok(mut core) => {

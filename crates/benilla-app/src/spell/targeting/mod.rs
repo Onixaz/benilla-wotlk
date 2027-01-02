@@ -2054,7 +2054,7 @@ mod tests {
     /// The right press stops the cursor and signals inside its step, before any later system.
     #[test]
     fn the_right_press_signals_the_stop_inside_its_step() {
-        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(
             &["CURRENT_SPELL_CAST_CHANGED"],
             "SpellIsTargeting()",
         );

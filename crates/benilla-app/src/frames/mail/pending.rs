@@ -295,7 +295,7 @@ mod tests {
     /// any later system runs.
     #[test]
     fn a_senders_landing_signals_before_the_next_mail_time_lands() {
-        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(
             &["UPDATE_PENDING_MAIL"],
             "HasNewMail()",
         );

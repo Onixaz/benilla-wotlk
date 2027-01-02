@@ -93,6 +93,53 @@ pub(crate) fn creature_type(id: u32) -> Option<&'static str> {
     single(&NAMES.get()?.creature_types, id)
 }
 
+/// The race id to `UnitRace`'s display name (`0x71a4b0`) and `raceFile` token (`"Scourge"`,
+/// `"NightElf"`); the display name is also what `$R`/`$r` expand to.
+pub(crate) fn race_names(race: u8) -> Option<(&'static str, &'static str)> {
+    race_names_of(race, None)
+}
+
+/// [`race_names`] for a known sex, whose own name the reference picks (`0x715970`).
+pub(crate) fn race_names_of(race: u8, sex: Option<u8>) -> Option<(&'static str, &'static str)> {
+    let (english, file) = match race {
+        1 => ("Human", "Human"),
+        2 => ("Orc", "Orc"),
+        3 => ("Dwarf", "Dwarf"),
+        4 => ("Night Elf", "NightElf"),
+        5 => ("Undead", "Scourge"),
+        6 => ("Tauren", "Tauren"),
+        7 => ("Gnome", "Gnome"),
+        8 => ("Troll", "Troll"),
+        10 => ("Blood Elf", "BloodElf"),
+        11 => ("Draenei", "Draenei"),
+        _ => return None,
+    };
+    Some((self::race(race, sex).unwrap_or(english), file))
+}
+
+/// The class id to `UnitClass`'s display name (`0x71a590`) and uppercase `classFileName`.
+pub(crate) fn class_names(class: u8) -> Option<(&'static str, &'static str)> {
+    class_names_of(class, None)
+}
+
+/// [`class_names`] for a known sex, whose own name the reference picks (`0x7159e0`).
+pub(crate) fn class_names_of(class: u8, sex: Option<u8>) -> Option<(&'static str, &'static str)> {
+    let (english, file) = match class {
+        1 => ("Warrior", "WARRIOR"),
+        2 => ("Paladin", "PALADIN"),
+        3 => ("Hunter", "HUNTER"),
+        4 => ("Rogue", "ROGUE"),
+        5 => ("Priest", "PRIEST"),
+        6 => ("Death Knight", "DEATHKNIGHT"),
+        7 => ("Shaman", "SHAMAN"),
+        8 => ("Mage", "MAGE"),
+        9 => ("Warlock", "WARLOCK"),
+        11 => ("Druid", "DRUID"),
+        _ => return None,
+    };
+    Some((self::class(class, sex).unwrap_or(english), file))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

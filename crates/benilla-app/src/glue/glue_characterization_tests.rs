@@ -530,7 +530,7 @@ fn a_verb_called_while_the_glue_vm_installs_acts_in_its_call() {
     world.insert_resource(super::tests::accepted());
     world.init_resource::<Messages<GlueLogin>>();
     crate::sound::glue_music_rig(&mut world);
-    crate::ui_host::script::setup_script(&mut world);
+    crate::frames::lifecycle::setup_script(&mut world);
     let (taken, track) = crate::sound::glue_music_taken(&mut world);
     assert!(
         taken

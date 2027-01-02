@@ -9,8 +9,9 @@ use benilla_ui::script::{DuelRequest, ScriptValue};
 use bevy::prelude::*;
 
 use crate::frames::action::{show_in_turn, Spells};
+use crate::frames::chat::LineArg;
 use crate::target::{NameMatch, PlayerLookup};
-use crate::ui_host::script::live::{LineArg, UiEvents};
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::NameCache;
 use benilla_session::net::{ClientCommand, NetCommands};
 use benilla_ui::frames::action::errors::UiError;

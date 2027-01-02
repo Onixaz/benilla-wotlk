@@ -1,6 +1,6 @@
 //! The app's lifecycle state ([`ClientState`]) and the roster under the stock character screens:
 //! the parked IO thread emits the roster ([`CharListMessage`]), which a reconnect answers with
-//! the pending pick; the first pick is the stock screen's ([`crate::ui_host::script::glue_mgr`]).
+//! the pending pick; the first pick is the stock screen's ([`crate::glue::glue_mgr`]).
 
 use benilla_session::char_select::{
     enter_on_commit, publish_world_live, ClientState, InWorldGated, RealmEntrySet, Roster,
@@ -81,7 +81,7 @@ fn apply_roster_policy(
             continue;
         }
         if let Some(guid) = roster.pending_pick {
-            commands.queue(crate::glue::loading_screen::raise_for_entry);
+            commands.queue(crate::ui_host::loading_screen::raise_for_entry);
             commits.p1().write(WorldEntryCommitted { guid });
             entering = true;
         }
@@ -170,7 +170,7 @@ pub(crate) fn debug_logout_smoke(
                     info!("logout-smoke: re-entering the world as {name}");
                     // The glue's Enter World: the UI loads, then the login goes.
                     roster.pending_pick = Some(guid);
-                    ecs.queue(crate::glue::loading_screen::raise_for_entry);
+                    ecs.queue(crate::ui_host::loading_screen::raise_for_entry);
                     commits.write(WorldEntryCommitted { guid });
                     (*phase, *mark) = (4, now);
                 }

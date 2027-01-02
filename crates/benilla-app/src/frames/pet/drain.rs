@@ -371,7 +371,7 @@ impl PetPress<'_, '_> {
 /// (`0x5d4427`) before the send, the spell's own `StartRecovery*` pair into the pet's list. Answers
 /// whether the start was on hold and armed, which runs the usable update (`0x805ed1`) before the
 /// pet's cooldown flush (`0x805eda`), both as the press returns
-/// ([`crate::ui_host::script_calls::pet_press`]). The client-targeted and possessed presses start
+/// ([`crate::frames::lua_api::calls::pet_press`]). The client-targeted and possessed presses start
 /// it at their cast's send instead (the pending cast's send, `0x80ac90`).
 pub(super) fn arm_pet_gcd(
     bar: &mut PetBar,

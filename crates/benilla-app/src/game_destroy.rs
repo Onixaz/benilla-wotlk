@@ -41,17 +41,17 @@ pub(crate) fn destroy_game(world: &mut World, end: GameEnd) {
         info!("game: destroyed ({end:?})");
         destroy(world);
     }
-    crate::glue::loading_screen::disable(world);
+    crate::ui_host::loading_screen::disable(world);
     crate::glue::char_select::leave_character(world);
     let (state, screen) = end.screen();
     enter_state(world, state);
     // The refusal is the glue's state ahead of its screen, whose roster ask reads it (`0x4066a0`,
     // `0x4d95c0`).
     if let GameEnd::LoginRefused(result) = end {
-        crate::ui_host::script::glue_mgr::character_login_refused(world, result);
+        crate::glue::glue_mgr::character_login_refused(world, result);
     }
     if up {
-        crate::ui_host::script::resume_glue(world, screen);
+        crate::frames::lifecycle::resume_glue(world, screen);
     }
 }
 
@@ -59,7 +59,7 @@ pub(crate) fn destroy_game(world: &mut World, end: GameEnd) {
 /// world over another: the entry that follows destroys the kept game first.
 pub(crate) fn destroy_kept_game(world: &mut World) {
     destroy(world);
-    crate::ui_host::script::resume_glue(world, GlueScreen::Login);
+    crate::frames::lifecycle::resume_glue(world, GlueScreen::Login);
 }
 
 fn destroy(world: &mut World) {
@@ -68,7 +68,7 @@ fn destroy(world: &mut World) {
     // The screen effect clears (`0x406616`), then the map unloads.
     crate::sound::zone::clear_screen_effect(world);
     benilla_world::schedule::leave_world(world);
-    crate::ui_host::script::end_ui_session(world);
+    crate::frames::lifecycle::end_ui_session(world);
     shutdown_game_ui(world);
     // The zone sounds' shutdown takes their idle off the list (`0x4c9bf6`), then the water sounds'
     // (`0x4d276f`); then every sound stops (`0x406650`).
@@ -206,7 +206,7 @@ pub(crate) mod tests {
             .entity_mut(us)
             .insert(benilla_session::net::SelfPlayer);
         world
-            .resource_mut::<crate::ui_host::script::LeavingWorldArmed>()
+            .resource_mut::<crate::frames::lifecycle::LeavingWorldArmed>()
             .arm();
         crate::ui_host::script::live::with_live_world(world, |s| {
             s.run(

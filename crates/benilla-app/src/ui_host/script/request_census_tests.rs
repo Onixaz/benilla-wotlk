@@ -30,7 +30,7 @@ const NOT_REQUESTS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "run_glue_scan_tick",
-        "ui_host/script/glue_mgr.rs",
+        "glue/glue_mgr.rs",
         "drive_glue_mgr",
         "no request: the Scan.dll check's end, which 12340 polls from the glue idle's state-14 arm (0x4db994, finished at 0x4db9a8) once the verb started the scan's thread (0x4e5e5d)",
     ),
@@ -42,13 +42,13 @@ const NOT_REQUESTS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "take_calendar",
-        "ui_host/script/lifecycle.rs",
+        "frames/lifecycle.rs",
         "run_pending_reload",
         "no request: the calendar state carried across the reload into the next VM",
     ),
     (
         "take_currency_folds",
-        "ui_host/script/lifecycle.rs",
+        "frames/lifecycle.rs",
         "run_pending_reload",
         "no request: the currency list's folds carried across the reload into the next VM",
     ),
@@ -78,7 +78,7 @@ const NOT_REQUESTS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "take_player_login_armed",
-        "ui_host/script/lifecycle.rs",
+        "frames/lifecycle.rs",
         "fire_armed_player_login",
         "no request: the UI load's own one-shot PLAYER_LOGIN latch (0x528193), read when the load ends",
     ),

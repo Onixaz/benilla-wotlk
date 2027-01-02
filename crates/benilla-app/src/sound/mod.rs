@@ -230,11 +230,11 @@ impl Default for SoundConfig {
 /// The one-frame lag behind the raise is what keeps the enter-world click audible.
 fn feed_world_hold(
     mut config: ResMut<SoundConfig>,
-    screen: Res<crate::glue::loading_screen::LoadingScreen>,
+    screen: Res<crate::ui_host::loading_screen::LoadingScreen>,
     zone: Option<NonSendMut<crate::sound::zone::ZoneAudio>>,
     slots: Option<ResMut<crate::sound::zone_slots::ZoneSoundSlots>>,
     time: Res<Time>,
-    movie: Option<Res<crate::frames::movie::MoviePlaying>>,
+    movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
 ) {
     let hold = screen.covering();
     if config.world_hold != hold {

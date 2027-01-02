@@ -14,7 +14,7 @@ pub(super) fn item_link(color: &str, item_id: u32, name: &str) -> String {
     format!("|c{color}|Hitem:{item_id}:0:0:0:0:0:0:0:0|h[{name}]|h|r")
 }
 
-/// A roster with a pending pick, for [`super::seat_from_roster`] itself to seat.
+/// A roster with a pending pick, for [`crate::frames::lifecycle::seat_from_roster`] itself to seat.
 pub(super) fn roster() -> benilla_session::char_select::Roster {
     let row = benilla_protocol::Character {
         guid: 7,
@@ -94,7 +94,8 @@ pub(super) fn seat(
     // 12 (`Bagnon/components/item.lua:562`).
     s.set_auction_item_classes(crate::dev::addon_harness::auction_item_classes());
     s.set_video_caps(crate::runtime::video::video_caps());
-    let player = super::seat_from_roster(&roster()).expect("a pending pick seats a player");
+    let player = crate::frames::lifecycle::seat_from_roster(&roster())
+        .expect("a pending pick seats a player");
     // The roster row goes in ahead of the UI load, as the app seats it: a `"player"` push with a
     // name also seeds the player record, so `UnitName("player")` answers at addon file scope.
     s.set_unit("player", Some(player.clone()));

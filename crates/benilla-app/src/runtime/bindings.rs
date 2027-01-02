@@ -411,7 +411,7 @@ pub(crate) struct DispatchInputs<'w, 's> {
     dispatch: ResMut<'w, BindingDispatch>,
     state: ResMut<'w, BindingsState>,
     focus_lost: MessageReader<'w, 's, bevy::input::keyboard::KeyboardFocusLost>,
-    cover: Option<Res<'w, crate::glue::loading_screen::LoadingScreen>>,
+    cover: Option<Res<'w, crate::ui_host::loading_screen::LoadingScreen>>,
     // The clock read as the pass takes each event, stored as its time (`0x868d77`, `0xb499a4`).
     clock: crate::runtime::async_clock::AsyncClock<'w>,
     event_time: ResMut<'w, crate::runtime::async_clock::InputEventTime>,
@@ -3257,7 +3257,7 @@ mod tests {
             "el",
             "relative mode moves the focus to the world frame"
         );
-        app.insert_resource(crate::glue::loading_screen::LoadingScreen::test_covering());
+        app.insert_resource(crate::ui_host::loading_screen::LoadingScreen::test_covering());
         app.update();
         assert!(!crate::player::mover_sync::mouse_bits(app.world()));
         tick(&mut app);

@@ -30,6 +30,7 @@ impl Plugin for UiStablePlugin {
             PostUpdate,
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
             sync_stable_booth
+                .in_set(crate::ui_host::portrait::PaneFeed)
                 .in_set(crate::game_loop::RenderStep::UiRender)
                 .run_if(crate::ui_host::script::ingame_ui_up)
                 // Gated: the read looks the pane up by name; one more run after the close empties it.

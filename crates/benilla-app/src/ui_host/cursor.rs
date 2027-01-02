@@ -268,7 +268,7 @@ pub(crate) fn write_world_cursor(world: &mut World) {
         .expect("the world frame's cursor write runs");
     // Under the cover the park holds the arrow, so a write there is no change of mode.
     let covered = world
-        .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+        .get_resource::<crate::ui_host::loading_screen::LoadingScreen>()
         .is_some_and(|s| s.covering());
     if !covered && shown(world) != before {
         crate::ui_host::script::safe_world::raise(world, "CURSOR_UPDATE", Vec::new());
@@ -316,7 +316,7 @@ fn write_world_cursor_cell(
 /// calls (#1929).
 fn park_displayed_cursor(world: &mut World) {
     let covering = world
-        .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+        .get_resource::<crate::ui_host::loading_screen::LoadingScreen>()
         .is_some_and(|s| s.covering());
     if !covering && world.contains_non_send::<benilla_ui::script::UiScript>() {
         return;
@@ -334,6 +334,11 @@ fn park_displayed_cursor(world: &mut World) {
     other::refresh_cursor_art(world, arrow, None);
 }
 
+/// The cursor's writes in the world frame's layer update, which the object track (`0x4fa329`)
+/// follows.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct WorldCursorSet;
+
 pub(crate) struct CursorPlugin;
 
 impl Plugin for CursorPlugin {
@@ -345,8 +350,8 @@ impl Plugin for CursorPlugin {
             .add_systems(
                 crate::game_loop::WorldFrameWork,
                 write_world_cursor
-                    .after(crate::target::WorldPick)
-                    .before(crate::frames::tooltip::MouseoverTrackSet),
+                    .in_set(WorldCursorSet)
+                    .after(crate::target::WorldPick),
             );
         #[cfg(target_os = "macos")]
         app.add_systems(Startup, macos::setup.after(AssetSet::Open))
@@ -374,8 +379,8 @@ impl Plugin for CursorPlugin {
             .add_systems(
                 crate::game_loop::WorldFrameWork,
                 other::drive
+                    .in_set(WorldCursorSet)
                     .after(write_world_cursor)
-                    .before(crate::frames::tooltip::MouseoverTrackSet)
                     .run_if(resource_exists::<crate::runtime::video::VideoConfig>),
             )
             .add_systems(
@@ -536,7 +541,7 @@ mod other {
             }
         };
         let covered = world
-            .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+            .get_resource::<crate::ui_host::loading_screen::LoadingScreen>()
             .is_some_and(|s| s.covering());
         let icon = if covered { None } else { icon };
         // A hardware/software flip re-sends whatever is showing.
@@ -698,7 +703,7 @@ mod other {
             .get_resource::<super::DisplayedCursor>()
             .map_or_default(|d| d.0);
         let covered = world
-            .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+            .get_resource::<crate::ui_host::loading_screen::LoadingScreen>()
             .is_some_and(|s| s.covering());
         let icon = world
             .get_non_send_resource::<benilla_ui::script::UiScript>()
@@ -733,7 +738,7 @@ mod other {
     pub(super) fn place_software_cursor(
         video: Res<crate::runtime::video::VideoConfig>,
         cursor: Option<Res<SoftwareCursor>>,
-        covered: Option<Res<crate::glue::loading_screen::input::CoveredPointer>>,
+        covered: Option<Res<crate::ui_host::loading_screen::input::CoveredPointer>>,
         window: Option<Single<(&Window, &bevy::window::CursorOptions), With<PrimaryWindow>>>,
         mut quads: ResMut<crate::ui_host::pass::UiQuads>,
     ) {
@@ -830,10 +835,10 @@ mod macos {
         script: Option<NonSend<benilla_ui::script::UiScript>>,
         mut world_assets: Option<ResMut<WorldAssets>>,
         mode: Res<super::DisplayedCursor>,
-        screen: Res<crate::glue::loading_screen::LoadingScreen>,
+        screen: Res<crate::ui_host::loading_screen::LoadingScreen>,
         rig: Res<CameraControl>,
         cinematic: Option<Res<crate::game_world::cinematic::Cinematic>>,
-        movie: Option<Res<crate::frames::movie::MoviePlaying>>,
+        movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
         mut focus: MessageReader<bevy::window::WindowFocused>,
         // The `Local`s below remember OS state, which outlives the VM, so none is a
         // [`crate::ui_host::script::VmMemo`].
@@ -1019,9 +1024,9 @@ mod tests {
         app.insert_non_send_resource(script);
         app.init_resource::<CursorRestore>();
         app.insert_resource(if covered {
-            crate::glue::loading_screen::LoadingScreen::test_covering()
+            crate::ui_host::loading_screen::LoadingScreen::test_covering()
         } else {
-            crate::glue::loading_screen::LoadingScreen::default()
+            crate::ui_host::loading_screen::LoadingScreen::default()
         });
         app.insert_resource(world);
         app.insert_resource(crate::ui_host::script::PointerOverUi(over_ui));
@@ -1123,7 +1128,7 @@ mod tests {
         });
         app.insert_resource(attack);
         app.insert_resource(crate::ui_host::script::PointerOverUi(false));
-        app.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+        app.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.add_plugins(CursorPlugin);
         app.update();
@@ -1172,7 +1177,7 @@ mod tests {
             hw_cursor: false,
             ..default()
         });
-        app.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+        app.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         let point = app
             .world_mut()
@@ -1636,7 +1641,7 @@ mod tests {
         app.init_resource::<DisplayedCursor>();
         app.init_resource::<CursorRestore>();
         app.init_resource::<crate::spell::SpellTargeting>();
-        app.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+        app.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
         app.insert_resource(crate::ui_host::script::PointerOverUi(false));
         app.insert_resource(WorldCursor::default());
         fn run(app: &mut App, lua: &str) {
@@ -1737,7 +1742,7 @@ mod tests {
             }),
         );
         app.insert_non_send_resource(script);
-        app.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+        app.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
         app.insert_resource(CAST_GREY);
         app.insert_resource(crate::ui_host::script::PointerOverUi(true));
         app.insert_resource(DisplayedCursor(CAST_GREY));

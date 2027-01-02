@@ -206,12 +206,12 @@ mod tests {
     /// the next one waits out the four seconds, and a landed swing ends it.
     #[test]
     fn the_line_shows_in_our_players_pre_animate_every_four_seconds() {
-        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(
             &["UI_ERROR_MESSAGE"],
             "(...)",
         );
         rig.lua("ERR_BADATTACKFACING = 'facing'");
-        let frame = |rig: &mut crate::ui_host::script_calls::raise_step_tests::RaiseRig,
+        let frame = |rig: &mut crate::frames::lua_api::calls::raise_step_tests::RaiseRig,
                      secs: f32| {
             rig.advance(secs);
             show_swing_refusal(rig.world());

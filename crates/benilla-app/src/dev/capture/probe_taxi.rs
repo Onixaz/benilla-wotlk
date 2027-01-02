@@ -45,7 +45,7 @@ impl Plugin for ProbeTaxiPlugin {
                 // After winit's input pass and the loading cover's input swallow.
                 hold_w_post_land
                     .after(bevy::input::InputSystems)
-                    .after(crate::glue::loading_screen::CoverInput),
+                    .after(crate::ui_host::loading_screen::CoverInput),
             );
     }
 }

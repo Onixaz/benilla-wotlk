@@ -802,7 +802,7 @@ pub(crate) fn leave_world(world: &mut World) {
 /// The game UI's world leave's encounter part (`0x528db4` -> `0x5edb10`): outside a `/reload` (`[0xbd0790]`, `0x5edb17`) the boss slots are dropped with no event (`0x5edb3e`-`0x5edb52`), in the leave's turn.
 pub(crate) fn encounter_leave_world(world: &mut World) {
     if world
-        .get_resource::<crate::ui_host::script::ReloadEntry>()
+        .get_resource::<crate::frames::lifecycle::ReloadEntry>()
         .is_some_and(|r| r.0)
     {
         return;
@@ -821,7 +821,7 @@ pub(crate) fn encounter_leave_world(world: &mut World) {
 /// The UI world entry's encounter part (`0x5282b2` -> `0x5eded0`): outside a `/reload` (`[0xbd0790]`) the packet's handler is registered again (`0x5edee5`).
 pub(crate) fn encounter_enter_world(world: &mut World) {
     if world
-        .get_resource::<crate::ui_host::script::ReloadEntry>()
+        .get_resource::<crate::frames::lifecycle::ReloadEntry>()
         .is_some_and(|r| r.0)
     {
         return;

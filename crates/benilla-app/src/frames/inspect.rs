@@ -391,83 +391,9 @@ fn on_inspect_talents(In(ev): In<SessionEvent>, world: &mut World) {
     }
 }
 
-/// The inspect pane as the model frame draws it on every frame render (`0x960240`): the unit its
-/// `SetUnit` stored (`InspectPaperDollFrame.lua:64`) and its facing. Rendering, no event.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct InspectPane<'w> {
-    script: Option<NonSend<'w, benilla_ui::script::UiScript>>,
-    index: Res<'w, GuidIndex>,
-}
-
-impl InspectPane<'_> {
-    /// The pane's unit and yaw; the stock `Model_OnLoad`'s 0.61 before the pane exists.
-    pub(crate) fn unit_and_yaw(&self) -> (Option<Entity>, f32) {
-        let pane = self
-            .script
-            .as_deref()
-            .and_then(|s| s.model_pane("InspectModelFrame"));
-        pane_unit_and_yaw(pane.as_ref(), &self.index)
-    }
-}
-
-/// The pane draws the copy of the unit `SetUnit` stored (`[+0x368]`, `0x5977f3`; copied at
-/// `0x597828`, `0x5978ab`, `0x597b3b`), never its token resolved again: a raid member the raid
-/// menu's Inspect names (`raidN`) as well as a target or a party member, and the same unit after
-/// the token has moved on.
-fn pane_unit_and_yaw(
-    pane: Option<&benilla_ui::widget::ModelState>,
-    index: &GuidIndex,
-) -> (Option<Entity>, f32) {
-    let Some(pane) = pane else {
-        return (None, 0.61);
-    };
-    let unit = pane.unit_guid.and_then(|guid| index.0.get(&guid).copied());
-    (unit, pane.facing)
-}
-
 #[cfg(test)]
 mod leave_tests {
     use super::*;
-
-    /// The inspect pane draws the unit its `SetUnit` stored (`0x5977f3`), whatever the token: a
-    /// raid member, a token that names another unit by now, and nothing with none stored; before
-    /// the pane exists, the stock facing 0.61.
-    #[test]
-    fn the_inspect_pane_draws_the_unit_its_set_unit_stored() {
-        let mut world = World::new();
-        let (member, other) = (world.spawn_empty().id(), world.spawn_empty().id());
-        let index = GuidIndex(std::collections::HashMap::from([
-            (0x77, member),
-            (0x88, other),
-        ]));
-        let pane = |unit: &str, guid: Option<u64>| benilla_ui::widget::ModelState {
-            unit: Some(unit.to_string()),
-            unit_guid: guid,
-            facing: 0.4,
-            ..Default::default()
-        };
-        assert_eq!(
-            pane_unit_and_yaw(Some(&pane("raid3", Some(0x77))), &index),
-            (Some(member), 0.4),
-            "a raid member"
-        );
-        assert_eq!(
-            pane_unit_and_yaw(Some(&pane("target", Some(0x77))), &index).0,
-            Some(member),
-            "the stored unit, not the target's new one"
-        );
-        assert_eq!(
-            pane_unit_and_yaw(Some(&pane("target", None)), &index).0,
-            None,
-            "nothing stored"
-        );
-        assert_eq!(
-            pane_unit_and_yaw(Some(&pane("raid3", Some(0x99))), &index).0,
-            None,
-            "a stored unit out of view"
-        );
-        assert_eq!(pane_unit_and_yaw(None, &index), (None, 0.61));
-    }
 
     /// `0x758e50`: a slot with no record paints the `Item.dbc` row's art, the record's once it
     /// lands, and with neither no icon (`0x5e9d34`).
@@ -568,7 +494,7 @@ mod leave_tests {
                 );
         };
         let view = |world: &mut World, f: &dyn Fn(&mut dyn LiveState) -> bool| {
-            crate::ui_host::script::live::with_world_view(world, |l| f(l))
+            crate::frames::lua_api::live::with_world_view(world, |l| f(l))
         };
         seed(&mut world);
         assert!(view(&mut world, &|l| l.notify_inspect(0x56)));
@@ -616,9 +542,9 @@ mod leave_tests {
                 ..Default::default()
             },
         );
-        crate::ui_host::script::live::with_world_view(&mut world, |l| l.notify_inspect(0x56));
+        crate::frames::lua_api::live::with_world_view(&mut world, |l| l.notify_inspect(0x56));
         assert!(world.resource::<InspectHonor>().latch, "the same target");
-        crate::ui_host::script::live::with_world_view(&mut world, |l| l.notify_inspect(0x57));
+        crate::frames::lua_api::live::with_world_view(&mut world, |l| l.notify_inspect(0x57));
         let h = world.resource::<InspectHonor>();
         assert!(!h.latch && !h.pending);
         assert_eq!(h.cells.today_hk, 7, "the cells stand");

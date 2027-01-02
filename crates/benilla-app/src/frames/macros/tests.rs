@@ -600,7 +600,7 @@ fn a_macro_file_binds_then_sorts_and_signals_the_bar_only_in_the_world() {
     use crate::runtime::account_data::store::{MACROS_ACCOUNT, MACROS_CHARACTER};
     use benilla_ui::frames::macros::run::BoundSpell;
     let mut world = macro_world(MacroState::default());
-    world.init_resource::<crate::ui_host::script::LeavingWorldArmed>();
+    world.init_resource::<crate::frames::lifecycle::LeavingWorldArmed>();
     let mut script = world.remove_non_send_resource::<UiScript>().unwrap();
     script
         .run(
@@ -626,7 +626,7 @@ fn a_macro_file_binds_then_sorts_and_signals_the_bar_only_in_the_world() {
     );
 
     world
-        .resource_mut::<crate::ui_host::script::LeavingWorldArmed>()
+        .resource_mut::<crate::frames::lifecycle::LeavingWorldArmed>()
         .arm();
     super::slot_loaded(&mut world, &mut script, MACROS_CHARACTER, b"");
     assert_eq!(

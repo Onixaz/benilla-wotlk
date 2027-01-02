@@ -165,7 +165,10 @@ impl AttackPress<'_, '_> {
                 |In(target): In<Option<u64>>,
                  mut press: AttackPress,
                  mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
-                    press.attack_at(target, &mut crate::ui_host::script_calls::StepSink(&mut ui))
+                    press.attack_at(
+                        target,
+                        &mut crate::frames::lua_api::calls::StepSink(&mut ui),
+                    )
                 },
                 target,
             ))

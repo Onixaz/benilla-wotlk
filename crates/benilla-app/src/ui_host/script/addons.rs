@@ -693,7 +693,7 @@ pub(crate) fn write_enable_state(identity: Option<&(String, String)>, rows: &[(S
 
 /// Write the current character's enable hash at shutdown, the reference's last step (after the
 /// saved-variables files), only when a verb changed it this session.
-pub(super) fn save_enable_state(script: &UiScript, identity: Option<&(String, String)>) {
+pub(crate) fn save_enable_state(script: &UiScript, identity: Option<&(String, String)>) {
     if let Some(rows) = script.take_addon_enable_rows() {
         write_enable_state(identity, &rows);
     }
@@ -705,7 +705,7 @@ pub(super) fn save_enable_state(script: &UiScript, identity: Option<&(String, St
 /// declares none, the per-character one from the realm-less folder too (`0xa1d7e8`). An addon that
 /// never loaded keeps its files. A name with a byte outside `[0-9A-Za-z_]` below `0x80` is not
 /// written (`0x5f57e1`).
-pub(super) fn save_addon_variables(script: &mut UiScript, identity: Option<&(String, String)>) {
+pub(crate) fn save_addon_variables(script: &mut UiScript, identity: Option<&(String, String)>) {
     let account = crate::runtime::local_state::addon_saved_account_dir();
     let character =
         identity.and_then(|(r, c)| crate::runtime::local_state::addon_saved_character_dir(r, c));
@@ -771,7 +771,7 @@ pub(super) fn save_addon_variables(script: &mut UiScript, identity: Option<&(Str
 /// Seat the glue VM's AddOn registry: every discovered addon, the realm's per-character lists the
 /// AddOns screen answers from (no character is logged in), and the array the server's
 /// `SMSG_ADDON_INFO` builds, when it has answered. Nothing loads.
-pub(super) fn register_for_glue(
+pub(crate) fn register_for_glue(
     script: &mut UiScript,
     realm: &str,
     roster: &[String],
@@ -789,7 +789,7 @@ pub(super) fn register_for_glue(
 }
 
 /// `SaveAddOns` on the glue (`0x4dcac0`): each dirty node's whole file, from its rows.
-pub(super) fn save_glue_addons(realm: &str, lists: &[benilla_ui::script::GlueAddonList]) {
+pub(crate) fn save_glue_addons(realm: &str, lists: &[benilla_ui::script::GlueAddonList]) {
     for list in lists {
         write_enable_state(
             Some(&(realm.to_string(), list.character.clone())),
@@ -2071,7 +2071,7 @@ mod tests {
         script.run("EventLog = {}").unwrap();
         let failures = load_bare(&mut script, None, &[], true);
         assert!(failures.is_empty(), "load errors: {failures:?}");
-        crate::ui_host::script::finish_ui_load(&mut script);
+        crate::frames::lifecycle::finish_ui_load(&mut script);
 
         assert_eq!(
             event_log(&script),
@@ -2985,7 +2985,7 @@ mod tests {
         let fresh = ("Realm".to_string(), "Fresh".to_string());
         let mut script = UiScript::new().unwrap();
         let _ = load_bare(&mut script, Some(&fresh), &[], true);
-        crate::ui_host::script::shutdown_ui_state(&mut script, Some(&fresh));
+        crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&fresh));
         assert!(
             !enable_state_path(Some(&fresh)).unwrap().exists(),
             "a login and logout with no toggle creates no AddOns file"
@@ -3006,7 +3006,7 @@ mod tests {
             let mut script = UiScript::new().unwrap();
             let _ = load_bare(&mut script, Some(&id), &[], true);
             script.run(lua).unwrap();
-            crate::ui_host::script::shutdown_ui_state(&mut script, Some(&id));
+            crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&id));
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
                 before,
@@ -3040,7 +3040,7 @@ mod tests {
             let _ = load_bare(&mut script, Some(&id), roster, true);
             let ran = script.eval::<bool>("return SharedRan == true").unwrap();
             script.run(lua).unwrap();
-            crate::ui_host::script::shutdown_ui_state(&mut script, Some(&id));
+            crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&id));
             ran
         };
         assert!(session("Alice", &roster, ""), "enabled by default");
@@ -3101,7 +3101,7 @@ mod tests {
         script
             .run("KeeperDB.count = 7 KeeperDB.note = 'hi' KeeperChar = 'mine'")
             .unwrap();
-        crate::ui_host::script::shutdown_ui_state(&mut script, Some(&id));
+        crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&id));
 
         // ── session two: a fresh VM reads them back ──
         let mut next = UiScript::new().unwrap();
@@ -3154,7 +3154,7 @@ mod tests {
         script
             .run("GramDB = { ['on'] = true, ['n'] = 2, ['s'] = 'a\\\"b', ['t'] = { 1 } } GramChar = 5")
             .unwrap();
-        crate::ui_host::script::shutdown_ui_state(&mut script, Some(&id));
+        crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&id));
 
         let account =
             std::fs::read_to_string(home.join("WTF/Account/TESTACCT/SavedVariables/Gram.lua"))
@@ -3266,7 +3266,7 @@ mod tests {
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
         let _ = load_bare(&mut script, Some(&id), &[], true);
-        crate::ui_host::script::shutdown_ui_state(&mut script, Some(&id));
+        crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&id));
 
         let written =
             std::fs::read_to_string(home.join("WTF/Account/TESTACCT/SavedVariables/Last.lua"))
@@ -3309,7 +3309,7 @@ mod tests {
         let id = ("Realm".to_string(), "Char".to_string());
         let mut script = UiScript::new().unwrap();
         let _ = load_bare(&mut script, Some(&id), &[], true);
-        crate::ui_host::script::shutdown_ui_state(&mut script, Some(&id));
+        crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&id));
 
         for f in &stale {
             assert!(!f.exists(), "{} deleted", f.display());

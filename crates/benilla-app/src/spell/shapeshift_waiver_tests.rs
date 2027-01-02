@@ -16,8 +16,8 @@ use crossbeam_channel::Receiver;
 use super::cast_target::CastTargeting;
 use super::{CastCommit, CastLadder, TargetedBind};
 use crate::frames::action::{take_refusals, CastFail, Spells};
+use crate::frames::lua_api::live::with_world_view;
 use crate::frames::spell_info::CallReads;
-use crate::ui_host::script::live::with_world_view;
 use benilla_session::net::{
     ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer,
 };

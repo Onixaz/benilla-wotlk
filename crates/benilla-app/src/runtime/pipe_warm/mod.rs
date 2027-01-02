@@ -18,7 +18,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-use crate::glue::loading_screen::LoadingScreen;
+use crate::ui_host::loading_screen::LoadingScreen;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_session::char_select::ClientState;
 use benilla_world::model_render::MaterialCache;
@@ -352,7 +352,7 @@ fn run_warm_pass(
     mut commands: Commands,
     mut warm: ResMut<WarmPass>,
     watch: Res<PipeWatch>,
-    cover: Res<crate::glue::loading_screen::EntryCover>,
+    cover: Res<crate::ui_host::loading_screen::EntryCover>,
     time: Res<Time<Real>>,
     camera: Query<Entity, With<benilla_world::view::WorldCamera>>,
     rigs: Query<(Entity, Option<&ChildOf>), With<WarmRig>>,

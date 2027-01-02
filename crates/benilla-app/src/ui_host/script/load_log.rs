@@ -16,7 +16,7 @@ const GLUE_FILE: &str = "GlueXML.log";
 
 /// Write the in-game VM's drains in the order they were made. A drain with no lines opens nothing,
 /// so a clean UI load leaves the last load's file in place, as the reference's lazy open does.
-pub(super) fn write(writes: Vec<LogWrite>) {
+pub(crate) fn write(writes: Vec<LogWrite>) {
     write_named(FILE, writes);
 }
 
@@ -54,7 +54,7 @@ fn write_under(dir: &std::path::Path, file: &str, writes: Vec<LogWrite>) {
         }
         let mut body = String::new();
         for line in &lines {
-            body.push_str(&crate::frames::chat::logging::stamp());
+            body.push_str(&crate::runtime::local_time::stamp());
             body.push_str("  ");
             body.push_str(line);
             body.push_str("\r\n");

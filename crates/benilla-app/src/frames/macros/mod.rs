@@ -180,8 +180,8 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
     let state = script.macros();
     parse_all(world, script, &state);
     let in_world = world
-        .get_resource::<crate::ui_host::script::LeavingWorldArmed>()
-        .is_some_and(crate::ui_host::script::LeavingWorldArmed::is_armed);
+        .get_resource::<crate::frames::lifecycle::LeavingWorldArmed>()
+        .is_some_and(crate::frames::lifecycle::LeavingWorldArmed::is_armed);
     crate::ui_host::script::live::lend_world(world, script, |script| {
         script.fire_event("UPDATE_MACROS", vec![]);
         if in_world {

@@ -1482,7 +1482,7 @@ mod tests {
     /// later system.
     #[test]
     fn a_pitching_movers_angle_fires_inside_its_step() {
-        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(
             &["VEHICLE_ANGLE_UPDATE"],
             "select('#', ...)",
         );

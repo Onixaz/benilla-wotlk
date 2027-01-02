@@ -1179,7 +1179,7 @@ mod tests {
     #[test]
     fn the_timer_event_fires_inside_its_check() {
         use benilla_formats::{WorldStateUiCatalog, WorldStateUiRow};
-        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(
             &["WORLD_STATE_UI_TIMER_UPDATE"],
             "",
         );

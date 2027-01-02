@@ -1432,7 +1432,7 @@ pub(crate) fn cursor_to_normal_in_call(world: &mut World) {
 fn cursor_to_normal(
     mut rig: ResMut<CameraControl>,
     cinematic: Option<Res<crate::game_world::cinematic::Cinematic>>,
-    movie: Option<Res<crate::frames::movie::MoviePlaying>>,
+    movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
     let stash = rig.cursor_stash.take();

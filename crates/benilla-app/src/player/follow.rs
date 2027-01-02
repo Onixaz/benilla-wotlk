@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn a_lost_followee_ends_the_follow_inside_the_walk() {
         let mut rig =
-            crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(&["AUTOFOLLOW_END"], "");
+            crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(&["AUTOFOLLOW_END"], "");
         rig.world().insert_resource(MoveSpeed {
             value: SPEED_NORM,
             env_override: false,

@@ -21,7 +21,8 @@ pub(crate) struct UiSavedPlugin;
 
 impl Plugin for UiSavedPlugin {
     fn build(&self, _app: &mut App) {
-        // No systems: the write is one ordered step of `crate::ui_host::script::shutdown_ui_state`.
+        // No systems: the write is one ordered step of
+        // `crate::frames::lifecycle::shutdown_ui_state`.
     }
 }
 
@@ -86,7 +87,7 @@ fn report_error_loading(script: &UiScript, path: &Path) {
 }
 
 /// Write both files from the live globals, one step of
-/// [`crate::ui_host::script::shutdown_ui_state`]. No `RegisterForSave` name means the UI never
+/// [`crate::frames::lifecycle::shutdown_ui_state`]. No `RegisterForSave` name means the UI never
 /// loaded, so nothing is written: that would wipe the files.
 pub(crate) fn save(script: &mut UiScript, identity: Option<&(String, String)>) {
     if script.saved_variable_names().is_empty() {

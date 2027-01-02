@@ -82,7 +82,7 @@ pub(crate) fn run_request(world: &mut World, request: SessionRequest) {
         // the UI idle (`0x52b03e`).
         SessionRequest::ReloadUi => {
             if let Some(mut reload) =
-                world.get_resource_mut::<crate::ui_host::script::ReloadUiPending>()
+                world.get_resource_mut::<crate::frames::lifecycle::ReloadUiPending>()
             {
                 reload.0 = true;
             }
@@ -272,7 +272,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<LogoutState>();
         world.init_resource::<UiEvents>();
-        world.init_resource::<crate::ui_host::script::ReloadUiPending>();
+        world.init_resource::<crate::frames::lifecycle::ReloadUiPending>();
         world.init_resource::<crate::game_world::cinematic::Cinematic>();
         world.init_resource::<bevy::ecs::message::Messages<AppExit>>();
         world.insert_resource(NetCommands(tx));
@@ -420,7 +420,7 @@ mod tests {
         run_request(&mut world, SessionRequest::ReloadUi);
         assert!(
             world
-                .resource::<crate::ui_host::script::ReloadUiPending>()
+                .resource::<crate::frames::lifecycle::ReloadUiPending>()
                 .0
         );
         run_request(&mut world, SessionRequest::ForceQuit);

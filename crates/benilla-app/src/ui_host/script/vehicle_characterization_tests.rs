@@ -1631,7 +1631,7 @@ fn mouse_aim_sets_the_pitch_at_each_moves_own_clock() {
         .init_resource::<InputQueue>()
         .add_systems(
             PreUpdate,
-            deliver.after(crate::glue::loading_screen::input::CoverInput),
+            deliver.after(crate::ui_host::loading_screen::input::CoverInput),
         )
         .add_systems(
             Update,
@@ -2544,7 +2544,7 @@ fn the_battlefield_vehicle_list_follows_its_units() {
         call(&mut rig, "return tostring(GetNumBattlefieldVehicles())"),
         "40"
     );
-    assert!(crate::ui_host::script::run_leave_world_sweep(
+    assert!(crate::frames::lifecycle::run_leave_world_sweep(
         rig.app.world_mut()
     ));
     assert_eq!(listed(&rig), [0u64; 0]);

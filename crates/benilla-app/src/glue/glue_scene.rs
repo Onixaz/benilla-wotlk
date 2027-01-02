@@ -103,7 +103,7 @@ pub(crate) fn feed_stock_glue_preview(
     mgr: Res<GlueMgr>,
     state: Option<Res<State<benilla_session::char_select::ClientState>>>,
     mut preview: ResMut<GluePreview>,
-    mut feed: Local<super::VmMemo<StockFeed>>,
+    mut feed: Local<crate::ui_host::script::VmMemo<StockFeed>>,
 ) {
     let in_world =
         state.is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld);
@@ -230,8 +230,11 @@ mod tests {
         for aspect in [4.0 / 3.0, 16.0 / 10.0, 16.0 / 9.0, 21.0 / 9.0] {
             let mut s = UiScript::new_glue().unwrap();
             s.set_screen_size(768.0 * aspect, 768.0);
-            let _ = super::super::glue::load_glue(&mut s);
-            super::super::glue::set_glue_screen(&mut s, super::super::glue::GlueScreen::Login);
+            let _ = crate::ui_host::script::glue::load_glue(&mut s);
+            crate::ui_host::script::glue::set_glue_screen(
+                &mut s,
+                crate::ui_host::script::glue::GlueScreen::Login,
+            );
             s.resolve();
             let pane = s.glue_scene().expect("AccountLogin is shown");
             assert!(

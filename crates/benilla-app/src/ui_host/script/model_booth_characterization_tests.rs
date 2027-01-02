@@ -135,7 +135,10 @@ fn with_both_panes_shown_each_turns_its_own_booth() {
         "TabardFrame:Show() CharacterModelFrame:SetFacing(0.25) TabardModel:SetFacing(2.5)",
     );
     rig.run(1);
-    let script = rig.app.world().non_send_resource::<super::UiScript>();
+    let script = rig
+        .app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>();
     assert!(
         script.frame_visible("CharacterModelFrame") && script.frame_visible("TabardModel"),
         "both panes shown"

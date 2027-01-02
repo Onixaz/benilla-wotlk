@@ -70,7 +70,6 @@ use crate::frames::tutorial::TutorialPlugin;
 use crate::frames::unit::UiUnitPlugin;
 use crate::game_world::cinematic::CinematicPlugin;
 use crate::game_world::transport::TransportPlugin;
-use crate::glue::loading_screen::LoadingScreenPlugin;
 use crate::net::NetPlugin;
 use crate::player::camera_shake::CameraShakePlugin;
 use crate::player::PlayerPlugin;
@@ -79,6 +78,7 @@ use crate::sound::SoundPlugin;
 use crate::target::TargetPlugin;
 use crate::ui_host::cursor::CursorPlugin;
 use crate::ui_host::layout::UiLayoutPlugin;
+use crate::ui_host::loading_screen::LoadingScreenPlugin;
 use crate::ui_host::pass::PlayerUiPlugin;
 use crate::ui_host::portrait::PortraitPlugin;
 use crate::ui_host::saved::UiSavedPlugin;
@@ -138,8 +138,8 @@ impl PluginGroup for GamePlugins {
             })
             .add(crate::player::death::DeathPlugin)
             .add(crate::frames::notices::NoticesPlugin)
-            .add(crate::frames::movie::MoviePlugin)
-            .add(crate::frames::movie::player::MoviePlayerPlugin)
+            .add(crate::game_world::movie::MoviePlugin)
+            .add(crate::frames::movie::MoviePlayerPlugin)
             .add(crate::glue::char_select::CharSelectPlugin { start: self.start })
             .add(crate::glue::login::LoginPlugin)
             .add(benilla_session::realm_select::RealmSelectPlugin)
@@ -164,8 +164,13 @@ impl PluginGroup for GamePlugins {
             // Ahead of the portrait booth and the interaction face-me, which both read it.
             .add(crate::frames::session::UiSessionPlugin)
             .add(PortraitPlugin)
+            .add(crate::frames::portraits::plugin)
             .add(TextInputPlugin)
             .add(UiScriptPlugin)
+            // The Lua functions the host hangs on its VM, and the loads that fill it.
+            .add(crate::frames::lua_api::plugin)
+            .add(crate::frames::lifecycle::plugin)
+            .add(crate::glue::glue_mgr::plugin)
             .add(crate::game_start::plugin)
             // Before CvarPlugin, so the resource exists when `load_config` applies the saved value.
             .add(crate::runtime::video::VideoPlugin)
@@ -188,7 +193,7 @@ impl PluginGroup for GamePlugins {
             .add(BattlefieldPlugin)
             .add(crate::frames::arena::UiArenaPlugin)
             .add(BattlefieldPositionsPlugin)
-            .add(crate::glue::game_tip::GameTipPlugin)
+            .add(crate::ui_host::game_tip::GameTipPlugin)
             .add(crate::ui_host::text_filter::TextFilterPlugin)
             .add(TutorialPlugin)
             .add(crate::spell::swing_refusal::SwingRefusalPlugin)
@@ -681,7 +686,7 @@ pub(crate) mod schedule_tests {
             .collect();
         assert_eq!(
             names,
-            ["benilla_app::ui_host::script::glue_scene::feed_stock_glue_preview"],
+            ["benilla_app::glue::glue_scene::feed_stock_glue_preview"],
             "the stock screens' one feeder"
         );
     }
@@ -1925,11 +1930,11 @@ pub(crate) mod schedule_tests {
          "gated on `ingame_ui_up` where `WOW_TRAIN` registers it, which this test's client does not: what it takes is the session file's own text, run once"),
         ("ui_host/script/extract/mod.rs", "paint_extract", Because::Deliberate,
          "per-frame paint and cost state, not a queue; run by `paint_script`"),
-        ("ui_host/script/glue_mgr.rs", "fire", Because::Deliberate,
+        ("glue/glue_mgr.rs", "fire", Because::Deliberate,
          "a step of the glue idle, a glue verb's call or a glue packet's handler (`0x4dab40`): one outbox entry raised into the seated glue VM"),
-        ("ui_host/script/glue_mgr.rs", "head", Because::Deliberate,
+        ("glue/glue_mgr.rs", "head", Because::Deliberate,
          "the glue idle's head, run by `drive_glue_mgr`: it seats the glue VM and takes the manager's own flags"),
-        ("ui_host/script/glue_mgr.rs", "scripted_pick", Because::Deliberate,
+        ("glue/glue_mgr.rs", "scripted_pick", Because::Deliberate,
          "the glue idle's tail, run by `drive_glue_mgr` once the roster loaded into the seated glue VM"),
     ];
 

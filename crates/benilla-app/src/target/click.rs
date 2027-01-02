@@ -1811,7 +1811,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
         if possessed_attacks {
             debug!("right-click unit {guid:#x}: the possessed unit attacks");
             dispatch.feedback.queue.queue(move |world: &mut World| {
-                crate::ui_host::script_calls::order_pet_attack(world, guid);
+                crate::frames::lua_api::calls::order_pet_attack(world, guid);
             });
         }
     };
@@ -4068,7 +4068,7 @@ mod tests {
     /// An arrival's refusal shows inside the arrival's step, before any later system.
     #[test]
     fn an_arrivals_refusal_shows_inside_its_step() {
-        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(
             &["UI_ERROR_MESSAGE"],
             "(...)",
         );

@@ -6,7 +6,7 @@ use benilla_ui::script::LiveState;
 
 use super::shapeshift_waiver_tests::{cast, refused, Rig, ASKED, ME};
 use super::SpellModifiers;
-use crate::ui_host::script::live::with_world_view;
+use crate::frames::lua_api::live::with_world_view;
 
 const FAMILY: u32 = 7;
 const FEATHER: u32 = 17056;

@@ -9,10 +9,62 @@ use bevy::prelude::*;
 use benilla_assets::LockRecover;
 use benilla_ui::script::UiScript;
 
-use super::manifest::silenced_ui_load;
-use super::{PlayerUiHover, UiClock, UiKeyboardCapture};
-use crate::ui_host::script::addons;
+use crate::ui_host::script::manifest::silenced_ui_load;
+use crate::ui_host::script::{
+    addons, LoginOwed, PendingEntryUiLoad, PlayerUiHover, UiClock, UiKeyboardCapture,
+    UiLoadProgress,
+};
 
+pub(crate) fn plugin(app: &mut App) {
+    use crate::runtime::console::ConsoleCommandApp;
+    app.console_command("reloadUI", "Reload the interface.", console_reload_ui);
+    // The quit root runs in `Last`: the close button's `AppExit` is written in `PostUpdate`.
+    crate::runtime::shutdown::on_app_exit(app, shutdown_on_exit.into_configs());
+    app.init_resource::<AddOnIdentity>()
+        // After `AssetSet::Open`: the VM's first load is the chain's `GlobalStrings.lua`.
+        .add_systems(
+            Startup,
+            setup_script
+                .after(benilla_assets::AssetSet::Open)
+                .after(crate::runtime::cvars::CvarLoad)
+                .after(crate::ui_host::script::resolve_ui_scale),
+        )
+        // `init_` here and in `UiUnitPlugin`: either plugin may be built alone in a test.
+        .init_resource::<LeavingWorldArmed>()
+        .add_message::<WorldLeaveSweepMessage>()
+        .add_systems(
+            Update,
+            // Our player's create, in the poll's packet.
+            arm_leaving_world_on_self_create.in_set(crate::game_loop::NetStep::Handlers),
+        )
+        .init_resource::<EntryLoadSlice>()
+        // A queued `ReloadUI()` runs in the UI idle (`0x52b03e`): the frame's, when the call came
+        // ahead of it, else the next.
+        .init_resource::<ReloadUiPending>()
+        .init_resource::<ReloadEntry>()
+        .add_systems(
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
+            run_pending_reload.in_set(crate::game_loop::UiIdleStep::Reload),
+        )
+        // A `/reload`'s load after its first call, in the idle it holds.
+        .add_systems(
+            Update,
+            continue_reload_load
+                .in_set(crate::game_loop::IdleStep::Held)
+                .run_if(crate::game_loop::idle_held),
+        );
+}
+
+/// `/console reloadUI`: the same deferred rebuild `ReloadUI()` and `/reload` queue.
+fn console_reload_ui(world: &mut World, _args: &str) -> Vec<String> {
+    if world.get_non_send_resource::<UiScript>().is_none() {
+        return vec!["reloadUI: no interface to reload".to_string()];
+    }
+    crate::frames::logout::run_request(world, benilla_ui::script::SessionRequest::ReloadUi);
+    Vec::new()
+}
+
+/// `Startup`'s VM, up on the startup screen.
 pub(crate) fn setup_script(world: &mut World) {
     let screen = boot_screen(world);
     install_glue_side_vm(world, screen);
@@ -21,18 +73,18 @@ pub(crate) fn setup_script(world: &mut World) {
 /// The startup screen (`0x404234`): `"movie"` while the `movie` CVar is 1, which this clears, else
 /// `"login"`. Deviation: an unattended run boots to `"login"` and leaves the CVar alone, since a
 /// probe's fresh config would otherwise sit through the intro before its login.
-fn boot_screen(world: &mut World) -> super::glue::GlueScreen {
+fn boot_screen(world: &mut World) -> crate::ui_host::script::glue::GlueScreen {
     if crate::runtime::run_mode::unattended() {
-        return super::glue::GlueScreen::Login;
+        return crate::ui_host::script::glue::GlueScreen::Login;
     }
     let Some(mut cvars) = world.get_resource_mut::<crate::runtime::cvars::Cvars>() else {
-        return super::glue::GlueScreen::Login;
+        return crate::ui_host::script::glue::GlueScreen::Login;
     };
     if cvars.get("movie") != Some("1") {
-        return super::glue::GlueScreen::Login;
+        return crate::ui_host::script::glue::GlueScreen::Login;
     }
     cvars.set("movie", "0");
-    super::glue::GlueScreen::Movie
+    crate::ui_host::script::glue::GlueScreen::Movie
 }
 
 /// Install the VM the world holds outside the world: the stock glue screens', put up on `screen`,
@@ -42,7 +94,7 @@ fn boot_screen(world: &mut World) -> super::glue::GlueScreen {
 /// when the stock glue VM was built and its character select screen loaded, so a run whose stock VM failed to build (logged as an error
 /// by [`new_vm`]) falls back to the park's own enumeration instead of waiting on a screen that
 /// never asks.
-fn install_glue_side_vm(world: &mut World, screen: super::glue::GlueScreen) {
+fn install_glue_side_vm(world: &mut World, screen: crate::ui_host::script::glue::GlueScreen) {
     let stock_up = install_glue_vm(world, screen);
     if !stock_up {
         error!("ui_script: the stock glue VM did not come up with its character select screen; the roster is fetched at the park");
@@ -77,12 +129,12 @@ pub(crate) fn strings_vm(world: &mut World) -> Option<UiScript> {
 /// Build the glue VM, load the stock GlueXML onto it, install it and put `screen` up: the glue
 /// builder then `SET_GLUE_SCREEN`. It holds what the glue state holds and nothing of the boot VM's:
 /// no `GlobalStrings.lua`, no emote tokens.
-fn install_glue_vm(world: &mut World, screen: super::glue::GlueScreen) -> bool {
+fn install_glue_vm(world: &mut World, screen: crate::ui_host::script::glue::GlueScreen) -> bool {
     relocate_loose_blizzard_interface();
     let Some(mut script) = new_vm(world, UiScript::new_glue) else {
         return false;
     };
-    script.set_glue_file_reader(Box::new(super::reference_ui::read));
+    script.set_glue_file_reader(Box::new(crate::ui_host::script::reference_ui::read));
     seat_raster_seam_for_load(world, &mut script);
     // The CVar table before the files load: the options panels read their CVars in `OnLoad`.
     crate::runtime::cvars::seed_vm(world, &script);
@@ -99,12 +151,16 @@ fn install_glue_vm(world: &mut World, screen: super::glue::GlueScreen) -> bool {
         script.set_glue_saved_account(&saved);
     }
     let start = std::time::Instant::now();
-    let failures = super::live::lend_world(world, &mut script, super::glue::load_glue);
-    super::glue::finish_glue_load_log(&mut script);
+    let failures = crate::ui_host::script::live::lend_world(
+        world,
+        &mut script,
+        crate::ui_host::script::glue::load_glue,
+    );
+    crate::ui_host::script::glue::finish_glue_load_log(&mut script);
     start_server_alert(world, &script);
-    super::glue_mgr::seat_glue_vm(world, &mut script);
-    super::live::lend_world(world, &mut script, |script| {
-        super::glue::set_glue_screen(script, screen);
+    crate::glue::glue_mgr::seat_glue_vm(world, &mut script);
+    crate::ui_host::script::live::lend_world(world, &mut script, |script| {
+        crate::ui_host::script::glue::set_glue_screen(script, screen);
     });
     info!(
         "ui_script: stock glue up in {:.0} ms on \"{}\" ({} load failure(s))",
@@ -182,11 +238,11 @@ fn move_dir_to_old(dir: &std::path::Path) {
 /// Start the server alert's fetch, as the glue manager's init does after the GlueXML load and
 /// before the first screen: the global `SERVER_ALERT_URL` as the glue files left it, so
 /// `GlueLocalization` wins over `GlueStrings`, fetched once per process
-/// ([`super::server_alert::begin_once`]).
+/// ([`crate::ui_host::script::server_alert::begin_once`]).
 fn start_server_alert(world: &mut World, script: &UiScript) {
     let url = script.global_text("SERVER_ALERT_URL");
-    if let Some(fetch) = super::server_alert::begin_once(&url) {
-        if let Some(mut mgr) = world.get_resource_mut::<super::glue_mgr::GlueMgr>() {
+    if let Some(fetch) = crate::ui_host::script::server_alert::begin_once(&url) {
+        if let Some(mut mgr) = world.get_resource_mut::<crate::glue::glue_mgr::GlueMgr>() {
             mgr.set_alert_fetch(fetch);
         }
     }
@@ -226,7 +282,7 @@ fn new_vm<E: std::fmt::Display>(
         script.seed_lfg_catalog(engine.0.catalog.clone());
     }
     install_addon_asset_resolvers(world, &mut script);
-    crate::frames::movie::player::seat_movie_host(world, &mut script);
+    crate::frames::movie::seat_movie_host(world, &mut script);
     info!("ui_script: new VM, session {}", script.session());
     Some(script)
 }
@@ -237,7 +293,9 @@ fn seed_paperdoll_item_frame(world: &mut World, script: &mut UiScript) {
     let Some(assets) = world.get_resource::<benilla_assets::WorldAssets>() else {
         return;
     };
-    let Some(rows) = super::reference_ui::paperdoll_rows(&assets.chain.lock_recover()) else {
+    let Some(rows) =
+        crate::ui_host::script::reference_ui::paperdoll_rows(&assets.chain.lock_recover())
+    else {
         return;
     };
     script.set_paperdoll_item_frame(rows);
@@ -348,19 +406,6 @@ fn ui_wanted(world: &World) -> bool {
     !world.contains_resource::<crate::runtime::run_mode::CaptureMode>()
 }
 
-/// The world-entry UI load still owed: armed at `OnEnter(InWorld)`, due
-/// ([`entry_load_turn`]) once the loading cover is on screen. `OnEnter(InWorld)` runs on the
-/// frame that first presents the cover, so a load there would freeze the character screen for its
-/// whole duration. The wait is [`crate::glue::loading_screen::EntryCover`]'s, and the loading
-/// screen does not clear while this exists, so the reveal never precedes the UI.
-#[derive(Resource, Default)]
-pub(crate) struct PendingEntryUiLoad;
-
-/// The login the entry load owes: `CMSG_PLAYER_LOGIN` for this guid on the poll's next pass
-/// (`0x4db95a`), a frame after the UI init (`0x4db8f5` -> `0x405540`).
-#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LoginOwed(pub(crate) u64);
-
 /// The boot VM, parked between the world-entry edge and the deferred load, out of every feed's
 /// reach: each feed takes the VM as an `Option` and returns on `None`.
 pub(crate) struct ParkedBootVm(UiScript);
@@ -374,12 +419,13 @@ pub(crate) fn arm_entry_ui_load(world: &mut World) {
 }
 
 /// Retire the glue VM and build the one the entry load runs on: the reference re-makes its Lua
-/// state inside the UI init, so no login shares a session id (and so a [`super::VmMemo`]) with the
-/// character screen before it. The glue VM's CVars fold first, since the character screen can write
-/// one (the AddOns panel's out-of-date toggle) and this is the last moment its table exists.
-/// Everything else is re-seeded onto the new VM or is a [`super::VmMemo`], which is meant to reset
-/// here. It starts bare: `FrameXML.toc` runs `GlobalStrings.lua` and `Fonts.xml` as its first rows,
-/// and `ChatFrame.lua` the emote tokens.
+/// state inside the UI init, so no login shares a session id (and so a
+/// [`crate::ui_host::script::VmMemo`]) with the character screen before it. The glue VM's CVars
+/// fold first, since the character screen can write one (the AddOns panel's out-of-date toggle) and
+/// this is the last moment its table exists. Everything else is re-seeded onto the new VM or is a
+/// [`crate::ui_host::script::VmMemo`], which is meant to reset here. It starts bare: `FrameXML.toc`
+/// runs `GlobalStrings.lua` and `Fonts.xml` as its first rows, and `ChatFrame.lua` the emote
+/// tokens.
 fn mint_entry_vm(world: &mut World) {
     crate::runtime::cvars::fold_dying_vm_cvars(world);
     if let Some(mut script) = new_vm(world, UiScript::new) {
@@ -394,37 +440,6 @@ fn unpark_boot_vm(world: &mut World) {
     if let Some(ParkedBootVm(vm)) = world.remove_non_send_resource::<ParkedBootVm>() {
         world.insert_non_send_resource(vm);
     }
-}
-
-/// Run condition for every in-world feed: the in-game UI is up on the VM in the world, since a feed
-/// that fires or drains into a VM with no frames loses what it sends. The reference likewise
-/// processes no world state before its UI is up: the login request waits for the UI
-/// ([`LoginOwed`]), so every packet of the session lands in it.
-///
-/// A `/reload`'s load in flight ([`crate::game_loop::UiInitInFlight`]) holds them too: its VM
-/// is out of the world until the load ends.
-///
-/// The entry load is armed at `OnEnter(InWorld)`, so the frame before that transition
-/// (the character screen's) has neither the latch nor the state.
-pub(crate) fn ingame_ui_up(
-    pending: Option<Res<PendingEntryUiLoad>>,
-    in_flight: Option<Res<crate::game_loop::UiInitInFlight>>,
-    state: Option<Res<State<benilla_session::char_select::ClientState>>>,
-) -> bool {
-    pending.is_none()
-        && in_flight.is_none()
-        && state.is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld)
-}
-
-/// [`ingame_ui_up`] read off the `World`, for a handler's step.
-pub(crate) fn ingame_ui_up_in(world: &World) -> bool {
-    world.get_resource::<PendingEntryUiLoad>().is_none()
-        && world
-            .get_resource::<crate::game_loop::UiInitInFlight>()
-            .is_none()
-        && world
-            .get_resource::<State<benilla_session::char_select::ClientState>>()
-            .is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld)
 }
 
 /// Where a world entry's UI load stands this frame.
@@ -471,11 +486,11 @@ pub(crate) fn entry_load_turn(world: &mut World) -> EntryLoad {
         return EntryLoad::Waiting;
     }
     let covering = world
-        .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+        .get_resource::<crate::ui_host::loading_screen::LoadingScreen>()
         .is_some_and(|s| s.covering());
     // `presented()` is also true with no cover up: nothing to protect, so load now.
     if !world
-        .get_resource::<crate::glue::loading_screen::EntryCover>()
+        .get_resource::<crate::ui_host::loading_screen::EntryCover>()
         .is_none_or(|c| c.presented())
     {
         return EntryLoad::Waiting;
@@ -508,7 +523,7 @@ pub(crate) fn begin_entry_load(world: &mut World, login: Option<u64>, covering: 
 /// between its slices, so the feeds wait and the loading screen holds.
 pub(crate) struct EntryUiLoad {
     script: UiScript,
-    load: super::manifest::UiLoad,
+    load: crate::ui_host::script::manifest::UiLoad,
     identity: Option<(String, String)>,
     /// The login the load owes once it is done.
     login: Option<u64>,
@@ -533,12 +548,6 @@ impl Default for EntryLoadSlice {
         Self(std::time::Duration::from_millis(250))
     }
 }
-
-/// The share of the in-game UI load's files run, 0 to 1, for the loading screen's bar: the
-/// reference's TOC loader reports each file (`0x814340` -> `0x40af90`). In the world only between
-/// the load's slices, a world entry's or a `/reload`'s.
-#[derive(Resource, Clone, Copy, Debug, PartialEq)]
-pub(crate) struct UiLoadProgress(pub(crate) f32);
 
 /// Between two slices of a UI load: its progress for the bar, and the loop held
 /// ([`crate::game_loop::UiInitInFlight`]).
@@ -585,8 +594,8 @@ fn continue_entry_load(world: &mut World, mut load: EntryUiLoad) -> EntryLoad {
 }
 
 /// Seat the VM's screen size, display modes and text measurer for the load, under the current
-/// window: the load-edge half of [`super::extract::tick_script`]'s per-frame pair. A fresh VM
-/// answers 1024×768 until then, and a value computed once at load keeps it: stock
+/// window: the load-edge half of [`crate::ui_host::script::extract::tick_script`]'s per-frame pair.
+/// A fresh VM answers 1024×768 until then, and a value computed once at load keeps it: stock
 /// `WorldMapFrame_OnLoad` sizes the full-screen `BlackoutWorld` from `GetScreenWidth()` and
 /// `GetScreenHeight()` and never again (`WorldMapFrame.lua:19-28`). The font engine is built here
 /// when the glue VM loads at `Startup`, before the first `Update` would build it: the stock
@@ -599,14 +608,14 @@ fn seat_raster_seam_for_load(world: &mut World, script: &mut UiScript) {
             (win.width(), win.height(), win.physical_size())
         })
     };
-    let s = super::seam_scale(h);
+    let s = crate::ui_host::script::seam_scale(h);
     if w > 0.0 && h > 0.0 {
         // The VM lives in 768-tall virtual space, so logical size over the seam scale is its
         // screen. No `UIParent_ManageFramePositions` here, unlike `tick_script`: nothing is laid
         // out yet.
         script.set_screen_size(w / s, h / s);
         let env = world
-            .get_resource::<super::UiScaleSetting>()
+            .get_resource::<crate::ui_host::script::UiScaleSetting>()
             .and_then(|setting| setting.env);
         script.set_ui_scale_inputs(physical.x as f32, physical.y as f32, env);
     }
@@ -614,7 +623,7 @@ fn seat_raster_seam_for_load(world: &mut World, script: &mut UiScript) {
     let Some(atlas) = world.get_resource::<crate::ui_host::text::UiFontAtlas>() else {
         return;
     };
-    super::extract::seat_text_measurer(script, atlas, s);
+    crate::ui_host::script::extract::seat_text_measurer(script, atlas, s);
 }
 
 /// The in-game UI load whole, in one call, for tests: the game slices it
@@ -680,7 +689,9 @@ fn begin_ingame_ui_load(world: &mut World) -> Option<EntryUiLoad> {
         .and_then(|r| r.realm.as_ref().map(|r| r.name.clone()))
         .unwrap_or_default();
     // Lent, as the `realmName` row's write reaches the engine table in the set (`0x7668c0`).
-    super::live::lend_world(world, &mut script, |script| script.set_realm_name(&realm));
+    crate::ui_host::script::live::lend_world(world, &mut script, |script| {
+        script.set_realm_name(&realm)
+    });
     // The expansion before the load too: `ReputationFrame_OnLoad` sets `MAX_PLAYER_LEVEL` from it.
     if let Some(expansion) = world.get_resource::<benilla_session::net::AccountExpansion>() {
         script.set_account_expansion(expansion.0);
@@ -732,14 +743,14 @@ fn begin_ingame_ui_load(world: &mut World) -> Option<EntryUiLoad> {
     // `IsLoggedIn()` (`0x60a450`) answers nil at file scope until world entry fires `PLAYER_LOGIN`.
     script.arm_player_login();
     let load = silenced_ui_load(&mut script, |script| {
-        super::live::lend_world(world, script, |script| {
-            super::manifest::UiLoad::begin(
+        crate::ui_host::script::live::lend_world(world, script, |script| {
+            crate::ui_host::script::manifest::UiLoad::begin(
                 script,
                 identity.as_ref(),
                 &roster,
                 version_check,
                 reply.as_ref(),
-                super::manifest::layer_enabled(),
+                crate::ui_host::script::manifest::layer_enabled(),
             )
         })
     });
@@ -766,7 +777,7 @@ fn advance_ingame_ui_load(
     // No sound during the load edge, as in the reference's UI init. Every call into Lua reads the
     // client through the lent `World`.
     silenced_ui_load(script, |script| {
-        super::live::lend_world(world, script, |script| {
+        crate::ui_host::script::live::lend_world(world, script, |script| {
             while load.step(script) {
                 if budget.is_some_and(|b| start.elapsed() >= b) {
                     return false;
@@ -787,7 +798,7 @@ fn finish_ingame_ui_load(world: &mut World, load: EntryUiLoad) {
     } = load;
     let _ = load.into_failures();
     silenced_ui_load(&mut script, |script| {
-        super::live::lend_world(world, script, |script| {
+        crate::ui_host::script::live::lend_world(world, script, |script| {
             crate::frames::chat::commands::register_dev_commands(
                 script,
                 crate::runtime::run_mode::dev_affordances(),
@@ -803,14 +814,16 @@ fn finish_ingame_ui_load(world: &mut World, load: EntryUiLoad) {
             // `UIParent` scales last, so the whole load read a bare root (`0x52a980` runs
             // `0x5240e0` at its end, the chat settings restored and the world not yet entered).
             // Read here: the load's own Lua can have set either row since it began.
-            let ui_scale = super::current_ui_scale(world);
-            super::live::lend_world(world, script, |script| script.set_ui_scale(ui_scale));
+            let ui_scale = crate::ui_host::script::current_ui_scale(world);
+            crate::ui_host::script::live::lend_world(world, script, |script| {
+                script.set_ui_scale(ui_scale)
+            });
         });
     });
     // The load's record goes to `Logs\FrameXML.log`, after any `LoadAddOn` block the load ran;
     // nothing reaches chat.
     script.finish_ui_load_log();
-    super::load_log::write(script.take_load_log_writes());
+    crate::ui_host::script::load_log::write(script.take_load_log_writes());
     // `DAMAGE_TEXT_FONT` binds at the end of the load, after every addon's `ADDON_LOADED` (where
     // MikScrollingBattleText and pfUI assign it). The reference reads it eagerly, once per world
     // entry, and never again: the reference has one writer, and a `/reloadui` does not re-run it,
@@ -864,8 +877,8 @@ pub(crate) fn record_from_roster(
     factions: Option<&crate::target::Factions>,
 ) -> Option<benilla_ui::script::PlayerRecord> {
     let row = roster.pending_row()?;
-    let race = crate::frames::unit::race_names_of(row.race, Some(row.gender));
-    let class = crate::frames::unit::class_names_of(row.class, Some(row.gender));
+    let race = crate::runtime::locale_names::race_names_of(row.race, Some(row.gender));
+    let class = crate::runtime::locale_names::class_names_of(row.class, Some(row.gender));
     let faction_group = crate::frames::unit::race_faction_group_pair(row.race, factions);
     Some(benilla_ui::script::PlayerRecord {
         name: row.name.clone(),
@@ -884,8 +897,8 @@ pub(crate) fn seat_from_roster(
     roster: &benilla_session::char_select::Roster,
 ) -> Option<benilla_ui::script::UnitState> {
     let row = roster.pending_row()?;
-    let race = crate::frames::unit::race_names_of(row.race, Some(row.gender));
-    let class = crate::frames::unit::class_names_of(row.class, Some(row.gender));
+    let race = crate::runtime::locale_names::race_names_of(row.race, Some(row.gender));
+    let class = crate::runtime::locale_names::class_names_of(row.class, Some(row.gender));
     let sex = roster_sex(row.gender);
     Some(benilla_ui::script::UnitState {
         // Before the player object exists the reference answers `UnitExists("player")` nil: the
@@ -929,7 +942,7 @@ pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
         return false;
     }
     // What a step before the leave queued fires ahead of it.
-    super::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     // The mirror timers' stops first (`0x528cba` -> `0x513ea0`).
     crate::frames::mirror::cancel_mirror_timers(world);
     // The minimap's world leave, ahead of the chat's (`0x528cc4`).
@@ -941,15 +954,15 @@ pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
     // The modules' parts, inspect to the interaction close (`0x528cd3`-`0x528dce`).
     crate::net::clear_forced_reactions(world);
     crate::frames::battlefield::leave_world(world);
-    super::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     // The focus outside the group cleared (`0x528e44`).
     crate::frames::focus::leave_world(world);
-    super::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     // The lock clock's stop (`0x528ebb`).
     crate::frames::instance::leave_world(world);
-    super::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     // The leave's own tail (`0x528edc`), past the trial streaming check alone.
-    super::safe_world::raise(world, "PLAYER_LEAVING_WORLD", Vec::new());
+    crate::ui_host::script::safe_world::raise(world, "PLAYER_LEAVING_WORLD", Vec::new());
     if let Some(mut sweeps) = world.get_resource_mut::<Messages<WorldLeaveSweepMessage>>() {
         sweeps.write(WorldLeaveSweepMessage);
     }
@@ -1013,7 +1026,7 @@ pub(crate) fn end_ui_session(world: &mut World) {
 
 /// The glue back up behind the game's destroy (`0x4066a0`), on `screen`: a Lua state of its own.
 /// Ours is the stock glue's, or a fresh boot VM ([`install_glue_side_vm`]).
-pub(crate) fn resume_glue(world: &mut World, screen: super::glue::GlueScreen) {
+pub(crate) fn resume_glue(world: &mut World, screen: crate::ui_host::script::glue::GlueScreen) {
     install_glue_side_vm(world, screen);
 }
 
@@ -1059,8 +1072,10 @@ fn shutdown_head(world: &mut World, root: ShutdownRoot) {
 }
 
 /// The UI shutdown's steps past the VM's own: the frame's unique signals emptied (`0x52902f`), then the flagged tutorials saved (`0x530300`), ahead of the CVar files.
-pub(super) fn shutdown_tail(world: &mut World) {
-    if let Some(mut signals) = world.get_non_send_resource_mut::<super::live::UniqueSignals>() {
+pub(crate) fn shutdown_tail(world: &mut World) {
+    if let Some(mut signals) =
+        world.get_non_send_resource_mut::<crate::ui_host::script::live::UniqueSignals>()
+    {
         signals.clear();
     }
     crate::frames::tutorial::save_flagged(world);
@@ -1083,7 +1098,7 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
         .and_then(|id| id.0.clone());
     if !ui_never_loaded {
         shutdown_head(world, root);
-        super::live::with_live_world(world, |script| {
+        crate::ui_host::script::live::with_live_world(world, |script| {
             shutdown_ui_state(script, identity.as_ref());
         });
         shutdown_tail(world);
@@ -1115,7 +1130,9 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
         keys.typing = false;
         keys.arrows_fall_through = false;
     }
-    if let Some(mut minimap) = world.get_resource_mut::<crate::frames::minimap::MinimapWidget>() {
+    if let Some(mut minimap) =
+        world.get_resource_mut::<crate::ui_host::script::extract::MinimapWidget>()
+    {
         minimap.0 = None;
     }
     if let Some(mut waits) = world.get_resource_mut::<crate::units::names::NameWaits>() {
@@ -1196,7 +1213,7 @@ pub(crate) fn run_pending_reload(world: &mut World) {
             .get_resource::<Time<Real>>()
             .map_or(0.0, |t| t.elapsed_secs());
         if let Some(mut screen) =
-            world.get_resource_mut::<crate::glue::loading_screen::LoadingScreen>()
+            world.get_resource_mut::<crate::ui_host::loading_screen::LoadingScreen>()
         {
             screen.raise_for_reload(map, now);
         }
@@ -1318,7 +1335,8 @@ fn reload_done(world: &mut World, kept: ReloadKept, started: std::time::Instant,
         world.get_resource_or_init::<ReloadEntry>().0 = false;
     }
     // The reload drops its screen here (`0x52b04d`); ours may stand a few frames more.
-    if let Some(mut screen) = world.get_resource_mut::<crate::glue::loading_screen::LoadingScreen>()
+    if let Some(mut screen) =
+        world.get_resource_mut::<crate::ui_host::loading_screen::LoadingScreen>()
     {
         screen.see_through();
     }
@@ -1338,7 +1356,7 @@ pub(crate) fn shutdown_on_exit(world: &mut World) {
     // The game's destroy: our player's destroy, then the UI shutdown (`0x406601`, `0x406641` -> `0x529163` -> `0x528f00`).
     crate::game_destroy::destroy_game_head(world);
     shutdown_head(world, ShutdownRoot::GameDestroy);
-    super::safe_world::lend(world, |script| {
+    crate::ui_host::script::safe_world::lend(world, |script| {
         shutdown_ui_state(script, identity.as_ref());
     });
     shutdown_tail(world);
@@ -1408,7 +1426,7 @@ pub(crate) fn finish_ui_load_with(
     identity: Option<&(String, String)>,
     between: impl FnOnce(&mut World, &mut UiScript),
 ) {
-    super::live::lend_world(world, script, |script| {
+    crate::ui_host::script::live::lend_world(world, script, |script| {
         // Still the load edge, so still bounded: re-armed so the saved variables get the full
         // allowance; the entry edge disarms it after.
         script.set_instruction_budget(addons::LOAD_INSTRUCTION_BUDGET);
@@ -1438,18 +1456,6 @@ pub(crate) fn finish_ui_load_with(
     if let Some(mut summon) = world.get_resource_mut::<crate::frames::summon::SummonState>() {
         summon.reset_at_ui_load();
     }
-}
-
-/// Run `f` with the world's VM taken out of it, then put back: a host step that both reads the
-/// `World` and calls into the VM, lending the `World` itself where Lua runs. `None` with no VM.
-pub(crate) fn with_vm_out<R>(
-    world: &mut World,
-    f: impl FnOnce(&mut World, &mut UiScript) -> R,
-) -> Option<R> {
-    let mut script = world.remove_non_send_resource::<UiScript>()?;
-    let out = f(world, &mut script);
-    world.insert_non_send_resource(script);
-    Some(out)
 }
 
 /// Run the patch chain's `Interface\FrameXML\GlobalStrings.lua`, the first file in the reference's
@@ -1584,7 +1590,7 @@ mod tests {
             if armed {
                 world.resource_mut::<LeavingWorldArmed>().arm();
             }
-            world.init_resource::<super::super::live::UiEvents>();
+            world.init_resource::<crate::ui_host::script::live::UiEvents>();
             let mut house = crate::frames::auction::AuctionOpen::default();
             house.auctioneer = Some(9);
             world.insert_resource(house);
@@ -1655,7 +1661,7 @@ mod tests {
             world.init_resource::<AddOnIdentity>();
             world.init_resource::<LeavingWorldArmed>();
             world.resource_mut::<LeavingWorldArmed>().arm();
-            world.init_resource::<super::super::live::UiEvents>();
+            world.init_resource::<crate::ui_host::script::live::UiEvents>();
             world.init_resource::<crate::frames::instance::InstanceState>();
             world.init_resource::<crate::frames::tradeskill::TradeSkillOpen>();
             world.insert_resource(PossessSpell(42, false));
@@ -1816,7 +1822,7 @@ mod tests {
             world.init_resource::<AddOnIdentity>();
             world.init_resource::<LeavingWorldArmed>();
             world.resource_mut::<LeavingWorldArmed>().arm();
-            world.init_resource::<super::super::live::UiEvents>();
+            world.init_resource::<crate::ui_host::script::live::UiEvents>();
             world.init_resource::<crate::frames::instance::InstanceState>();
             world.init_resource::<crate::frames::tradeskill::TradeSkillOpen>();
             if repeat {
@@ -1896,7 +1902,7 @@ mod tests {
             world.init_resource::<AddOnIdentity>();
             world.init_resource::<LeavingWorldArmed>();
             world.resource_mut::<LeavingWorldArmed>().arm();
-            world.init_resource::<super::super::live::UiEvents>();
+            world.init_resource::<crate::ui_host::script::live::UiEvents>();
             world.insert_resource(benilla_session::net::SelfGuid(guid));
             let mut follow = crate::player::FollowState::default();
             follow.start(42, 0);
@@ -2176,8 +2182,8 @@ mod tests {
         world.insert_resource(crate::frames::items::ItemSubClasses(
             benilla_formats::load_item_sub_classes(&mut chain).unwrap(),
         ));
-        let _files = super::super::reference_ui::fixture::lay(&[
-            (super::super::reference_ui::TOC, Some(b"BagProbe.lua\n")),
+        let _files = crate::ui_host::script::reference_ui::fixture::lay(&[
+            (crate::ui_host::script::reference_ui::TOC, Some(b"BagProbe.lua\n")),
             (
                 r"Interface\FrameXML\BagProbe.lua",
                 Some(br#"
@@ -2191,7 +2197,7 @@ mod tests {
         for _ in 0..2 {
             mint_entry_vm(&mut world);
             let s = world.non_send_resource::<UiScript>();
-            let failures = super::super::manifest::load_core(s);
+            let failures = crate::ui_host::script::manifest::load_core(s);
             assert!(
                 s.eval::<bool>("return BagProbeLoaded == true").unwrap(),
                 "{failures:?}"
@@ -2203,8 +2209,11 @@ mod tests {
     /// each entry load too, never a dying VM's value.
     #[test]
     fn player_facing_reads_the_player_at_file_scope_on_entry_and_reload() {
-        let _files = super::super::reference_ui::fixture::lay(&[
-            (super::super::reference_ui::TOC, Some(b"FacingProbe.lua\n")),
+        let _files = crate::ui_host::script::reference_ui::fixture::lay(&[
+            (
+                crate::ui_host::script::reference_ui::TOC,
+                Some(b"FacingProbe.lua\n"),
+            ),
             (
                 r"Interface\FrameXML\FacingProbe.lua",
                 Some(b"FacingAtLoad = GetPlayerFacing(); RotationAtLoad = -GetPlayerFacing()"),
@@ -2217,8 +2226,8 @@ mod tests {
             let old = player.facing();
             player.turn_aim(facing - old);
             mint_entry_vm(&mut world);
-            let failures = super::super::safe_world::lend(&mut world, |s| {
-                super::super::manifest::load_core(s)
+            let failures = crate::ui_host::script::safe_world::lend(&mut world, |s| {
+                crate::ui_host::script::manifest::load_core(s)
             })
             .unwrap();
             let script = world.remove_non_send_resource::<UiScript>().unwrap();
@@ -2240,9 +2249,9 @@ mod tests {
     fn spell_info_is_available_to_files_on_each_new_entry_vm_before_update() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
 
-        let _files = super::super::reference_ui::fixture::lay(&[
+        let _files = crate::ui_host::script::reference_ui::fixture::lay(&[
             (
-                super::super::reference_ui::TOC,
+                crate::ui_host::script::reference_ui::TOC,
                 Some(b"SpellInfoProbe.lua\n"),
             ),
             (
@@ -2286,7 +2295,7 @@ mod tests {
             let script = world.non_send_resource::<UiScript>();
             assert_ne!(previous, Some(script.session()));
             previous = Some(script.session());
-            let failures = super::super::manifest::load_core(script);
+            let failures = crate::ui_host::script::manifest::load_core(script);
             assert!(
                 script
                     .eval::<bool>("return SpellInfoProbeLoaded == true")
@@ -2302,7 +2311,7 @@ mod tests {
     fn a_one_shot_spent_against_the_character_screens_vm_is_spent_again_after_the_entry() {
         let mut world = World::new();
         world.insert_non_send_resource(UiScript::new().expect("a glue VM"));
-        let mut told: super::super::VmMemo<bool> = Default::default();
+        let mut told: crate::ui_host::script::VmMemo<bool> = Default::default();
 
         assert!(
             told.claim(world.non_send_resource::<UiScript>()),

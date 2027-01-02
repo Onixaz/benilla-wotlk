@@ -1446,7 +1446,7 @@ fn real_alias_table_resolves_the_shipped_commands() {
         let src = if file == "ChatFrame.lua" {
             src.lines()
                 .map(str::trim)
-                .filter(|l| crate::ui_host::script::is_emote_token_line(l))
+                .filter(|l| crate::frames::lifecycle::is_emote_token_line(l))
                 .collect::<Vec<_>>()
                 .join("\n")
         } else {
@@ -2610,14 +2610,14 @@ fn the_chat_cache_restore_is_finished_before_player_login() {
     );
 
     let mut world = bevy::prelude::World::new();
-    world.init_resource::<crate::ui_host::script::AddOnIdentity>();
+    world.init_resource::<crate::frames::lifecycle::AddOnIdentity>();
     world.init_resource::<crate::frames::minimap::MinimapZoom>();
-    world.init_resource::<crate::ui_host::script::ReloadUiPending>();
+    world.init_resource::<crate::frames::lifecycle::ReloadUiPending>();
     world.init_resource::<super::edit::ChannelState>();
     world.init_resource::<crate::frames::party::GroupState>();
     world.init_resource::<benilla_session::net::SelfGuid>();
     world.init_resource::<super::settings::ChatWindowFile>();
-    crate::ui_host::script::setup_script(&mut world);
+    crate::frames::lifecycle::setup_script(&mut world);
 
     world.insert_resource(benilla_session::char_select::Roster::with_pending_pick(
         vec![benilla_protocol::Character {
@@ -2649,9 +2649,9 @@ fn the_chat_cache_restore_is_finished_before_player_login() {
         }],
         1,
     ));
-    crate::ui_host::script::load_ingame_ui_on_world_entry(&mut world);
+    crate::frames::lifecycle::load_ingame_ui_on_world_entry(&mut world);
     // The world-entry edge, where `PLAYER_LOGIN` fires (`0x52816d`).
-    crate::ui_host::script::fire_armed_player_login(
+    crate::frames::lifecycle::fire_armed_player_login(
         &mut world.non_send_resource_mut::<benilla_ui::script::UiScript>(),
     );
 

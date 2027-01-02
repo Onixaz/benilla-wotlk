@@ -22,7 +22,12 @@ impl Plugin for UiTooltipPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MouseoverTrack>()
             .init_resource::<MouseoverGuid>()
-            // The world frame's object track (`0x4fa329` -> `0x4f5980`), after its hit test.
+            // The world frame's object track (`0x4fa329` -> `0x4f5980`), after its hit test and the
+            // cursor it writes.
+            .configure_sets(
+                crate::game_loop::WorldFrameWork,
+                MouseoverTrackSet.after(crate::ui_host::cursor::WorldCursorSet),
+            )
             .add_systems(
                 crate::game_loop::WorldFrameWork,
                 drive_mouseover_tooltip

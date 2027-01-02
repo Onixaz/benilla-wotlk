@@ -64,7 +64,7 @@ fn sent(rx: &Receiver<ClientCommand>) -> Vec<String> {
 fn frame(rig: &mut Rig) {
     rig.app
         .world_mut()
-        .insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+        .insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
     rig.run(1);
 }
 

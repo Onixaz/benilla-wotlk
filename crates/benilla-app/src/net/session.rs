@@ -490,7 +490,7 @@ fn unload_world(
 fn on_transfer(
     In(ev): In<SessionEvent>,
     mut e: Edges,
-    mut cover: crate::glue::loading_screen::TransferRaise,
+    mut cover: crate::ui_host::loading_screen::TransferRaise,
 ) {
     match ev {
         SessionEvent::TransferPending {

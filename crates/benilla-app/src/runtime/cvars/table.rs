@@ -1005,7 +1005,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     same("profanityFilter", "1").per_account(),
     same("spamFilter", "1").per_account(),
     // Registered at Enter World (`gameTip` "0", `showGameTips` "1"), category 5. `gameTip` is the
-    // cursor and holds the next tip, not the one on screen; `crate::glue::game_tip` advances it.
+    // cursor and holds the next tip, not the one on screen; `crate::ui_host::game_tip` advances it.
     same("gameTip", "0"),
     same("showGameTips", "1"),
     // `showLootSpam`: off, group loot-roll lines are hidden and only the winner shows. Its three

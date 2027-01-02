@@ -16,7 +16,7 @@ pub(super) fn publish_viewer(
     mut viewer: ResMut<Viewer>,
     player: Option<Res<Player>>,
     rig: Option<Res<super::CameraControl>>,
-    screen: Option<Res<crate::glue::loading_screen::LoadingScreen>>,
+    screen: Option<Res<crate::ui_host::loading_screen::LoadingScreen>>,
     store: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
     effect: Option<Res<crate::player::death::screen_effect::ActiveScreenEffect>>,
 ) {

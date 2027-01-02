@@ -302,7 +302,12 @@ fn the_session_verbs_read_and_set_at_the_call() {
         "stored in the call"
     );
     call(&mut rig, "ReloadUI() return ''");
-    assert!(rig.app.world().resource::<super::ReloadUiPending>().0);
+    assert!(
+        rig.app
+            .world()
+            .resource::<crate::frames::lifecycle::ReloadUiPending>()
+            .0
+    );
 }
 
 /// The link's loss clears the pending byte with no event (`0x6b12fd`), so the next login's world

@@ -41,7 +41,7 @@ impl Plugin for AccountDataPlugin {
         crate::runtime::shutdown::on_app_exit(
             app,
             save_on_exit
-                .after(crate::ui_host::script::shutdown_on_exit)
+                .after(crate::frames::lifecycle::shutdown_on_exit)
                 .into_configs(),
         );
     }
@@ -366,7 +366,7 @@ pub(crate) fn release_character(world: &mut World) {
 /// glue only `Config.wtf`, which the CVar plugin's own exit save writes.
 fn save_on_exit(world: &mut World) {
     let in_ui = world
-        .get_resource::<crate::ui_host::script::AddOnIdentity>()
+        .get_resource::<crate::frames::lifecycle::AddOnIdentity>()
         .is_some_and(|id| id.0.is_some());
     if !in_ui {
         return;

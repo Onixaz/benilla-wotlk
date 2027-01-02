@@ -73,7 +73,7 @@ pub(crate) fn destroy_active_player(world: &mut World) {
     if regain_regen_in_combat(world).is_none() {
         return;
     }
-    crate::ui_host::script::run_leave_world_sweep(world);
+    crate::frames::lifecycle::run_leave_world_sweep(world);
     // Then the auto-ranged mode's state (`0x6e5133`-`0x6e5147`).
     crate::spell::auto_combat::at_destroy(world);
     // Our next unit's constructor zeroes the swing-sent and stop flags (`0x73f876`, `0x73f87c`).
@@ -101,7 +101,7 @@ impl Plugin for UiUnitPlugin {
         // system-validation panic; declaring twice is idempotent.
         .add_message::<benilla_session::net::WorldportMessage>()
         .add_message::<benilla_session::net::FieldChanged>()
-        .init_resource::<crate::ui_host::script::LeavingWorldArmed>()
+        .init_resource::<crate::frames::lifecycle::LeavingWorldArmed>()
         .net_handler(
             benilla_protocol::SessionEventKind::PowerUpdate,
             on_power_update,
@@ -115,7 +115,7 @@ impl Plugin for UiUnitPlugin {
             Startup,
             load_exhaustion_rows
                 .after(benilla_assets::AssetSet::Open)
-                .before(crate::ui_host::script::setup_script),
+                .before(crate::frames::lifecycle::setup_script),
         )
         .add_systems(PostStartup, (load_default_languages, load_languages));
     }
@@ -352,59 +352,6 @@ pub(crate) fn melee_unit_combat(
     );
 }
 
-/// The race id to `UnitRace`'s display name (`0x71a4b0`) and `raceFile` token (`"Scourge"`,
-/// `"NightElf"`); the display name is also what `$R`/`$r` expand to.
-pub(crate) fn race_names(race: u8) -> Option<(&'static str, &'static str)> {
-    race_names_of(race, None)
-}
-
-/// [`race_names`] for a known sex, whose own name the reference picks (`0x715970`).
-pub(crate) fn race_names_of(race: u8, sex: Option<u8>) -> Option<(&'static str, &'static str)> {
-    let (english, file) = match race {
-        1 => ("Human", "Human"),
-        2 => ("Orc", "Orc"),
-        3 => ("Dwarf", "Dwarf"),
-        4 => ("Night Elf", "NightElf"),
-        5 => ("Undead", "Scourge"),
-        6 => ("Tauren", "Tauren"),
-        7 => ("Gnome", "Gnome"),
-        8 => ("Troll", "Troll"),
-        10 => ("Blood Elf", "BloodElf"),
-        11 => ("Draenei", "Draenei"),
-        _ => return None,
-    };
-    Some((
-        crate::runtime::locale_names::race(race, sex).unwrap_or(english),
-        file,
-    ))
-}
-
-/// The class id to `UnitClass`'s display name (`0x71a590`) and uppercase `classFileName`.
-pub(crate) fn class_names(class: u8) -> Option<(&'static str, &'static str)> {
-    class_names_of(class, None)
-}
-
-/// [`class_names`] for a known sex, whose own name the reference picks (`0x7159e0`).
-pub(crate) fn class_names_of(class: u8, sex: Option<u8>) -> Option<(&'static str, &'static str)> {
-    let (english, file) = match class {
-        1 => ("Warrior", "WARRIOR"),
-        2 => ("Paladin", "PALADIN"),
-        3 => ("Hunter", "HUNTER"),
-        4 => ("Rogue", "ROGUE"),
-        5 => ("Priest", "PRIEST"),
-        6 => ("Death Knight", "DEATHKNIGHT"),
-        7 => ("Shaman", "SHAMAN"),
-        8 => ("Mage", "MAGE"),
-        9 => ("Warlock", "WARLOCK"),
-        11 => ("Druid", "DRUID"),
-        _ => return None,
-    };
-    Some((
-        crate::runtime::locale_names::class(class, sex).unwrap_or(english),
-        file,
-    ))
-}
-
 /// A playable race's fixed side, for where no faction template is at hand, as at world entry,
 /// where addons concatenate `UnitFactionGroup("player")` at file scope; [`faction_group`] reads
 /// the live template.
@@ -526,9 +473,12 @@ pub(crate) fn snapshot(
 ) -> UnitState {
     let power_type = store.0.unit_power_type();
     let sex = store.0.unit_gender();
-    let race = store.0.unit_race().and_then(|r| race_names_of(r, sex));
+    let race = store
+        .0
+        .unit_race()
+        .and_then(|r| crate::runtime::locale_names::race_names_of(r, sex));
     let class_id = store.0.unit_class();
-    let class = class_id.and_then(|c| class_names_of(c, sex));
+    let class = class_id.and_then(|c| crate::runtime::locale_names::class_names_of(c, sex));
     UnitState {
         exists: true,
         // A live descriptor is having succeeded, all of `UnitIsVisible`.
@@ -929,7 +879,7 @@ fn target_tail_writes(
 pub(crate) fn world_entry(world: &mut World) {
     crate::ui_host::script::live::fire_handler_events(world);
     crate::ui_host::script::safe_world::lend(world, |script| {
-        crate::ui_host::script::fire_armed_player_login(script);
+        crate::frames::lifecycle::fire_armed_player_login(script);
         script.fire_event("PLAYER_ENTERING_WORLD", vec![]);
     });
     crate::ui_host::script::live::fire_handler_events(world);
@@ -987,7 +937,7 @@ pub(crate) fn world_entry(world: &mut World) {
     }
     crate::player::death::world_entry_part(world);
     // The UI init clears the reload byte once its world entry returns (`0x52ae91`).
-    if let Some(mut reload) = world.get_resource_mut::<crate::ui_host::script::ReloadEntry>() {
+    if let Some(mut reload) = world.get_resource_mut::<crate::frames::lifecycle::ReloadEntry>() {
         reload.0 = false;
     }
 }
@@ -3011,10 +2961,10 @@ mod tests {
     /// A world with the latch armed, our player's store carrying `flags`, a follow state and a spy on the destructor's events; what [`destroy_active_player`] fired, each call.
     fn destroyer(flags: u32) -> (World, impl Fn(&mut World) -> String) {
         let mut world = World::new();
-        world.init_resource::<crate::ui_host::script::LeavingWorldArmed>();
+        world.init_resource::<crate::frames::lifecycle::LeavingWorldArmed>();
         world.init_resource::<crate::player::FollowState>();
         world
-            .resource_mut::<crate::ui_host::script::LeavingWorldArmed>()
+            .resource_mut::<crate::frames::lifecycle::LeavingWorldArmed>()
             .arm();
         world.spawn((
             SelfPlayer,
@@ -3068,7 +3018,7 @@ mod tests {
         assert!(!following(&world));
         // Re-armed, as the next world's create does: its departure is its own.
         world
-            .resource_mut::<crate::ui_host::script::LeavingWorldArmed>()
+            .resource_mut::<crate::frames::lifecycle::LeavingWorldArmed>()
             .arm();
         assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
     }

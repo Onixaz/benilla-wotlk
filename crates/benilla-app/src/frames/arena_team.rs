@@ -119,7 +119,7 @@ fn member_ref(m: &ArenaTeamMember) -> ArenaTeamMemberRef<'_> {
         name: &m.name,
         rank: m.rank,
         level: u32::from(m.level),
-        class: crate::frames::unit::class_names(m.class).map(|(n, _)| n),
+        class: crate::runtime::locale_names::class_names(m.class).map(|(n, _)| n),
         online: m.online,
         week_games: m.week_games,
         week_wins: m.week_wins,
