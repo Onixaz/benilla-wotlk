@@ -17218,6 +17218,7 @@ fn a_game_object_answer_sends_the_held_entry() {
             type_id: 5,
             display_id: 0,
             name: "Crate".into(),
+            cursor_name: String::new(),
             open_text: String::new(),
             close_text: String::new(),
             data: [0; 24],
@@ -19890,9 +19891,9 @@ fn raise_pet_cursor(rig: &mut Rig) {
     targeting.count_at_commit(4);
 }
 
-/// A lost link ends the character through the game's destroy, whose targeting stop and our player's destroy run with every object still held (`0x4daa8e` -> `0x406510`: `0x4065fc`, then `0x406601`): our pet's cursor ends with `UNIT_SPELLCAST_FAILED_QUIET` to `"pet"` (`0x80633b`, `0x806358`) and the selection update for our pet (`0x8055b5`), ahead of the leave's `PLAYER_LEAVING_WORLD` (`0x6e50da` -> `0x528edc`), which still finds our pet.
+/// A lost link ends the character through the game's destroy, whose targeting stop runs with every object still held, ahead of our player's destroy (`0x4daa8e` -> `0x406510`: `0x4065fc`, then `0x406601`): our pet's cursor ends with `UNIT_SPELLCAST_FAILED_QUIET` to `"pet"` (`0x80633b`, `0x806358`) and the selection update for our pet (`0x8055b5`), ahead of the leave's `PLAYER_LEAVING_WORLD` (`0x6e50da` -> `0x528edc`), which finds no pet, our object out of the lookup (`0x4d5985`).
 #[test]
-fn a_lost_link_stops_a_pet_cursor_with_every_object_held() {
+fn a_lost_link_stops_a_pet_cursor_ahead_of_our_players_destroy() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -19924,14 +19925,14 @@ fn a_lost_link_stops_a_pet_cursor_with_every_object_held() {
             "UNIT_SPELLCAST_FAILED_QUIET:pet@1/1,",
             "ACTIONBAR_UPDATE_STATE@nil/1,",
             "CURRENT_SPELL_CAST_CHANGED@nil/1,",
-            "PLAYER_LEAVING_WORLD@nil/1,",
+            "PLAYER_LEAVING_WORLD@nil/nil,",
         )
     );
 }
 
-/// A logout's game destroy drops every roll with no event first (`0x4065eb` -> `0x6fafb0`), then destroys our player with our pet still held (`0x406601`), so the leave's `PLAYER_LEAVING_WORLD` reads no roll and our pet (`0x528edc`).
+/// A logout's game destroy drops every roll with no event first (`0x4065eb` -> `0x6fafb0`), then destroys our player, out of the lookup ahead of its destructor (`0x406601`, `0x4d5985`), so the leave's `PLAYER_LEAVING_WORLD` reads no roll and no pet (`0x528edc`).
 #[test]
-fn a_logout_drops_the_rolls_ahead_of_its_leave_with_our_pet_held() {
+fn a_logout_drops_the_rolls_ahead_of_its_leave_with_our_pet_gone() {
     use benilla_protocol::messages::LootStartRoll;
     const GEM: u32 = 0x9_3001;
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -19970,8 +19971,121 @@ fn a_logout_drops_the_rolls_ahead_of_its_leave_with_our_pet_held() {
     rig.packets(vec![SessionEvent::LoggedOut], 3);
     assert_eq!(
         recorded(&rig, "charzOut"),
-        "START_LOOT_ROLL:0@Charz Gem/1,PLAYER_LEAVING_WORLD@nil/1,"
+        "START_LOOT_ROLL:0@Charz Gem/1,PLAYER_LEAVING_WORLD@nil/nil,"
     );
+}
+
+/// The leader of a party of two, our pet held and our seat on it, and an unfiltered Horde-only achievement a Human has completed; the recorder reads each of our tokens, the leader verbs and the completed count at the world leave's events.
+fn lead_with_a_pet() -> Option<(
+    Rig,
+    crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+)> {
+    use benilla_protocol::field::FIELD_UNIT_BYTES_0;
+    use benilla_protocol::messages::AllAchievementData;
+    let (mut rig, sent) =
+        Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER, (FIELD_UNIT_BYTES_0, 1)])?;
+    let horde = {
+        let data = benilla_formats::wow_data().expect("install");
+        let mut chain = benilla_formats::open_chain(&data).unwrap();
+        let cat = benilla_formats::load_achievement_catalog(&mut chain).unwrap();
+        cat.achievements
+            .iter()
+            .find(|a| a.faction == 0 && a.flags & 0x8a3 == 0 && a.category > 0 && a.category != 81)
+            .expect("a Horde-only achievement")
+            .id
+    };
+    let date = benilla_ui::script::WowDate::from_date(0, 1, 9).0;
+    summon_pet(&mut rig);
+    rig.packets(
+        vec![
+            group_list(0, &[("Mate", 0x50)], ME, 2),
+            SessionEvent::AllAchievementData(AllAchievementData {
+                achievements: vec![(horde, date)],
+                criteria: Vec::new(),
+            }),
+        ],
+        3,
+    );
+    use super::vehicle_characterization_tests::{ride, vehicle_create, DEMOLISHER, DEMOLISHER_ID};
+    rig.packets(vec![vehicle_create(DEMOLISHER, DEMOLISHER_ID, ME)], 3);
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 60);
+    record_into_cvar(
+        &mut rig,
+        "charzGone",
+        &["PLAYER_LEAVING_WORLD", "PLAYER_LOGOUT"],
+        "table.concat({tostring(UnitExists('player')), tostring(UnitGUID('player')), \
+         tostring(UnitExists('pet')), tostring(UnitExists('vehicle')), tostring(IsPartyLeader()), \
+         tostring(IsRaidLeader()), tostring((select(2, GetNumCompletedAchievements())))}, ' ')",
+    );
+    sent.try_iter().for_each(drop);
+    Some((rig, sent))
+}
+
+/// Whether a `CMSG_GROUP_DECLINE` went out since the last drain.
+fn declined(sent: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>) -> bool {
+    sent.try_iter()
+        .any(|c| matches!(c, benilla_session::net::ClientCommand::GroupDecline))
+}
+
+/// A port destroys our object, out of the lookup ahead of its destructor (`0x4d5985` -> `0x4d4790`, `0x6e50da`): `PLAYER_LEAVING_WORLD` reads no `"player"`, `"pet"` or `"vehicle"` and no faction filter (`0x5b3d0a`), the leader verbs still compare our guid (`0x52cce7`, `0x573a63`), and the party's part sends no decline (`0x52d1f3`).
+#[test]
+fn a_port_leaves_the_world_with_our_player_gone() {
+    let Some((mut rig, sent)) = lead_with_a_pet() else {
+        return;
+    };
+    rig.packets(vec![new_world()], 3);
+    assert_eq!(
+        recorded(&rig, "charzGone"),
+        "PLAYER_LEAVING_WORLD@nil nil nil nil 1 1 1,"
+    );
+    assert!(!declined(&sent));
+}
+
+/// A logout and a quit from the world destroy our object ahead of the UI shutdown (`0x406601`): the leave reads no `"player"`, `"pet"` or `"vehicle"` and sends no decline, our guid standing for the leader verbs until the object manager's goes (`0x4d6777`), ahead of `PLAYER_LOGOUT`.
+#[test]
+fn a_logout_and_a_quit_leave_the_world_with_our_player_gone() {
+    for quit in [false, true] {
+        let Some((mut rig, sent)) = lead_with_a_pet() else {
+            return;
+        };
+        if quit {
+            let world = rig.app.world_mut();
+            world.write_message(AppExit::Success);
+            crate::frames::lifecycle::shutdown_on_exit(world);
+        } else {
+            rig.packets(vec![SessionEvent::LoggedOut], 3);
+        }
+        let seen = recorded(&rig, "charzGone");
+        let events: Vec<&str> = seen.split_terminator(',').collect();
+        assert_eq!(
+            events[0], "PLAYER_LEAVING_WORLD@nil nil nil nil 1 1 1",
+            "quit: {quit}"
+        );
+        assert!(
+            events[1].starts_with("PLAYER_LOGOUT@nil nil nil nil nil nil "),
+            "quit: {quit}: {seen}"
+        );
+        assert!(!declined(&sent), "quit: {quit}");
+    }
+}
+
+/// A `/reload` runs the UI shutdown with our object held (`0x52b03e` -> `0x528f00`): its leave still reads `"player"`, `"pet"` and `"vehicle"` and the faction filter, and sends the decline (`0x52d1ff`).
+#[test]
+fn a_reload_leaves_the_world_with_our_player_held() {
+    let Some((mut rig, sent)) = lead_with_a_pet() else {
+        return;
+    };
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
+        .unwrap();
+    rig.run(4);
+    let seen = recorded(&rig, "charzGone");
+    let held = format!("1 0x{ME:016X} 1 1 1 1 0,");
+    assert!(
+        seen.starts_with(&format!("PLAYER_LEAVING_WORLD@{held}PLAYER_LOGOUT@{held}")),
+        "{seen}"
+    );
+    assert!(declined(&sent));
 }
 
 /// A new world's load closes the barber shop (`0x403ba2`), its `BARBER_SHOP_CLOSE` fired at that step, ahead of our player's destroy, whose regen in combat (`0x403ba7` -> `0x6e50d2`) and leave (`0x6e50da`) follow.
@@ -20176,7 +20290,11 @@ fn the_leave_parts_ahead_of_the_barber_read_the_shop_open() {
         &["PET_STABLE_CLOSED", "BARBER_SHOP_CLOSE"],
         "select('#', GetBarberShopStyleInfo(2))",
     );
-    rig.packets(vec![SessionEvent::LoggedOut], 3);
+    // A `/reload`'s leave, our object held for the style read (`0x52e930`).
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
+        .unwrap();
+    rig.run(4);
     let order = recorded(&rig, "charzBarberOpen");
     assert!(
         order.starts_with("PET_STABLE_CLOSED@4,") && order.ends_with("BARBER_SHOP_CLOSE@0,"),

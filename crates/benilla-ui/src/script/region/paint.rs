@@ -634,41 +634,6 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetTexCoordModifiesRect/GetTexCoordModifiesRect: the setter is the only writer of
-    // `[texture+0x124]`, the getter answers 1 or nil. Stored, not applied: there a set flag makes
-    // `SetTexCoord` re-derive the rect from the UV quad.
-    m.set(
-        "SetTexCoordModifiesRect",
-        lua.create_function(|lua, (this, arg): (Table, Value)| {
-            let rh = region_handle_of(lua, &this)?;
-            // The bool-or-default read with default 1, but a missing argument arrives here as nil
-            // and reads false, where the reference sets the flag.
-            let on = crate::script::binding_abi::bool_or_default(Some(&arg), false);
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .region_data
-                .entry(rh)
-                .or_default()
-                .tex_coord_modifies_rect = on;
-            Ok(())
-        })?,
-    )?;
-    m.set(
-        "GetTexCoordModifiesRect",
-        lua.create_function(|lua, this: Table| {
-            let rh = region_handle_of(lua, &this)?;
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model");
-            Ok(crate::script::binding_abi::flag(
-                model
-                    .region_data
-                    .get(&rh)
-                    .is_some_and(|d| d.tex_coord_modifies_rect),
-            ))
-        })?,
-    )?;
-
     // SetDrawLayer(layer) reads the layer name alone, against the five-row table; a further
     // argument is never read, as 1.12 has no sub-level within a layer. A name off the table, or no
     // name, raises the Usage line naming the region, and the layer stays.
@@ -759,34 +724,55 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // `TaxiFrame.lua:223` draws route lines, stored per corner in screen winding.
     m.set(
         "SetTexCoord",
-        // Each coordinate is a bare `lua_tonumber`, so nil or a table is 0; only the count is
-        // gated, 4 or 8.
+        // `0x48e170`: 4 or 8 coordinates, each a bare `lua_tonumber`, all within ±10000 (NaN is
+        // not), or it raises and stores nothing.
         lua.create_function(|lua, (this, args): (Table, mlua::Variadic<Value>)| {
-            let rest: Vec<f32> = args.iter().map(as_f32).collect();
             let rh = region_handle_of(lua, &this)?;
-            let coords = match rest.len() {
-                4 => Some(TexCoords::Rect([rest[0], rest[1], rest[2], rest[3]])),
+            if !matches!(args.len(), 4 | 8) {
+                let name = {
+                    let model = lua
+                        .app_data_ref::<crate::script::ModelCell>()
+                        .expect("model");
+                    crate::script::object::decode_id(&this)
+                        .ok()
+                        .and_then(|id| super::region_name_of(&model, id))
+                };
+                let name = name.as_deref().unwrap_or("<unnamed>");
+                return Err(mlua::Error::runtime(format!(
+                    "Usage: {name}:SetTexCoord(minX, maxX, minY, maxY) or SetTexCoord(ULx, ULy, \
+                     LLx, LLy, URx, URy, LRx, LRy)"
+                )));
+            }
+            let mut rest = [0.0_f32; 8];
+            for (i, arg) in args.iter().enumerate() {
+                let n = lua.coerce_number(arg.clone())?.unwrap_or(0.0);
+                rest[i] = n as f32;
+                // The 4-form compares its first three as stored floats, every other as the double.
+                let tested = if args.len() == 4 && i < 3 {
+                    f64::from(rest[i])
+                } else {
+                    n
+                };
+                if !(-10000.0..=10000.0).contains(&tested) {
+                    return Err(mlua::Error::runtime("TexCoord out of range"));
+                }
+            }
+            let coords = if args.len() == 4 {
+                TexCoords::Rect([rest[0], rest[1], rest[2], rest[3]])
+            } else {
                 // The arguments come UL, LL, UR, LR; `TexCoords::Corners` stores TL, TR, BR, BL.
-                8 => Some(TexCoords::Corners([
+                TexCoords::Corners([
                     [rest[0], rest[1]], // UL → TL
                     [rest[4], rest[5]], // UR → TR
                     [rest[6], rest[7]], // LR → BR
                     [rest[2], rest[3]], // LL → BL
-                ])),
-                // No arguments resets to the full texture, which is not 1.12's: its gate takes 4
-                // or 8.
-                0 => None,
-                n => {
-                    return Err(mlua::Error::runtime(format!(
-                        "SetTexCoord: expected 4 (edges) or 8 (corner pairs) args, got {n}"
-                    )))
-                }
+                ])
             };
             crate::script::model_mut_of(lua)
                 .region_data
                 .entry(rh)
                 .or_default()
-                .tex_coords = coords;
+                .tex_coords = Some(coords);
             Ok(())
         })?,
     )?;

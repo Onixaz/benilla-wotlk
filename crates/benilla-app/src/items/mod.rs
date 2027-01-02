@@ -158,6 +158,8 @@ pub(crate) struct HeldTemplate {
     pub(crate) sheath: u32,
     pub(crate) class: u32,
     pub(crate) subclass: u32,
+    /// The sound override as the held record packs it: a byte, -1 as 0xff (`0x6e05ae`).
+    pub(crate) sound_override: u8,
     /// `Material.dbc` id (1 metal, 2 wood, 5 chain, 6 plate, 7 cloth, 8 leather, 0 undefined), the
     /// only input to the draw/stow sound (`0x4d07b0`).
     pub(crate) material: u32,
@@ -199,8 +201,18 @@ pub(crate) fn enchant_lines(
 /// both read it. It reads the raw descriptor, not [`enchant_lines`]: Firestone and Orb of Fire both
 /// bind and print no line.
 pub(crate) fn already_bound(fields: &ObjectFields, cat: Option<&Enchants>) -> bool {
-    fields.item_flags().is_some_and(|f| f & 0x1 != 0)
-        || (0..ENCHANT_SLOTS as u8)
+    fields.item_flags().is_some_and(|f| f & 0x1 != 0) || binding_enchant(fields, None, cat)
+}
+
+/// The binding-enchant scan (`0x7073e0`): a live enchant slot names a binding row. It answers no
+/// for a template flagged `0x2000` (`0x7073f7`-`0x7073fe`); an uncached one is scanned.
+pub(crate) fn binding_enchant(
+    fields: &ObjectFields,
+    template: Option<&ItemInfo>,
+    cat: Option<&Enchants>,
+) -> bool {
+    template.is_none_or(|t| t.flags & 0x2000 == 0)
+        && (0..ENCHANT_SLOTS as u8)
             .any(|slot| live_enchant(fields, slot, cat).is_some_and(|id| binds(id, cat)))
 }
 
@@ -773,6 +785,7 @@ impl Items {
             sheath: i.sheath,
             class: i.class,
             subclass: i.subclass,
+            sound_override: i.sound_override_subclass as u8,
             material: i.material,
         })
     }
@@ -977,6 +990,7 @@ pub(crate) fn test_template(name: &str) -> ItemInfo {
     ItemInfo {
         class: 0,
         subclass: 0,
+        sound_override_subclass: -1,
         name: name.into(),
         display_info_id: 1,
         quality: 1,

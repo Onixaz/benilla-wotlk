@@ -1593,10 +1593,12 @@ impl CastLadder<'_, '_> {
         let enchants = self.trade_window.1.as_deref();
         let objects = &self.objects;
         let me = ctx.self_guid;
+        let items = &self.items;
         let bound_trade = |item: u64| {
-            objects
-                .object(item)
-                .is_some_and(|f| crate::frames::socket::bound_tradeable(f, me, enchants, played))
+            objects.object(item).is_some_and(|f| {
+                let template = f.object_entry().and_then(|e| items.template_cached(e));
+                crate::frames::socket::window_tradeable(f, me, template, enchants, played)
+            })
         };
         // The pressed spell's ranks in the book, taken here: a read of the lent book inside the
         // send would sit beside its owner writes (the cooldown store's), which refuse it.
@@ -2407,8 +2409,8 @@ fn send_spell_cast(
     }
     // The attempt's click, past the range and crowd-control rungs and above the target resolve, the cursor and the send (`0x80d6de`-`0x80d70f`).
     press.cast_sound(CastSound::of_attempt(def, commit, objects, items));
-    // A weapon imbue whose item is bound but still in its trade window asks first and the cast is
-    // released (`0x80cb23`); the Yes casts it at that item (`EndBoundTradeable("spellenchant")`).
+    // A weapon imbue whose item is bound but still in its trade window (`0x80caac`) asks first and
+    // the cast is released (`0x80cb23`); the Yes casts it at that item (`EndBoundTradeable("spellenchant")`).
     if let (Some(item), (Some(confirm), bound_trade)) = (item_target, trade_confirm) {
         if bound_trade(item) {
             debug!("ui_action: cast {spell_id} on {item:#x} ends its trade window — confirm first");

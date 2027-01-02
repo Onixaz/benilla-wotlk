@@ -169,11 +169,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(currency_text(lua, n, &separator, 0x400))
         })?,
     )?;
-    // GetCoinTextureString(amount [, fontHeight]) (`0x510d00` → `0x7e7e10`): each denomination
-    // present through `GOLD_AMOUNT_TEXTURE`, `SILVER_AMOUNT_TEXTURE` or `COPPER_AMOUNT_TEXTURE`
-    // with the amount and the height twice, gold first, joined by a space; a zero amount is
-    // `COPPER_AMOUNT_TEXTURE` with 0. The height is 14 unless the second argument is a number,
-    // truncated. The usage names `GetCoinText`, as the reference's does.
+    // GetCoinTextureString(amount [, fontHeight]) (`0x510d00` → `0x7e7e10`): the coin texture
+    // text ([`crate::strings::coin_texture_text`]), each template through the engine's string
+    // lookup. The height is 14 unless the second argument is a number, truncated. The usage
+    // names `GetCoinText`, as the reference's does.
     g.set(
         "GetCoinTextureString",
         lua.create_function(|lua, args: mlua::MultiValue| {
@@ -187,31 +186,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .map_or(14, crate::script::binding_abi::ftol),
                 None => 14,
             };
-            let unit = |key: &str, v: i32| {
-                let tmpl = crate::strings::global(lua, key).unwrap_or_default();
-                crate::strings::fill(
-                    &tmpl,
-                    &[
-                        crate::strings::Arg::D(v.into()),
-                        crate::strings::Arg::D(height.into()),
-                        crate::strings::Arg::D(height.into()),
-                    ],
-                )
-            };
-            if n == 0 {
-                return Ok(unit("COPPER_AMOUNT_TEXTURE", 0));
-            }
-            let [gold, silver, copper] = crate::strings::coin_parts(n);
-            let parts: Vec<String> = [
-                (gold, "GOLD_AMOUNT_TEXTURE"),
-                (silver, "SILVER_AMOUNT_TEXTURE"),
-                (copper, "COPPER_AMOUNT_TEXTURE"),
-            ]
-            .into_iter()
-            .filter(|&(v, _)| v != 0)
-            .map(|(v, key)| unit(key, v))
-            .collect();
-            Ok(parts.join(" "))
+            // The binding's buffer is 1024 bytes (`0x510d5a`).
+            Ok(crate::strings::coin_texture_text(
+                n,
+                height,
+                0x400,
+                &|key| crate::script::get_text::global_text(lua, key),
+            ))
         })?,
     )?;
     g.set(
@@ -264,6 +245,43 @@ mod tests {
         assert_eq!(
             s.eval::<String>("return GetCoinText(20304)").unwrap(),
             "7, 4 Copper"
+        );
+    }
+
+    /// `0x7e7e31`, `0x7e7e9a`: `GetCoinTextureString` reads each template through the engine's
+    /// string lookup (`0x819d40`, -1, 0): the plural twin first (enUS `_P1`), a number as its
+    /// text; and keeps to its 1024-byte buffer (`0x510d5a`).
+    #[test]
+    fn coin_texture_string_reads_its_templates_through_the_string_lookup() {
+        let s = crate::script::UiScript::new().unwrap();
+        s.run(
+            r#"GOLD_AMOUNT_TEXTURE = "%dG" GOLD_AMOUNT_TEXTURE_P1 = "%dG+"
+               SILVER_AMOUNT_TEXTURE = 7 COPPER_AMOUNT_TEXTURE = "%dC:%d:%d""#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<String>("return GetCoinTextureString(20304, 12)")
+                .unwrap(),
+            "2G+ 7 4C:12:12"
+        );
+        s.run(r#"COPPER_AMOUNT_TEXTURE_P1 = "" "#).unwrap();
+        assert_eq!(
+            s.eval::<String>("return GetCoinTextureString(0)").unwrap(),
+            ""
+        );
+        s.run(r#"GOLD_AMOUNT_TEXTURE_P1 = string.rep("x", 2000) .. "%d""#)
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>("return GetCoinTextureString(10000)")
+                .unwrap(),
+            "x".repeat(1023)
+        );
+        s.run(r#"SILVER_AMOUNT_TEXTURE = GOLD_AMOUNT_TEXTURE_P1"#)
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>("return GetCoinTextureString(10100)")
+                .unwrap(),
+            "x".repeat(1023)
         );
     }
     use crate::script::cursor::CursorPayload;

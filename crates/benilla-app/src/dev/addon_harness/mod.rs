@@ -3584,6 +3584,8 @@ mod dependency_tests {
 
         // The backpack: 16 slots, two filled.
         assert_eq!(s.eval::<i64>("return GetContainerNumSlots(0)").unwrap(), 16);
+        // Named by its global, which a VM without the stock files has not read.
+        s.run("BACKPACK_TOOLTIP = 'Backpack'").unwrap();
         assert_eq!(
             s.eval::<String>("return GetBagName(0)").unwrap(),
             "Backpack"

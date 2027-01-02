@@ -544,4 +544,34 @@ mod tests {
             "both reads pass no callback (`0x517530`): a miss asks nothing"
         );
     }
+
+    /// `IsDressableItem` reads a number with `is-number` and `lua_tointeger` (`0x517546`,
+    /// `0x517555`): a numeric string is an id, a fraction rounds half to even, and anything past
+    /// the i32 range is 0x80000000. The old read truncated, kept the low 32 bits of a 64-bit cast
+    /// and looked a numeric string up as a name.
+    #[test]
+    fn is_dressable_item_reads_its_number_with_lua_tointeger() {
+        let mut s = room();
+        let template = |inventory_type, recipe_creates| crate::script::ItemTemplateView {
+            inventory_type,
+            recipe_creates,
+            ..Default::default()
+        };
+        s.set_item_template(7000, template(11, 0));
+        s.set_item_template(7001, template(0, 7000));
+        s.set_item_template(7002, template(0, 0));
+        s.run(
+            r#"
+            assert(IsDressableItem("7000") == 1, "a numeric string is an id")
+            assert(IsDressableItem(" 7001 ") == 1, "with spaces too")
+            assert(IsDressableItem(7000.6) == 1 and IsDressableItem(7000.4) == 1)
+            assert(IsDressableItem(6999.6) == 1, "rounds up to 7000")
+            assert(IsDressableItem(7001.5) == nil, "half to even: 7002")
+            assert(IsDressableItem(7000.5) == 1, "half to even: 7000")
+            assert(IsDressableItem(2 ^ 32 + 7000) == nil, "past i32 is 0x80000000")
+            assert(IsDressableItem(-(2 ^ 32) + 7000) == nil)
+            "#,
+        )
+        .unwrap();
+    }
 }

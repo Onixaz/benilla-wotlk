@@ -108,6 +108,32 @@ fn unit(kind: ObjectType, health: u32) -> ObjectStore {
     )
 }
 
+/// A VM holding the globals `chunk` sets.
+fn words_vm(chunk: &str) -> benilla_ui::script::UiScript {
+    let script = benilla_ui::script::UiScript::new().unwrap();
+    script.run(chunk).unwrap();
+    script
+}
+
+/// A spell's miss word is its global's text at the emit, and an empty or absent one floats nothing.
+#[test]
+fn a_spell_miss_floats_the_global_of_its_outcome() {
+    let mut app = rig();
+    let word = |app: &mut App, code| {
+        run(app, move |log| {
+            log.world_word(MOB, ME, code, FIREBALL, false)
+        });
+        floated(app).into_iter().map(|w| w.0).collect::<Vec<_>>()
+    };
+    assert_eq!(word(&mut app, 1), [""; 0], "no VM, no word");
+    app.insert_non_send_resource(words_vm(
+        "COMBAT_TEXT_MISS = 'Raté' COMBAT_TEXT_RESIST = ''",
+    ));
+    assert_eq!(word(&mut app, 1), ["Raté"]);
+    assert_eq!(word(&mut app, 2), [""; 0], "empty");
+    assert_eq!(word(&mut app, 3), [""; 0], "absent");
+}
+
 /// The player and a mob, both streamed, and every resource the producers read.
 fn rig() -> App {
     let (tx, _rx) = crossbeam_channel::unbounded();
@@ -497,10 +523,16 @@ fn cast_start_and_success_split_on_the_cast_time() {
 #[test]
 fn go_misses_and_their_reflect() {
     let mut app = rig();
+    app.insert_non_send_resource(words_vm(
+        "COMBAT_TEXT_REFLECT = 'Renvoi' COMBAT_TEXT_DODGE = 'Esquive'",
+    ));
     run(&mut app, |log| {
         log.spell_go(ME, None, NOVA, 0, MOB, &[(MOB, 11)], &[(MOB, 3)]);
         log.spell_go(ME, None, SHOT, 0, MOB, &[(MOB, 3)], &[]);
     });
+    // The words have floated; the entries are read as with no VM.
+    app.world_mut()
+        .remove_non_send_resource::<benilla_ui::script::UiScript>();
     let all = entries(&mut app);
     let misses: Vec<(CombatLogEvent, u64, MissType)> = all
         .iter()
@@ -515,7 +547,7 @@ fn go_misses_and_their_reflect() {
         ]
     );
     let words: Vec<String> = floated(&mut app).into_iter().map(|w| w.0).collect();
-    assert_eq!(words, ["Reflect", "Dodge"], "never a word over the player");
+    assert_eq!(words, ["Renvoi", "Esquive"], "never a word over the player");
     assert!(feedback(&mut app).contains(&(ME, "DODGE", "", 0)));
 }
 
