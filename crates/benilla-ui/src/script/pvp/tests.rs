@@ -577,6 +577,35 @@ fn get_pvp_rank_info_takes_a_second_argument_three_different_ways() {
     });
 }
 
+/// A number as the team is `_ftol2` (`0x611d0b`), formatted into the key with `%d`: NaN and every
+/// number past the i32 range name team -2147483648, which no key has, so the answer is `nil, 0`,
+/// where a 64-bit truncation read 2^32 as team 0 and -2^32 + 1 as team 1.
+#[test]
+fn the_team_digit_takes_12340s_ftol() {
+    let (s, mut live_v) = seated();
+    crate::script::live::lending(&mut live_v, || {
+        seat_rank_globals(&s);
+        for (team, want) in [
+            ("0", Some("Senior Sergeant")),
+            ("1.9", Some("Sergeant Major")),
+            ("'0x1'", Some("Sergeant Major")),
+            ("2 ^ 32", None),
+            ("2 ^ 32 + 1", None),
+            ("-2 ^ 32 + 1", None),
+            ("2 ^ 31", None),
+            ("0 / 0", None),
+        ] {
+            let (name, number) = s
+                .eval::<(Option<String>, i64)>(&format!(
+                    "local n, r = GetPVPRankInfo(9, {team}) return n, r"
+                ))
+                .unwrap();
+            assert_eq!(name.as_deref(), want, "GetPVPRankInfo(9, {team})");
+            assert_eq!(number, if want.is_some() { 5 } else { 0 }, "{team}");
+        }
+    });
+}
+
 /// `GetPVPRankInfo` tests `lua_isnumber` and raises: not a `(nil, 0)` edge.
 #[test]
 fn get_pvp_rank_info_raises_without_a_numeric_first_argument() {

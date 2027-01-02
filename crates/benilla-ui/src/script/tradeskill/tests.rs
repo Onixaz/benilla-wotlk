@@ -299,6 +299,62 @@ fn the_inv_slot_filter_counts_listed_slots() {
     );
 }
 
+/// The filter setters read every argument through `_ftol2` (`0x5dd125`, `0x5dd1ab`, `0x5dd1ec`;
+/// `0x5dd267`, `0x5dd357`, `0x5dd389`): NaN and every number past the i32 range are
+/// `0x8000_0000`, so as an index (less one, `0x7fff_ffff`) it is past the list and raises, and as
+/// `on` or `exclusive` it is not 0. `DoTradeSkill`'s repeat is the inline chop's low dword
+/// (`0x5dac73`), so 2^63 is 0 and -1 is `0xffff_ffff`. A 64-bit truncation kept the low 32 bits
+/// of the index and flags, and a saturating cast made 2^63 the largest count and -1 none.
+#[test]
+fn the_filter_and_repeat_arguments_take_12340s_casts() {
+    let mut s = open();
+    let error = |s: &mut UiScript, call: &str| {
+        s.eval::<String>(&format!("return tostring(select(2, pcall({call})))"))
+            .unwrap()
+    };
+    for args in ["2 ^ 32 + 3, 1, 1", "-2 ^ 32 + 3, 1, 1", "0 / 0, 1, 1"] {
+        assert!(
+            error(&mut s, &format!("SetTradeSkillSubClassFilter, {args}"))
+                .contains("Bad sub class"),
+            "SetTradeSkillSubClassFilter({args})"
+        );
+    }
+    assert!(
+        error(&mut s, "SetTradeSkillInvSlotFilter, 2 ^ 32 + 2, 1, 1").contains("Bad inv slot"),
+        "SetTradeSkillInvSlotFilter(2 ^ 32 + 2, 1, 1)"
+    );
+    for args in [
+        "3, 2 ^ 32, 1",
+        "3, 1, 2 ^ 32",
+        "3, 1, 0 / 0",
+        "3.9, '0x1', 1",
+    ] {
+        s.run(&format!(
+            "SetTradeSkillSubClassFilter(0) SetTradeSkillSubClassFilter({args})"
+        ))
+        .unwrap();
+        assert_eq!(
+            names(&mut s),
+            ["Enchanting", "Runed Copper Rod"],
+            "SetTradeSkillSubClassFilter({args}) shows the rods alone"
+        );
+    }
+    s.run("SetTradeSkillSubClassFilter(0) SetTradeSkillInvSlotFilter(2, 1, 2 ^ 32)")
+        .unwrap();
+    assert_eq!(names(&mut s), ["Enchant", "Enchant Bracer - Minor Health"]);
+
+    s.run("SetTradeSkillInvSlotFilter(0) SetTradeSkillSubClassFilter(0) SelectTradeSkill(8)")
+        .unwrap();
+    for (times, want) in [("2 ^ 63", 0), ("2 ^ 32 + 1", 1), ("'0x1'", 1), ("-1", 2)] {
+        s.run(&format!("DoTradeSkill(8, {times})")).unwrap();
+        assert_eq!(
+            s.trade_skill_list_mut(|t| std::mem::take(&mut t.casts)),
+            [(7421, want)],
+            "DoTradeSkill(8, {times})"
+        );
+    }
+}
+
 /// The name filter folds case, fires TRADE_SKILL_FILTER_UPDATE once per change, and searches
 /// each recipe's texts; the level filter reads the product's required level.
 #[test]

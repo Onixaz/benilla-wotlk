@@ -258,8 +258,6 @@ pub(crate) mod lines;
 mod net;
 pub(crate) mod rewards;
 
-pub(crate) use lines::coin_text;
-
 /// The UI world entry's quest part (`0x5281d6` -> `0x58b940`), on a login and after every load.
 pub(crate) fn enter_world(world: &mut World) {
     if let Some(mut quest) = world.get_non_send_resource_mut::<QuestGiver>() {

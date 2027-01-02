@@ -950,7 +950,8 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
 
     // GetInventoryItemsForSlot(slot [, table]) (`0x5e95c0`): every held item that fits the
     // 1-based slot, location → entry: the equipment, the backpack and bags, and with a banker the
-    // bank. A number outside 1..19 answers nothing; a slot name is its last
+    // bank. A number outside 1..19 (after the chop to 32 bits, so 2^32 + 1 is slot 1) answers
+    // nothing; a slot name is its last
     // `PaperDollItemFrame.dbc` row's number less one, unbounded, where 12340 keeps the number and
     // lists the slot after (`0x5e967f`, docs/DEVIATIONS.md); row 0 is refused (`0x5e9696`).
     g.set(
@@ -962,11 +963,13 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
             const USAGE: &str = "Usage: GetInventoryItemsForSlot(slot [, returnTable])";
             let slot0 = match (lua.coerce_number(slot.clone())?, &slot) {
                 (Some(n), _) => {
-                    let slot0 = (n - 1.0) as i64;
-                    if !(0..EQUIPMENT_SET_SLOTS as i64).contains(&slot0) {
+                    // 1.0 taken off as a double, then the inline chop's low dword, unsigned
+                    // against 0x12 (`0x5e95e8`, `0x5e9603`, `0x5e9609`).
+                    let slot0 = super::binding_abi::chop(n - 1.0) as u32;
+                    if slot0 >= EQUIPMENT_SET_SLOTS as u32 {
                         return Ok(Value::Nil);
                     }
-                    slot0
+                    i64::from(slot0)
                 }
                 (None, Value::String(s)) => {
                     let name = s.to_string_lossy();
@@ -1774,6 +1777,33 @@ mod tests {
         )
         .unwrap();
         assert!(s.run("GetInventoryItemsForSlot({})").is_err());
+    }
+
+    /// `GetInventoryItemsForSlot` takes 1.0 off its number as a double, then keeps the chop's low
+    /// dword, unsigned against 0x12 (`0x5e95e8`, `0x5e9603`): 2^32 + 16 is slot 16, and 2^63 and
+    /// NaN, whose chop is 0 after the subtraction, are slot 1. A 64-bit truncation answered
+    /// nothing for 2^32 + 16 and 2^63.
+    #[test]
+    fn the_flyout_slot_takes_12340s_chop() {
+        let s = script();
+        s.run(
+            r#"
+            local function count(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n end
+            local function at(slot) return loadstring("return GetInventoryItemsForSlot(" .. slot .. ")")() end
+            for _, slot in ipairs({ "16", "16.9", "'0x10'", "2 ^ 32 + 16", "-2 ^ 32 + 16" }) do
+                local t = at(slot)
+                assert(t and count(t) == 2 and t[0x100010] == 200, slot)
+            end
+            for _, slot in ipairs({ "1", "0.5", "0 / 0", "2 ^ 63", "2 ^ 32 + 1" }) do
+                local t = at(slot)
+                assert(t and t[0x100010] == nil, slot .. " is the head slot")
+            end
+            for _, slot in ipairs({ "0", "20", "-2 ^ 31", "2 ^ 31 + 1", "2 ^ 32" }) do
+                assert(at(slot) == nil, slot)
+            end
+            "#,
+        )
+        .unwrap();
     }
 
     /// `GameTooltip:SetEquipmentSet`: the name and count, then equipped, in bags, ignored and a

@@ -1007,11 +1007,9 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "SetTrainerService",
         lua.create_function(|lua, (this, index): (Table, Value)| {
             const INVALID: &str = "Invalid trainer service in SetTrainerService(index)";
-            let index = match index {
-                Value::Integer(i) => i,
-                Value::Number(n) => n as i64,
-                _ => return Err(mlua::Error::runtime(INVALID)),
-            };
+            // `lua_isnumber` (`0x62e935`), so a numeric string is its number, then `_ftol2`
+            // (`0x62e94d`).
+            let index = i64::from(super::binding_abi::ftol_arg(lua, index, INVALID)?);
             let Some(subject) = super::trainer::service_tooltip(lua, index) else {
                 return Err(mlua::Error::runtime(INVALID));
             };

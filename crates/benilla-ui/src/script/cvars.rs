@@ -1041,9 +1041,10 @@ fn install_video_verbs(lua: &Lua) -> mlua::Result<()> {
     // ── GetRefreshRates ─────────────────────────────────────────────────────────────────────
     // The rates the monitor offers at one listed size, ascending and deduplicated (`0x54f690`):
     // the size is the argument's 1-based entry, or the first without a number, which is how the
-    // stock dropdown calls it (`VideoOptionsPanels.lua:274`). An index past the count answers no
-    // values. A platform with no mode-set publishes the single rate 0, the stock panel's sentinel
-    // for a disabled dropdown (`:280`).
+    // stock dropdown calls it (`VideoOptionsPanels.lua:274`). A number is the inline chop's low
+    // dword less one (`0x54f6d7`), unsigned, so 0, a negative and NaN are past the count as an
+    // index past it is, and answer no values (`0x54f719`). A platform with no mode-set publishes
+    // the single rate 0, the stock panel's sentinel for a disabled dropdown (`:280`).
     lua.globals().set(
         "GetRefreshRates",
         lua.create_function(|lua, args: mlua::MultiValue| {
@@ -1052,7 +1053,9 @@ fn install_video_verbs(lua: &Lua) -> mlua::Result<()> {
                 None => None,
             };
             let modes = display_modes(lua).0;
-            let idx = n.map_or(0, |v| (v.trunc() as i64 - 1).max(0) as usize);
+            let idx = n.map_or(0, |v| {
+                super::binding_abi::chop(v).wrapping_sub(1) as u32 as usize
+            });
             let mut out = mlua::MultiValue::new();
             if let Some(m) = modes.get(idx) {
                 for rate in &m.refresh_rates {
@@ -1283,6 +1286,50 @@ mod tests {
             ("4", "2"),
         ] {
             assert_eq!(format(&s, n), want, "SetMultisampleFormat({n})");
+        }
+    }
+
+    /// `GetRefreshRates`' index is the inline chop's low dword less one, unsigned against the
+    /// count (`0x54f6d7`, `0x54f719`): 2^32 + 1 is the first size, and 0, a negative and NaN are
+    /// past the count with no rates, where a 64-bit truncation clamped to the first; no number is
+    /// the first size.
+    #[test]
+    fn the_refresh_rate_index_takes_12340s_chop() {
+        use super::{ScreenMode, ScreenResolution};
+        let mode = |width, height, refresh_rates: &[u32]| ScreenMode {
+            size: ScreenResolution { width, height },
+            refresh_rates: refresh_rates.to_vec(),
+        };
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_modes(
+            vec![
+                mode(800, 600, &[60, 75]),
+                mode(1024, 768, &[60]),
+                mode(1920, 1080, &[60, 144]),
+            ],
+            None,
+        );
+        let rates = |s: &UiScript, n: &str| {
+            s.eval::<String>(&format!(
+                "return table.concat({{ GetRefreshRates({n}) }}, ',')"
+            ))
+            .unwrap_or_else(|e| panic!("GetRefreshRates({n}): {e}"))
+        };
+        for (n, want) in [
+            ("1", "60,75"),
+            ("3.9", "60,144"),
+            ("'2'", "60"),
+            ("2 ^ 32 + 1", "60,75"),
+            ("-2 ^ 32 + 2", "60"),
+            ("0", ""),
+            ("-1", ""),
+            ("0 / 0", ""),
+            ("2 ^ 63", ""),
+            ("4", ""),
+            ("'x'", "60,75"),
+            ("", "60,75"),
+        ] {
+            assert_eq!(rates(&s, n), want, "GetRefreshRates({n})");
         }
     }
 

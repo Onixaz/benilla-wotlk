@@ -8,11 +8,16 @@ const MASTER: u64 = 0xF130_0000_0000_0099;
 /// A world at the Stormwind flight master (2) knowing Sentinel Hill (4), Ironforge (6) and
 /// Thelsamar (8), the player Honored with it; `None` without the install.
 fn stormwind() -> Option<(World, crossbeam_channel::Receiver<ClientCommand>)> {
+    stormwind_at(9000)
+}
+
+/// [`stormwind`] with the player at `standing` with the flight master's faction.
+fn stormwind_at(standing: i32) -> Option<(World, crossbeam_channel::Receiver<ClientCommand>)> {
     use benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE;
     let data = benilla_formats::wow_data_or_skip!(None);
     let mut chain = benilla_formats::open_chain(&data).expect("open chain");
     let catalogs = TaxiCatalogs::load(&mut chain).expect("taxi DBCs");
-    let (factions, template, reps) = crate::target::stormwind_fixture(&mut chain, 9000);
+    let (factions, template, reps) = crate::target::stormwind_fixture(&mut chain, standing);
     let (tx, rx) = crossbeam_channel::unbounded();
     let mut world = World::new();
     world.init_resource::<TaxiState>();
@@ -56,6 +61,21 @@ fn slot(world: &World, name: &str) -> u32 {
         .iter()
         .position(|n| n.name == name)
         .expect(name) as u32
+}
+
+/// `TaxiNodeCost` of a chain for a player Exalted with the flight master: its reaction reads 7
+/// (`0x7251c0`), so the chain's sum is read at Exalted's tier 4 (`0x591488`-`0x591491`), 40 + 88
+/// for Thelsamar through Ironforge, not Revered's tier 3.
+#[test]
+fn an_exalted_players_chain_fare_takes_the_exalted_tier() {
+    let Some((mut world, _rx)) = stormwind_at(42_000) else {
+        return;
+    };
+    let s = slot(&world, "Thelsamar, Loch Modan");
+    let cost = world
+        .run_system_once(move |live: TaxiLive| live.cost(s))
+        .unwrap();
+    assert_eq!(cost, 128);
 }
 
 /// `TaxiNodeCost` at the call (`0x591350`): Honored makes 0.1 off a direct hop, as no 3.3.5a field
