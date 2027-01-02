@@ -212,8 +212,6 @@ const SET_LIGHT_USAGE: &str = "Usage: Model:SetLight(enabled[, omni, dirX, dirY,
 enum SetLight {
     /// A non-number where one is required: `luaL_error(SET_LIGHT_USAGE)`.
     Raise,
-    /// `enabled == 0` returns before the copy, so the call neither disables nor edits the light.
-    NoOp,
     /// The light, copied whole over the widget's.
     Set(ModelLight),
 }
@@ -227,8 +225,15 @@ fn parse_set_light(a: &[Value]) -> SetLight {
     let Some(enabled) = a.first().and_then(number) else {
         return SetLight::Raise;
     };
+    // 0 ends the walk with success (`0x960a55`), so the block is copied as built (`0x834a40`).
     if enabled as i32 == 0 {
-        return SetLight::NoOp;
+        return SetLight::Set(ModelLight {
+            enabled: false,
+            omni: true,
+            vector: [0.0; 3],
+            ambient: [0.0; 3],
+            diffuse: [0.0; 3],
+        });
     }
     // Lua indices 3..=7 (omni, x, y, z, ambient intensity) are required once enabled.
     let mut head = [0.0f32; 5];
@@ -422,7 +427,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let a: Vec<Value> = it.collect();
             match parse_set_light(&a) {
                 SetLight::Raise => Err(mlua::Error::runtime(SET_LIGHT_USAGE)),
-                SetLight::NoOp => with_model(lua, &this, |_| ()),
                 SetLight::Set(l) => with_model(lua, &this, |m| m.light = l),
             }
         })?,
@@ -841,7 +845,6 @@ pub(super) fn install_ffx(lua: &Lua) -> mlua::Result<()> {
                 let a: Vec<Value> = it.collect();
                 let light = match parse_set_light(&a) {
                     SetLight::Set(l) => Some(l),
-                    SetLight::NoOp => Some(ModelLight::default()),
                     SetLight::Raise => None,
                 };
                 match light {

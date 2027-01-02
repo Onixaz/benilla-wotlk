@@ -702,13 +702,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // GetSocketItemBoundTradeable() (`0x5c4ea0` → `0x5c4970`): bound, but still in its trade
-    // window (`0x709550`).
+    // window, which a binding enchant ends here (`0x709550`).
     g.set(
         "GetSocketItemBoundTradeable",
         lua.create_function(|lua, ()| {
             let model = crate::script::model_mut_of(lua);
-            let tradeable = find(&model, model.socket_info.item)
-                .is_some_and(|h| h.bound() && super::refund::bound_trade_open(&model, h.guid()));
+            let tradeable = find(&model, model.socket_info.item).is_some_and(|h| {
+                h.bound()
+                    && super::refund::bound_trade_open(&model, h.guid())
+                    && !crate::script::read_live(|l| l.trade_item_facts(h.guid()))
+                        .flatten()
+                        .is_some_and(|f| f.soulbound_enchant)
+            });
             Ok(flag(tradeable))
         })?,
     )?;

@@ -342,11 +342,16 @@ fn the_light_tuple_is_opaque_and_survives_the_round_trip() {
         assert!((c - want).abs() < 1e-5, "diffuse folded: {c} vs {want}");
     }
 
-    // `SetLight(0, …)` returns before the copy: a no-op, not a way to switch a light off.
-    s.run("MLight:SetLight(0, 1, 5, 5, 5, 1, 1, 1, 1, 1, 1, 1, 1)")
-        .unwrap();
-    let after: Vec<f64> = s.eval("return { MLight:GetLight() }").unwrap();
-    assert_eq!(after, l, "SetLight(0, …) is a no-op, not a disable");
+    // `SetLight(0, …)` copies the fresh block whatever follows the 0: off, omni, at the origin,
+    // and both colours black, each a lone 0.
+    let off = vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    for call in ["0", "0, 1, 5, 5, 5, 1, 1, 1, 1, 1, 1, 1, 1", "0, 'x'"] {
+        s.run("MLight:SetLight(1, 0, 0, -1, 0, 1, 1, 1, 1, 1, 1, 1, 1)")
+            .unwrap();
+        s.run(&format!("MLight:SetLight({call})")).unwrap();
+        let after: Vec<f64> = s.eval("return { MLight:GetLight() }").unwrap();
+        assert_eq!(after, off, "SetLight({call})");
+    }
 
     // A zero ambient intensity skips its colour triple without advancing the cursor, so the next
     // argument (stack index 8) is the diffuse intensity: 0.5, against a white colour.

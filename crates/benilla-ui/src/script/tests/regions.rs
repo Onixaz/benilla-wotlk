@@ -859,8 +859,6 @@ fn the_two_region_leaves_answer_their_own_maps() {
         "SetTexCoord",
         "SetBlendMode",
         "GetBlendMode",
-        "SetTexCoordModifiesRect",
-        "GetTexCoordModifiesRect",
         "GetVertexColor",
         // 3.3.5a's Texture `SetRotation` (`0x48c860`); a FontString has none.
         "SetRotation",
@@ -1360,66 +1358,16 @@ fn get_blend_mode_answers_one_string_and_defaults_to_the_ctors_blend() {
         .unwrap());
 }
 
-/// `Texture:GetTexCoordModifiesRect` answers `1` or nil. The flag is stored, not applied: on the
-/// reference it makes `SetTexCoord` re-derive the rect.
+/// 12340's Texture method table has no `TexCoordModifiesRect` pair.
 #[test]
-fn tex_coord_modifies_rect_is_one_slash_nil_and_moves_no_rect_yet() {
-    let mut s = crate::script::UiScript::new().unwrap();
-    s.set_screen_size(1024.0, 768.0);
-    s.run(
-        r#"
-        TCMOwner = CreateFrame("Frame", "TCMOwner")
-        TCMOwner:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 100, 100)
-        TCMOwner:SetWidth(200); TCMOwner:SetHeight(200)
-        TCMTex = TCMOwner:CreateTexture("TCMTex", "ARTWORK")
-        TCMTex:SetTexture("Interface\\TcmArt")
-        TCMTex:SetPoint("BOTTOMLEFT", TCMOwner, "BOTTOMLEFT", 0, 0)
-        TCMTex:SetWidth(64); TCMTex:SetHeight(32)
-        "#,
-    )
-    .unwrap();
-    s.resolve();
-    let before = region_tex_rect(&s, "TcmArt");
-
-    assert_eq!(
-        s.arity("TCMTex:GetTexCoordModifiesRect()").unwrap(),
-        1,
-        "arity 1"
-    );
-    assert!(
-        s.eval::<bool>("return TCMTex:GetTexCoordModifiesRect() == nil")
-            .unwrap(),
-        "unset is nil, not false"
-    );
-
-    s.run("TCMTex:SetTexCoordModifiesRect(1)").unwrap();
-    assert!(
-        s.eval::<bool>("return TCMTex:GetTexCoordModifiesRect() == 1")
-            .unwrap(),
-        "set is the NUMBER 1, not true"
-    );
-    assert_eq!(
-        s.eval::<String>("return type(TCMTex:GetTexCoordModifiesRect())")
-            .unwrap(),
-        "number",
-        "kind number, never boolean"
-    );
-
-    // The assertion that changes when the rect re-derivation is built.
-    s.run("TCMTex:SetTexCoord(0, 0.25, 0, 0.5)").unwrap();
-    s.resolve();
-    assert_eq!(
-        region_tex_rect(&s, "TcmArt"),
-        before,
-        "the flag does not (yet) let SetTexCoord re-derive the region's rect"
-    );
-
-    s.run("TCMTex:SetTexCoordModifiesRect(nil)").unwrap();
-    assert!(
-        s.eval::<bool>("return TCMTex:GetTexCoordModifiesRect() == nil")
-            .unwrap(),
-        "cleared back to nil"
-    );
+fn texture_has_no_tex_coord_modifies_rect_methods() {
+    let s = script();
+    assert!(s
+        .eval::<bool>(
+            r#"local t = CreateFrame("Frame"):CreateTexture()
+               return t.SetTexCoordModifiesRect == nil and t.GetTexCoordModifiesRect == nil"#
+        )
+        .unwrap());
 }
 
 /// `SetText` (`0x483910`) with the string the FontString holds, or empty over empty, returns

@@ -217,6 +217,9 @@ pub struct ItemDbcRow {
     pub display: u32,
     pub class: u8,
     pub subclass: u8,
+    /// `SoundOverrideSubclassID`, the subclass whose impact sounds the item takes; -1 packs to
+    /// 0xff, the item's own.
+    pub sound_override: u8,
     pub material: u8,
     pub inventory_type: u8,
     pub sheath: u8,
@@ -250,6 +253,7 @@ fn item_rows_from_records(rs: &RecordSet) -> HashMap<u32, ItemDbcRow> {
                 display: u32_at(r, 5)?,
                 class: byte(r, 1),
                 subclass: byte(r, 2),
+                sound_override: byte(r, 3),
                 material: byte(r, 4),
                 inventory_type: byte(r, 6),
                 sheath: byte(r, 7),
@@ -369,6 +373,7 @@ mod tests {
                 display: 5532,
                 class: 2,
                 subclass: 7,
+                sound_override: 0xff,
                 material: 1,
                 inventory_type: 21,
                 sheath: 3,

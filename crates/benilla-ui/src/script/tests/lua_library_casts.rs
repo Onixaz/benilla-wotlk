@@ -288,6 +288,29 @@ fn date_and_difftime_take_12340s_ftol_times() {
     ]);
 }
 
+/// `difftime` reads its second time before its first (`0x8178b3`, then `0x8178c2`), so when both
+/// are bad the error is argument 2's; a bad first time alone is still argument 1's.
+#[test]
+fn difftime_reads_12340s_second_time_first() {
+    let s = script();
+    let error = |chunk: &str| {
+        s.eval::<String>(&format!(
+            "return tostring(select(2, pcall(difftime, {chunk})))"
+        ))
+        .unwrap_or_else(|e| panic!("{chunk}: {e}"))
+    };
+    // The argument the error names: mlua's message, "bad argument #N...".
+    let names = |chunk: &str, n: &str| {
+        let e = error(chunk);
+        assert!(e.contains(&format!("bad argument #{n}")), "{chunk}: {e}");
+    };
+    names("'x', 'y'", "2");
+    names("'x', {}", "2");
+    names("'x'", "1");
+    names("'x', 5", "1");
+    names("nil, 5", "1");
+}
+
 /// `debuglocals`' level is the runtime's float-to-integer call (`0x819a8c`), so 2^31 + 0.5 is
 /// -2147483648 and so the caller; a table's number key prints through the same call
 /// (`0x819519`), and a numeric string key is read as Lua reads numbers.

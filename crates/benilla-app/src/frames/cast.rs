@@ -3041,6 +3041,7 @@ mod tests {
                 3,
                 0,
                 "Chest".into(),
+                String::new(),
                 open_text.into(),
                 close_text.into(),
                 &data,

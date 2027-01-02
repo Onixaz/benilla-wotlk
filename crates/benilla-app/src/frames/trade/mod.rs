@@ -472,9 +472,6 @@ pub(crate) fn unit_name_line(
 /// `ITEM_FIELD_FLAGS`' trade-window bit (`0x708b66`).
 const ITEM_FLAG_BOP_TRADEABLE: u32 = 0x100;
 
-/// The template bit the binding-enchant test returns on (`0x7073f7`).
-const ITEM_FLAG_PETITION: u32 = 0x2000;
-
 /// The offer gates' reads off an item's fields, its template and, for a bag, the objects it holds (`0x708520`, `0x708b40`, `0x7073e0`, `0x587b2c`, `0x5125b0`, `0x707c60`).
 pub(crate) fn item_facts(
     fields: &benilla_protocol::ObjectFields,
@@ -487,8 +484,7 @@ pub(crate) fn item_facts(
     let flags = fields.item_flags().unwrap_or(0);
     let enchant_ids =
         || (0..12u8).filter_map(|slot| crate::items::live_enchant(fields, slot, enchants));
-    let soulbound_enchant = template.is_none_or(|t| t.flags & ITEM_FLAG_PETITION == 0)
-        && enchant_ids().any(|id| crate::items::binds(id, enchants));
+    let soulbound_enchant = crate::items::binding_enchant(fields, template, enchants);
     // The bag's own count is of slots holding an item object (`0x5125b0`).
     let bag_items = fields.is_container().then(|| {
         let slots = fields.container_num_slots().unwrap_or(0).min(36) as u8;
