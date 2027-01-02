@@ -1,9 +1,112 @@
-use mlua::{Function, ObjectLike, Table};
+use mlua::{Function, Lua, ObjectLike, Table};
 
 use crate::framexml::{self, Element};
 use crate::script::anim::{self, lua as anim_lua, Kind, OriginPoint};
 
-use super::{children_named, Loader};
+use super::{children_named, Loader, TemplateReport};
+
+/// A virtual node held for one load (`0x812ce0`): found by the whole `inherits` text, no list, and
+/// locked until dropped (`0x812d20`), so a load that reaches the same name again is refused.
+pub(crate) struct HeldTemplate<'a> {
+    lua: &'a Lua,
+    key: String,
+    node: Element,
+}
+
+/// Why [`HeldTemplate::acquire`] gave no node, in the reference's words.
+const MISSING: &str = "Couldn't find inherited node";
+const RECURSIVE: &str = "Recursively inherited node";
+
+impl<'a> HeldTemplate<'a> {
+    pub(crate) fn acquire(lua: &'a Lua, name: &str) -> Result<Self, &'static str> {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        let templates = model.framexml_templates.borrow();
+        let node = templates
+            .get(name)
+            .or_else(|| {
+                templates
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v)
+            })
+            .ok_or(MISSING)?;
+        let key = name.to_ascii_lowercase();
+        if !model.framexml_held.borrow_mut().insert(key.clone()) {
+            return Err(RECURSIVE);
+        }
+        Ok(Self {
+            lua,
+            key,
+            node: node.clone(),
+        })
+    }
+
+    /// The name the node was registered under.
+    fn name(&self) -> &str {
+        self.node.name().unwrap_or(&self.key)
+    }
+}
+
+impl Drop for HeldTemplate<'_> {
+    fn drop(&mut self) {
+        if let Some(model) = self.lua.app_data_ref::<crate::script::ModelCell>() {
+            model.framexml_held.borrow_mut().remove(&self.key);
+        }
+    }
+}
+
+/// `CreateAnimationGroup`'s template on the group it just made (`0x49e350`): the node's load, then
+/// the post-load. `$parent` in the template is the group's name, else its owner's.
+pub(crate) fn apply_group_template(
+    lua: &Lua,
+    owner: &Table,
+    group: &Table,
+    name: Option<&str>,
+    template: &HeldTemplate,
+) -> mlua::Result<TemplateReport> {
+    let gid = crate::script::object::decode_id(group)?;
+    let mut loader = Loader::for_template(lua);
+    let base = loader.anim_base(owner, name);
+    let dbg = format!("CreateAnimationGroup(inherits=\"{}\")", template.name());
+    loader.load_group_node(&template.node, owner, group, gid, &base, &dbg)?;
+    post_load_group(lua, gid);
+    Ok(TemplateReport::of(loader.report))
+}
+
+/// `CreateAnimation`'s template on the animation it just made (`0x4a7e00`): the node's load, then
+/// its `OnLoad` (`0x497e40`).
+pub(crate) fn apply_anim_template(
+    lua: &Lua,
+    aid: u32,
+    anim: &Table,
+    name: Option<&str>,
+    template: &HeldTemplate,
+) -> TemplateReport {
+    let mut loader = Loader::for_template(lua);
+    let dbg = format!("CreateAnimation(inherits=\"{}\")", template.name());
+    loader.load_anim(&template.node, aid, anim, name.unwrap_or("<unnamed>"), &dbg);
+    anim_lua::fire(lua, aid, "OnLoad", Vec::new());
+    TemplateReport::of(loader.report)
+}
+
+/// The group's post-load (`0x49c2a0`): each animation's `OnLoad`, one made by an earlier `OnLoad`
+/// included, then the sort and the group's `OnLoad`.
+fn post_load_group(lua: &Lua, gid: u32) {
+    let at = |i: usize| {
+        let model = crate::script::model_mut_of(lua);
+        let group = model.anims.groups.get(&gid)?;
+        group.anims.get(i).copied()
+    };
+    let mut i = 0;
+    while let Some(aid) = at(i) {
+        anim_lua::fire(lua, aid, "OnLoad", Vec::new());
+        i += 1;
+    }
+    anim_lua::sort(lua, gid);
+    anim_lua::fire(lua, gid, "OnLoad", Vec::new());
+}
 
 impl Loader<'_> {
     /// `<Animations>` (`0x4883f0`), right after the region's `parentKey`: each `<AnimationGroup>`
@@ -27,16 +130,13 @@ impl Loader<'_> {
                     continue;
                 }
                 if let Err(e) = self.load_group(node, owner, owner_name, dbg) {
-                    self.report
-                        .errors
-                        .push(format!("{dbg}: <AnimationGroup>: {e}"));
+                    self.report_error(format!("{dbg}: <AnimationGroup>: {e}"), &e);
                 }
             }
         }
     }
 
-    /// One `<AnimationGroup>`: its name (`0x497770`), then its attributes and children in order
-    /// (`0x49a060`), each animation named and loaded as it is made (`0x4977b0`).
+    /// One `<AnimationGroup>` (`0x816000`): its name (`0x497770`), its load and its post-load.
     fn load_group(
         &mut self,
         node: &Element,
@@ -51,12 +151,51 @@ impl Loader<'_> {
         let who = anim_lua::owner_of(lua, owner)?;
         let group = anim_lua::create_group(lua, who, name.clone())?;
         let gid = crate::script::object::decode_id(&group)?;
-        if node.attr("inherits").is_some_and(|i| !i.is_empty()) {
-            self.report.warnings.push(format!(
-                "{dbg}: AnimationGroup inherits= is not built; ignored"
-            ));
+        let base = name.unwrap_or_else(|| owner_name.to_string());
+        self.load_group_node(node, owner, &group, gid, &base, dbg)?;
+        post_load_group(lua, gid);
+        Ok(())
+    }
+
+    /// The name `$parent` takes in an object `name`d on `owner`: its own, else the nearest above.
+    fn anim_base(&self, owner: &Table, name: Option<&str>) -> String {
+        if let Some(name) = name.filter(|n| !n.is_empty()) {
+            return name.to_string();
         }
-        self.bind_parent_key(node, owner, &group);
+        let (own, above) = self.frame_names(owner);
+        own.filter(|n| !n.is_empty()).unwrap_or(above)
+    }
+
+    /// The template `node` inherits, held for its load. A name that gives none warns in the
+    /// reference's words and the load goes on without it (`0x49a060`, `0x49b810`).
+    fn hold_inherited<'l>(
+        lua: &'l Lua,
+        node: &Element,
+        warnings: &mut Vec<String>,
+    ) -> Option<HeldTemplate<'l>> {
+        let inherits = node.attr("inherits").filter(|i| !i.is_empty())?;
+        HeldTemplate::acquire(lua, inherits)
+            .map_err(|why| warnings.push(format!("{why}: {inherits}")))
+            .ok()
+    }
+
+    /// A group's load of one node (`0x49a060`): the node it inherits first, through this same load,
+    /// then its own attributes and children in order, each animation named and loaded as it is made
+    /// (`0x4977b0`).
+    fn load_group_node(
+        &mut self,
+        node: &Element,
+        owner: &Table,
+        group: &Table,
+        gid: u32,
+        base: &str,
+        dbg: &str,
+    ) -> mlua::Result<()> {
+        let lua = self.lua;
+        if let Some(t) = Self::hold_inherited(lua, node, &mut self.report.warnings) {
+            self.load_group_node(&t.node, owner, group, gid, base, dbg)?;
+        }
+        self.bind_parent_key(node, owner, group);
         if let Some(l) = node.attr("looping").filter(|l| !l.is_empty()) {
             if let Err(e) = group.call_method::<()>("SetLooping", l) {
                 self.report
@@ -69,14 +208,13 @@ impl Loader<'_> {
                 .and_then(|v| v.trim().parse::<f64>().ok())
                 .unwrap_or(0.0)
         };
+        // Written by every load, so a node without one clears its template's.
         let (x, y) = (num("initialOffsetX"), num("initialOffsetY"));
         group.call_method::<()>("SetInitialOffset", (x, y))?;
-        let base = name.clone().unwrap_or_else(|| owner_name.to_string());
-        let mut anims = Vec::new();
         for child in &node.children {
             let tag = child.tag.as_str();
             if tag.eq_ignore_ascii_case("Scripts") {
-                self.load_anim_scripts(child, gid, true, &base, dbg);
+                self.load_anim_scripts(child, gid, true, base, dbg);
                 continue;
             }
             let kind = match tag.to_ascii_lowercase().as_str() {
@@ -85,26 +223,31 @@ impl Loader<'_> {
                 }
                 _ => continue,
             };
-            let aname = child.name().map(|raw| framexml::resolve_name(raw, &base));
+            let aname = child.name().map(|raw| framexml::resolve_name(raw, base));
             let (aid, anim) = anim_lua::xml_anim(lua, gid, kind, aname.clone())?;
-            self.bind_parent_key(child, &group, &anim);
-            self.load_anim(child, aid, &anim, aname.as_deref().unwrap_or(&base), dbg);
-            anims.push(aid);
+            self.load_anim(child, aid, &anim, aname.as_deref().unwrap_or(base), dbg);
         }
-        // The group's post-load (`0x49c2a0`): each animation's `OnLoad`, the sort, the group's
-        // `OnLoad`.
-        for aid in anims {
-            anim_lua::fire(lua, aid, "OnLoad", Vec::new());
-        }
-        anim_lua::sort(lua, gid);
-        anim_lua::fire(lua, gid, "OnLoad", Vec::new());
         Ok(())
     }
 
-    /// An animation's load (`0x49b810`) and its kinds' (`0x49c170` Alpha, `0x49bb00` Translation).
+    /// An animation's load of one node (`0x49b810`) and its kinds' (`0x49c170` Alpha, `0x49bb00`
+    /// Translation, `0x49bc10` Rotation, `0x49bd20` Scale): the node it inherits first, through
+    /// this same load. An alpha's change, a translation's offset and a scale's factors are written
+    /// by every load; the rest only where the node has them.
     fn load_anim(&mut self, node: &Element, aid: u32, anim: &Table, base: &str, dbg: &str) {
         let num = |k: &str| node.attr(k).and_then(|v| v.trim().parse::<f64>().ok());
         let lua = self.lua;
+        if let Some(t) = Self::hold_inherited(lua, node, &mut self.report.warnings) {
+            self.load_anim(&t.node, aid, anim, base, dbg);
+        }
+        let group = crate::script::model_mut_of(lua)
+            .anims
+            .anims
+            .get(&aid)
+            .map(|a| a.group);
+        if let Some(Ok(group)) = group.map(|g| anim_lua::wrapper(lua, g)) {
+            self.bind_parent_key(node, &group, anim);
+        }
         let mut warnings = Vec::new();
         {
             let mut model = crate::script::model_mut_of(lua);
@@ -158,21 +301,20 @@ impl Loader<'_> {
                         Kind::Translation(x, y)
                     }
                 }
-                Kind::Rotation(_, o) => {
+                Kind::Rotation(was, o) => {
                     let r = num("radians")
                         .or_else(|| num("degrees").map(f64::to_radians))
-                        .unwrap_or(0.0);
-                    Kind::Rotation(r as f32, origin(node).unwrap_or(o))
+                        .map_or(was, |r| r as f32);
+                    Kind::Rotation(r, origin(node).unwrap_or(o))
                 }
-                Kind::Scale(..) => Kind::Scale(
+                Kind::Scale(_, _, o) => Kind::Scale(
                     num("scaleX").unwrap_or(1.0) as f32,
                     num("scaleY").unwrap_or(1.0) as f32,
-                    origin(node).unwrap_or_default(),
+                    origin(node).unwrap_or(o),
                 ),
                 k => k,
             };
         }
-        let _ = anim;
         self.report.warnings.extend(warnings);
         for scripts in children_named(node, "Scripts") {
             self.load_anim_scripts(scripts, aid, false, base, dbg);
@@ -209,9 +351,7 @@ impl Loader<'_> {
                     {
                         Ok(f) => Some(f),
                         Err(e) => {
-                            self.report
-                                .errors
-                                .push(format!("{dbg}: compiling <{name}>: {e}"));
+                            self.report_error(format!("{dbg}: compiling <{name}>: {e}"), &e);
                             continue;
                         }
                     }

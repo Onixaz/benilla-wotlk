@@ -411,14 +411,18 @@ impl AnimStore {
         self.compute_duration(g);
     }
 
-    /// The order-changed notice (`0x49ad30`): out of its old list into its new one. True when the
-    /// old list emptied, which the node removal (`0x49b7b0`) answers with a full re-sort, the
-    /// caller's to run since it stops the group.
+    /// The order-changed notice (`0x49ad30`): out of its old list into its new one, and nothing for
+    /// an animation in no list yet, as one is in its own `OnLoad`. True when the old list emptied,
+    /// which the node removal (`0x49b7b0`) answers with a full re-sort, the caller's to run since
+    /// it stops the group.
     pub(crate) fn relist(&mut self, g: u32, a: u32) -> bool {
         let emptied = {
             let Some(group) = self.groups.get_mut(&g) else {
                 return false;
             };
+            if !group.lists.iter().any(|l| l.contains(&a)) {
+                return false;
+            }
             for l in &mut group.lists {
                 l.retain(|&x| x != a);
             }

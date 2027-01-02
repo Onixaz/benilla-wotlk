@@ -147,8 +147,7 @@ pub(super) fn install_anim_set_parent(lua: &Lua, m: &Table) -> mlua::Result<()> 
 /// The Path's own methods (`0xac1a48`).
 pub(super) fn install_path_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // CreateControlPoint([name [, inherits [, order]]]) (`0x4a7bf0`): a number order is set, else
-    // the Path's highest, wrapped, with no step past it. The template argument is not read, as
-    // `CreateAnimation`'s is not.
+    // the Path's highest, wrapped, with no step past it. The template argument is not read.
     m.set(
         "CreateControlPoint",
         lua.create_function(

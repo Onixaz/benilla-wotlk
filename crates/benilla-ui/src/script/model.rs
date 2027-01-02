@@ -102,6 +102,9 @@ pub(crate) struct Model {
     /// bare `&Lua`, which lets `LoadAddOn` load inside a binding.
     pub(crate) framexml_templates:
         std::cell::RefCell<std::collections::HashMap<String, crate::framexml::Element>>,
+    /// The templates an animation load holds, lowercased: the reference's per-node lock
+    /// (`0x812ce0`), which refuses a template inside its own load.
+    pub(crate) framexml_held: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Cached expanded template trees keyed by `(tag, inherits)`, cleared whenever a template or
     /// font is registered so repeated `CreateFrame(..., inherits)` calls reuse one `Arc<Element>`.
     pub(crate) framexml_expanded_cache:
@@ -1344,6 +1347,7 @@ impl Model {
             addons_saved_account: None,
             addons_saved_character: None,
             framexml_templates: Default::default(),
+            framexml_held: Default::default(),
             framexml_expanded_cache: Default::default(),
             framexml_debug: Default::default(),
             load_log: Default::default(),

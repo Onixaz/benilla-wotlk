@@ -9,6 +9,7 @@ use super::{
     set_max_framerate, set_smoothing, Kind, OriginPoint, Owner, LOOP_STATES, LOOP_TYPES, NONE,
     PAUSED, PENDING_FINISH, SMOOTHING,
 };
+use crate::loader::anims::{apply_anim_template, apply_group_template, HeldTemplate};
 use crate::script::object::{decode_id, frame_wrapper, id_to_lud};
 
 const REG_WRAPPERS: &str = "__benilla_anim_wrappers";
@@ -249,7 +250,25 @@ pub(super) fn usage(lua: &Lua, id: u32, text: &str) -> mlua::Error {
     mlua::Error::RuntimeError(format!("Usage: {}:{text}", name_of(lua, id)))
 }
 
-/// `Region:CreateAnimationGroup([name [, inherits]])` (`0x49e350`).
+/// The template a create call's `inherits` names, looked up before anything is made: only a string
+/// is read (`0x49e350`, `0x4a7e00`), and a name that gives none raises, naming the receiver.
+fn template_arg<'a>(
+    lua: &'a Lua,
+    this: &Table,
+    call: &str,
+    inherits: &Value,
+) -> mlua::Result<Option<HeldTemplate<'a>>> {
+    let Value::String(name) = inherits else {
+        return Ok(None);
+    };
+    let name = name.to_string_lossy();
+    HeldTemplate::acquire(lua, &name).map(Some).map_err(|why| {
+        let who = crate::script::object::events_regions::name_or_unnamed(this);
+        mlua::Error::RuntimeError(format!("{who}:{call}(): {why} \"{name}\""))
+    })
+}
+
+/// A new group on `owner` (`0x499eb0`), under its name.
 pub(crate) fn create_group(lua: &Lua, owner: Owner, name: Option<String>) -> mlua::Result<Table> {
     let id = crate::script::model_mut_of(lua)
         .anims
@@ -259,28 +278,32 @@ pub(crate) fn create_group(lua: &Lua, owner: Owner, name: Option<String>) -> mlu
     Ok(t)
 }
 
-/// `CreateAnimation([type [, name [, inherits]]])` (`0x4a7e00`): an unordered animation joins the
-/// last order (`0x4a7f8b`).
-pub(crate) fn create_anim(
+/// `CreateAnimation([type [, name [, inherits]]])` (`0x4a7e00`): the template loads, its `OnLoad`
+/// included, before the animation has an order or a list; one still unordered then joins the last
+/// order (`0x4a7f8b`).
+fn create_anim(
     lua: &Lua,
     group: u32,
     kind: Kind,
     name: Option<String>,
-) -> mlua::Result<(u32, Table)> {
-    let id = {
-        let mut model = crate::script::model_mut_of(lua);
-        let s = &mut model.anims;
-        let id = s.new_anim(group, kind, name.clone());
-        let max = s.max_order(group);
-        if let Some(a) = s.anims.get_mut(&id) {
+    template: Option<HeldTemplate>,
+) -> mlua::Result<Table> {
+    let (id, t) = xml_anim(lua, group, kind, name.clone())?;
+    if let Some(template) = template {
+        apply_anim_template(lua, id, &t, name.as_deref(), &template).publish(lua);
+    }
+    let mut model = crate::script::model_mut_of(lua);
+    let s = &mut model.anims;
+    let max = s.max_order(group);
+    // An `OnLoad` that moved it to another group listed it there.
+    if let Some(a) = s.anims.get_mut(&id).filter(|a| a.group == group) {
+        if a.order == -1 {
             a.order = if (0..=99).contains(&max) { max } else { 0 };
         }
         s.notify_added(group, id);
-        id
-    };
-    let t = wrapper(lua, id)?;
-    publish(lua, name.as_deref(), &t)?;
-    Ok((id, t))
+    }
+    drop(model);
+    Ok(t)
 }
 
 /// `Path:CreateControlPoint` (`0x4a7bf0`): the point, its order set, published under its name.
@@ -305,8 +328,8 @@ pub(super) fn create_point(
     Ok(t)
 }
 
-/// An XML-built animation, not yet in an order list: the animation sort places it at the group's
-/// post-load (`0x49c2a0`).
+/// A new animation, not yet in an order list: [`create_anim`] lists it, or for an XML-built one the
+/// animation sort at the group's post-load (`0x49c2a0`).
 pub(crate) fn xml_anim(
     lua: &Lua,
     group: u32,
@@ -664,18 +687,21 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
     )?;
     m.set(
         "CreateAnimation",
-        lua.create_function(|lua, (this, kind, name): (Table, Value, Value)| {
-            let id = this_id(lua, &this, true)?;
-            let kind = match &kind {
-                Value::String(s) => Kind::from_name(&s.to_str()?),
-                _ => Kind::Plain,
-            };
-            let name = match name {
-                Value::String(s) => Some(s.to_str()?.to_string()),
-                _ => None,
-            };
-            create_anim(lua, id, kind, name).map(|(_, t)| t)
-        })?,
+        lua.create_function(
+            |lua, (this, kind, name, inherits): (Table, Value, Value, Value)| {
+                let id = this_id(lua, &this, true)?;
+                let kind = match &kind {
+                    Value::String(s) => Kind::from_name(&s.to_str()?),
+                    _ => Kind::Plain,
+                };
+                let name = match name {
+                    Value::String(s) => Some(s.to_str()?.to_string()),
+                    _ => None,
+                };
+                let template = template_arg(lua, &this, "CreateAnimation", &inherits)?;
+                create_anim(lua, id, kind, name, template)
+            },
+        )?,
     )?;
     Ok(m)
 }
@@ -1101,13 +1127,20 @@ pub(in crate::script) fn install_region_verbs(
         m,
         side,
         "CreateAnimationGroup",
-        |lua, (this, name): (Table, Value)| {
+        // `CreateAnimationGroup([name [, inherits]])` (`0x49e350`): the template's `OnLoad` runs
+        // before the call returns.
+        |lua, (this, name, inherits): (Table, Value, Value)| {
             let owner = owner_of(lua, &this)?;
             let name = match name {
                 Value::String(s) => Some(s.to_str()?.to_string()),
                 _ => None,
             };
-            create_group(lua, owner, name)
+            let template = template_arg(lua, &this, "CreateAnimationGroup", &inherits)?;
+            let group = create_group(lua, owner, name.clone())?;
+            if let Some(template) = template {
+                apply_group_template(lua, &this, &group, name.as_deref(), &template)?.publish(lua);
+            }
+            Ok(group)
         },
     )?;
     set_shared(lua, m, side, "GetAnimationGroups", |lua, this: Table| {

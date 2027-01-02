@@ -369,7 +369,7 @@ fn set_script_tainted(
 }
 
 /// The receiver's `GetName()`, or `<unnamed>`, as the client's errors name it.
-fn name_or_unnamed(this: &Table) -> String {
+pub(crate) fn name_or_unnamed(this: &Table) -> String {
     this.get::<Function>("GetName")
         .and_then(|f| f.call::<Option<String>>(this.clone()))
         .ok()

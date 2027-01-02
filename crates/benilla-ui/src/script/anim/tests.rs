@@ -237,3 +237,217 @@ fn a_texture_made_from_a_template_gets_its_animations() {
     )
     .unwrap();
 }
+
+/// `F` and the templates in `xml`, which must load clean.
+fn script_with(xml: &str) -> UiScript {
+    let s = script();
+    let report = load(&s, xml);
+    assert!(report.errors.is_empty(), "{:#?}", report.errors);
+    assert!(report.warnings.is_empty(), "{:#?}", report.warnings);
+    s
+}
+
+fn load(s: &UiScript, xml: &str) -> crate::loader::LoadReport {
+    let doc = crate::framexml::parse(&format!("<Ui>{xml}</Ui>")).unwrap();
+    crate::loader::load_in(s, &doc, "test.xml", &|_| None)
+}
+
+const FADE: &str = r#"
+    <AnimationGroup name="FadeTemplate" virtual="true" parentKey="fade" looping="REPEAT"
+            initialOffsetX="5" initialOffsetY="6">
+        <Alpha name="$parentOut" parentKey="out" change="-1" duration="2" order="2"/>
+        <Scripts>
+            <OnLoad>loads = (loads or "") .. "template:" .. tostring(self:GetName()) .. ";"</OnLoad>
+            <OnPlay>played = "template"</OnPlay>
+        </Scripts>
+    </AnimationGroup>"#;
+
+/// `0x49a060`: the template node loads first, then the group's own node, and the post-load runs
+/// once over both.
+#[test]
+fn an_xml_group_loads_its_template_then_its_own_node() {
+    let s = script_with(FADE);
+    let report = load(
+        &s,
+        r#"<Frame name="Host"><Animations>
+            <AnimationGroup name="$parentAnim" parentKey="own" inherits="fadetemplate">
+                <Alpha change="1" duration="1" order="1"/>
+                <Scripts><OnPlay>played = "own"</OnPlay></Scripts>
+            </AnimationGroup>
+        </Animations></Frame>"#,
+    );
+    assert!(report.errors.is_empty(), "{:#?}", report.errors);
+    assert!(report.warnings.is_empty(), "{:#?}", report.warnings);
+    s.run(
+        r#"
+        local g = HostAnim
+        assert(Host.own == g and Host.fade == g, "both nodes' parentKey")
+        assert(g:GetLooping() == "REPEAT")
+        local a, b, c = g:GetAnimations()
+        assert(a == HostAnimOut and a == g.out, "the template's, under the group's name")
+        assert(b:GetChange() == 1 and c == nil, "then the group's own")
+        assert(g:GetDuration() == 3 and g:GetMaxOrder() == 2)
+        assert(loads == "template:HostAnim;", loads)
+        g:Play()
+        assert(played == "own", "the group's own script replaces the template's")
+        "#,
+    )
+    .unwrap();
+}
+
+/// Every load writes the initial offset, 0 for an absent attribute (`0x49a060`), as an alpha's
+/// does its change (`0x49c170`); a rotation's angle stays where the node has none (`0x49bc10`).
+#[test]
+fn a_second_load_clears_the_offset_and_keeps_what_it_does_not_write() {
+    let s = script_with(&format!(
+        r#"{FADE}
+        <AnimationGroup name="BareTemplate" virtual="true" inherits="FadeTemplate"/>
+        <Alpha name="AlphaTemplate" virtual="true" change="-1" duration="2" startDelay="1"/>
+        <Rotation name="TurnTemplate" virtual="true" degrees="90">
+            <Origin point="TOPLEFT"/>
+        </Rotation>
+        <AnimationGroup name="Derived" virtual="true">
+            <Alpha inherits="AlphaTemplate" duration="3"/>
+            <Rotation inherits="TurnTemplate" duration="1"/>
+        </AnimationGroup>"#
+    ));
+    s.run(
+        r#"
+        local x, y = F:CreateAnimationGroup("One", "FadeTemplate"):GetInitialOffset()
+        assert(x == 5 and y == 6, "one load keeps the template's offset")
+        x, y = F:CreateAnimationGroup("Two", "BareTemplate"):GetInitialOffset()
+        assert(x == 0 and y == 0, "the second load clears it")
+        assert(Two:GetLooping() == "REPEAT", "and leaves the looping")
+        local alpha, turn = F:CreateAnimationGroup(nil, "Derived"):GetAnimations()
+        assert(alpha:GetChange() == 0 and alpha:GetDuration() == 3 and alpha:GetStartDelay() == 1)
+        assert(math.abs(turn:GetDegrees() - 90) < 0.001 and turn:GetOrigin() == "TOPLEFT")
+        "#,
+    )
+    .unwrap();
+}
+
+/// `0x49e350`: the group is named, loaded and post-loaded before the call returns.
+#[test]
+fn a_created_group_runs_its_templates_onload_before_the_call_returns() {
+    let s = script_with(FADE);
+    s.run(
+        r#"
+        local g = F:CreateAnimationGroup("FadeA", "FadeTemplate")
+        assert(loads == "template:FadeA;", tostring(loads))
+        assert(g == FadeA and F.fade == g and g.out == FadeAOut)
+        assert(g:GetDuration() == 2, "sorted and totalled")
+        local t = F:CreateTexture("Tex")
+        t:CreateAnimationGroup(nil, "FadeTemplate")
+        assert(TexOut ~= nil and t.fade.out == TexOut, "$parent past an unnamed group is its owner")
+        "#,
+    )
+    .unwrap();
+}
+
+/// `0x4a7e00`: the template's order stands, one without joins the last order, and the `OnLoad`
+/// runs before either.
+#[test]
+fn a_created_animation_takes_its_templates_order_or_the_last() {
+    let mut s = script_with(
+        r#"
+        <Alpha name="Ordered" virtual="true" change="-0.5" duration="1" order="3"/>
+        <Alpha name="Unordered" virtual="true" change="-0.25" duration="2">
+            <Scripts><OnLoad>seen = self:GetName() .. self:GetOrder()</OnLoad></Scripts>
+        </Alpha>
+        <Alpha name="SelfOrdered" virtual="true" change="-0.5" duration="1">
+            <Scripts><OnLoad>self:SetOrder(2)</OnLoad></Scripts>
+        </Alpha>"#,
+    );
+    s.run(
+        r#"
+        G = F:CreateAnimationGroup()
+        assert(G:CreateAnimation("Alpha", nil, "Ordered"):GetOrder() == 3)
+        local b = G:CreateAnimation("Alpha", "Late", "Unordered")
+        assert(b == Late and b:GetOrder() == 3, "the last order")
+        assert(seen == "Late0", "no order yet in its OnLoad: " .. tostring(seen))
+        assert(G:GetDuration() == 2, "both in one order")
+        H = F:CreateAnimationGroup()
+        assert(H:CreateAnimation("Alpha", nil, "SelfOrdered"):GetOrder() == 2)
+        H:Play()
+        "#,
+    )
+    .unwrap();
+    // Listed once, though its `OnLoad` set its order: one step of -0.5, not two.
+    s.tick(0.5);
+    let a = eval(&s, "return F:GetAlpha()");
+    assert!((a - 0.75).abs() < 0.01, "a quarter down: {a}");
+}
+
+/// An unknown name and one already loading: a warning in XML (`0x49a060`, `0x49b810`), and the
+/// load goes on; an error from Lua, before anything is made (`0x49e350`, `0x4a7e00`).
+#[test]
+fn unknown_and_recursive_templates_warn_in_xml_and_raise_from_lua() {
+    let s = script_with(
+        r#"
+        <AnimationGroup name="Loop" virtual="true" inherits="LOOP" looping="BOUNCE">
+            <Scripts><OnLoad>
+                ok, err = pcall(F.CreateAnimationGroup, F, "Inner", "Loop")
+                ok2, err2 = pcall(self.CreateAnimation, self, "Alpha", "InnerAnim", "Loop")
+            </OnLoad></Scripts>
+        </AnimationGroup>"#,
+    );
+    let report = load(
+        &s,
+        r#"<Frame name="Host"><Animations>
+            <AnimationGroup name="HostA" inherits="Nope"><Alpha inherits="Nada" duration="1"/></AnimationGroup>
+            <AnimationGroup name="HostB" inherits="Loop"><Scripts><OnLoad>b = 1</OnLoad></Scripts></AnimationGroup>
+        </Animations></Frame>"#,
+    );
+    assert!(report.errors.is_empty(), "{:#?}", report.errors);
+    assert_eq!(
+        report.warnings,
+        [
+            "Couldn't find inherited node: Nope",
+            "Couldn't find inherited node: Nada",
+            "Recursively inherited node: LOOP",
+        ]
+    );
+    s.run(
+        r#"
+        assert(HostA:GetDuration() == 1 and HostB:GetLooping() == "BOUNCE" and b == 1)
+        local function raises(want, f, ...)
+            local ok, e = pcall(f, ...)
+            assert(not ok and string.find(tostring(e), want, 1, true), tostring(e))
+        end
+        local count = select('#', F:GetAnimationGroups())
+        raises([[AnimF:CreateAnimationGroup(): Couldn't find inherited node "Nope"]],
+            F.CreateAnimationGroup, F, "Never", "Nope")
+        raises([[<unnamed>:CreateAnimationGroup(): Couldn't find inherited node ""]],
+            F.CreateAnimationGroup, CreateFrame("Frame"), nil, "")
+        assert(Never == nil and select('#', F:GetAnimationGroups()) == count, "nothing was made")
+        F:CreateAnimationGroup("Five", 5) -- only a string is read
+        raises([[<unnamed>:CreateAnimation(): Couldn't find inherited node "Nope"]],
+            Five.CreateAnimation, F:CreateAnimationGroup(), "Alpha", nil, "Nope")
+        -- A Lua load holds its template through the OnLoad, and lets it go after.
+        for _ = 1, 2 do
+            ok, ok2 = nil, nil
+            F:CreateAnimationGroup("Outer", "Loop")
+            assert(ok == false and ok2 == false)
+            assert(string.find(tostring(err), [[AnimF:CreateAnimationGroup(): Recursively inherited node "Loop"]], 1, true), tostring(err))
+            assert(string.find(tostring(err2), [[Outer:CreateAnimation(): Recursively inherited node "Loop"]], 1, true), tostring(err2))
+        end
+        assert(Inner == nil and InnerAnim == nil)
+        "#,
+    )
+    .unwrap();
+}
+
+/// A handler that does not compile is reported from a template applied by Lua too.
+#[test]
+fn a_templates_broken_handler_is_reported() {
+    let mut s = script_with(
+        r#"<Alpha name="Broken" virtual="true"><Scripts><OnPlay>this is not Lua</OnPlay></Scripts></Alpha>"#,
+    );
+    s.run(r#"F:CreateAnimationGroup():CreateAnimation("Alpha", nil, "Broken")"#)
+        .unwrap();
+    let errors = s.take_errors();
+    assert!(
+        errors.iter().any(|e| e.contains("compiling <OnPlay>")),
+        "{errors:#?}"
+    );
+}
