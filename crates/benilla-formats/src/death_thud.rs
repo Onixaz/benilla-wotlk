@@ -1,9 +1,9 @@
 //! The death thud a corpse makes as it lands, fired on the `$DTH` animation event (beside the same
 //! event's camera shake). `DeathThudLookups.dbc` joins the creature's size class (0 Small to 4
 //! Colossal; the display's, else the model's) with the footsteps' terrain sound to a land and a
-//! water `SoundEntries` kit, so every creature with a `$DTH` key thuds. `TerrainTypeSounds.dbc` is
-//! read for its id domain, `1..=10` in 12340, which the reference sizes its baked array by and bounds-checks
-//! against.
+//! water `SoundEntries` kit, and a missing row or a kit of 0 plays the size's dirt thud
+//! (`0x7466c3`). `TerrainTypeSounds.dbc` is read for its id domain, `1..=10` in 12340: the reference
+//! sizes its baked array by the highest id plus one (`0x747760`) and bounds-checks against that.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -12,6 +12,10 @@ use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
 use crate::dbc::{parse, u32_at};
+
+/// The `DeathThud<Size>Dirt` kits, Small to Colossal, that stand in for a kit of 0
+/// (`0x7466c7`-`0x7466ea`).
+const DIRT_THUDS: [u32; 5] = [907, 912, 917, 922, 927];
 
 /// `DeathThudLookups.dbc` joined with the `TerrainTypeSounds.dbc` id domain.
 pub struct DeathThudCatalog {
@@ -22,18 +26,24 @@ pub struct DeathThudCatalog {
 }
 
 impl DeathThudCatalog {
-    /// The `(land, water)` `SoundEntries` kits for a size class landing on a terrain sound; a
-    /// pair with no row is silent, as in the reference.
+    /// The `(land, water)` kits of the row for a size class and a terrain sound, as authored.
     pub fn resolve(&self, size_class: u32, terrain_sound: u32) -> Option<(u32, u32)> {
         self.lookup.get(&(size_class, terrain_sound)).copied()
     }
 
-    /// The kit that plays, water in liquid and land otherwise. A `0` is silence, never the other
-    /// column: the reference plays the dword it read, and `SoundEntries` has no row 0.
+    /// The kit that plays, water in liquid and land otherwise. A missing row or a `0` plays the
+    /// size's dirt thud, never the other column (`0x7466c3`). `None`, silence, is a size class past
+    /// Colossal (`0x746666`) or a terrain sound past the highest `TerrainTypeSounds` id
+    /// (`0x7466ae`).
     pub fn kit(&self, size_class: u32, terrain_sound: u32, in_water: bool) -> Option<u32> {
-        let (land, water) = self.resolve(size_class, terrain_sound)?;
-        let kit = if in_water { water } else { land };
-        (kit != 0).then_some(kit)
+        let dirt = *DIRT_THUDS.get(size_class as usize)?;
+        if terrain_sound > *self.terrain_sounds.last()? {
+            return None;
+        }
+        let kit = self
+            .resolve(size_class, terrain_sound)
+            .map_or(0, |(land, water)| if in_water { water } else { land });
+        Some(if kit == 0 { dirt } else { kit })
     }
 
     /// Every `TerrainTypeSounds` id, ascending.
@@ -126,19 +136,48 @@ mod tests {
         assert_eq!(cat.kit(4, 6, false), Some(928));
         assert_eq!(cat.kit(4, 6, true), Some(1269));
 
-        // Metallic (2) borrows the Stone kits and has no water kit: silent in water.
+        // Metallic (2) borrows the Stone kits and has no water kit: the dirt thud in water.
         assert_eq!(
             cat.resolve(0, 2),
             Some((910, 0)),
             "Small Metallic → Stone kit"
         );
-        assert_eq!(cat.kit(0, 2, true), None, "and nothing in water");
+        assert_eq!(cat.kit(0, 2, true), Some(907), "and dirt in water");
         assert_eq!(cat.kit(0, 2, false), Some(910));
 
         // Terrain sound 0 (`TerrainType` "None"), 10 (no lookup row) and size class 5 have no rows.
         assert_eq!(cat.resolve(0, 0), None);
         assert_eq!(cat.resolve(0, 10), None);
         assert_eq!(cat.resolve(5, 1), None);
+
+        // The defaults are each size's own dirt kit, and what a missing row plays.
+        for (size, dirt) in (0..).zip(DIRT_THUDS) {
+            assert_eq!(cat.resolve(size, 1).map(|(land, _)| land), Some(dirt));
+            for sound in [0, 10] {
+                assert_eq!(cat.kit(size, sound, false), Some(dirt), "{size} {sound}");
+                assert_eq!(cat.kit(size, sound, true), Some(dirt), "{size} {sound}");
+            }
+        }
+    }
+
+    /// A missing row and a kit of 0 play the size's dirt thud on land and in water; only a size
+    /// or a terrain sound past its table is silent.
+    #[test]
+    fn a_missing_kit_plays_the_dirt_thud() {
+        let cat = DeathThudCatalog {
+            lookup: HashMap::from([((1, 2), (50, 0)), ((1, 3), (0, 60))]),
+            terrain_sounds: (1..=4).collect(),
+        };
+        assert_eq!(cat.kit(1, 2, false), Some(50), "the row's land kit");
+        assert_eq!(cat.kit(1, 2, true), Some(912), "no water kit");
+        assert_eq!(cat.kit(1, 3, false), Some(912), "no land kit");
+        assert_eq!(cat.kit(1, 3, true), Some(60), "the row's water kit");
+        for sound in [0, 4] {
+            assert_eq!(cat.kit(1, sound, false), Some(912), "no row, on land");
+            assert_eq!(cat.kit(1, sound, true), Some(912), "no row, in water");
+        }
+        assert_eq!(cat.kit(1, 5, false), None, "past the highest id");
+        assert_eq!(cat.kit(5, 2, false), None, "past Colossal");
     }
 
     /// The reference joins these tables by array index, so every terrain sound a `TerrainType` or
@@ -157,8 +196,7 @@ mod tests {
                 "DeathThudLookups names terrain sound {terrain_sound}, which TerrainTypeSounds lacks"
             );
         }
-        // `TerrainType` 10, "None", is the unauthored default: SoundID 0, so a floor with no
-        // material makes no thud.
+        // `TerrainType` 10, "None", is the unauthored default: SoundID 0, which has no lookup row.
         for terrain in 0..=10 {
             let sound = steps
                 .sound_class_of(terrain)

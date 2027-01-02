@@ -11,16 +11,17 @@
 //! The terrain is the footstep's ([`super::footsteps`]): one terrain dword per unit
 //! (unit `+0xa40`), read by `$DTH` (`0x74666f`) and by `$FSD`. `None` (the reference's -1) is silence.
 //!
-//! Most indoor floors are silent in the reference too: a WMO surface with no material is
-//! `TerrainType 10 "None"`, `SoundID` 0, which `FootstepTerrainLookup` has a row for and
-//! `DeathThudLookups` does not. That is 97.8 % of shipped WMO materials; stone, metal and wood
-//! floors (Stormwind, Ironforge, most dungeons) thud.
+//! A WMO material with no terrain of its own names `TerrainType 10 "None"` (91.4 % of shipped WMO
+//! materials), `SoundID` 0, which `DeathThudLookups` has no row for: such a floor plays the size's
+//! dirt thud.
 //!
 //! The handler's gates, in order; there is no hover, stealth, ghost, CVar or distance gate:
 //!
 //! 1. In a liquid of any kind more than 2.0 yd over the feet: silent, not the land kit.
 //! 2. Size class outside `0..=4` (unsigned, so a -1 lands here): silent.
-//! 3. No terrain, no lookup row or a kit of 0: silent.
+//! 3. No terrain, a terrain without a `TerrainType` row or a `SoundID` past the table: silent.
+//!
+//! Past the gates, a missing lookup row or a kit of 0 plays the size's dirt thud (`0x7466c3`).
 //!
 //! The water column is for a body in any liquid that counts for its unit (`0x7466b0`,
 //! [`crate::units::unit_liquid`]), magma and slime too, with no depth of its own: in a room a pool
@@ -63,7 +64,7 @@ fn pick_kit(
         return None; // gate 1: the body sank
     }
     let terrain_sound = steps.sound_class_of(terrain)?; // gate 3a: no TerrainType row
-    thuds.kit(size_class, terrain_sound, depth.is_some()) // gate 3b: no row, or a kit of 0
+    thuds.kit(size_class, terrain_sound, depth.is_some()) // gate 3b: past the table
 }
 
 /// The thud's kit for a body placed by `at`: [`pick_kit`] by the surface under it. `None` is silent.
@@ -206,16 +207,18 @@ mod tests {
         assert_eq!(pick(4, 5, Some(2.01)), None);
         assert_eq!(pick(4, 5, Some(20.0)), None);
 
-        // A water column of 0 is silent in water, never a fallback to the land kit.
+        // A water column of 0 plays the dirt thud in water, never the land kit.
         assert_eq!(
             pick(0, 1, None),
             Some(910),
             "Metallic borrows the Stone kit"
         );
-        assert_eq!(pick(0, 1, Some(0.5)), None, "and nothing in the water");
+        assert_eq!(pick(0, 1, Some(0.5)), Some(907), "and dirt in the water");
 
-        // `TerrainType "None"` resolves to sound class 0, not a `TerrainTypeSounds` row: silent.
-        assert_eq!(pick(4, 10, None), None);
+        // `TerrainType "None"` resolves to sound class 0, which has no lookup row: dirt.
+        assert_eq!(pick(4, 10, None), Some(927));
+        assert_eq!(pick(4, 10, Some(0.5)), Some(927));
+        assert_eq!(pick(4, 10, Some(2.01)), None);
         // A terrain id off the table entirely, and a size class past Colossal.
         assert_eq!(pick(4, 99, None), None);
         assert_eq!(pick(5, 5, None), None);
@@ -231,7 +234,7 @@ mod tests {
         let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
         let tables = std::sync::Arc::new((thuds, steps));
         // Wood under a Giant, then a floor without a material.
-        for (terrain, kit) in [(4, Some(926)), (10, None)] {
+        for (terrain, kit) in [(4, Some(926)), (10, Some(922))] {
             let (mut world, unit, show) = super::super::footsteps::tests::on_deck(terrain, 1);
             for (shown, kit) in [(true, kit), (false, None)] {
                 show(&mut world, shown);
@@ -334,10 +337,10 @@ mod tests {
         }
     }
 
-    /// A floor with no material (`TerrainType 10`) takes a footstep but never a thud; a real
-    /// material still thuds. This matches the reference.
+    /// A floor with no material (`TerrainType 10`) takes a footstep, and every size of body the
+    /// dirt thud (`0x7466c3`); a real material thuds as its own.
     #[test]
-    fn an_unmaterialed_floor_footsteps_but_never_thuds() {
+    fn an_unmaterialed_floor_thuds_as_dirt() {
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
         let thuds = benilla_formats::load_death_thud_catalog(&mut chain).expect("thud catalog");
@@ -349,11 +352,11 @@ mod tests {
             Some(560),
             r#"a character still steps on TerrainType "None""#
         );
-        for size in 0..=4 {
+        for (size, dirt) in (0..).zip([907, 912, 917, 922, 927]) {
             assert_eq!(
                 pick_kit(&thuds, &steps, size, 10, None),
-                None,
-                "…and no size of body thuds on it"
+                Some(dirt),
+                "{size}"
             );
         }
         // The control: a real material thuds at both ends of the size axis.
