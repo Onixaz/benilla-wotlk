@@ -523,9 +523,10 @@ fn build_skyboxes(
 ///   `NagrandSkyBox.m2` puts its stars (plane −7) over its night dome (plane −8, a later batch).
 /// - Without it a batch's sort depth is its section centre pushed by its radius along the eye ray
 ///   (toward the eye for batch flag `0x1`, away for `0x2`), farther first, then the same keys.
-///   The reference measures that along the view axis; this takes the distance from the eye, which
-///   stays put as the view turns. Only the auroras, `Stars`, `DeathClouds`, `AzjolNerub_SkyA` and
-///   `StratholmeSkybox` sort this way.
+///   The reference measures the distance from the eye too (`0x82231f`), squared, and negates it
+///   for a pushed centre behind the eye (`0x8221f2`, `0x8222e1`), which this leaves out so that
+///   the key stays the same in every view. Only the auroras, `Stars`, `DeathClouds`,
+///   `AzjolNerub_SkyA` and `StratholmeSkybox` sort this way.
 ///
 /// The centre is the static section centre; the reference carries it by the section's centre bone.
 /// A batch with no key (none in a sky) keeps its file place after the keyed ones.

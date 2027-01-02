@@ -94,6 +94,11 @@ impl Pool {
         }
     }
 
+    /// Whether nothing is falling, lying or waiting to replay.
+    pub(super) fn is_empty(&self) -> bool {
+        self.drops.is_empty() && self.patters.is_empty() && self.pending_len() == 0
+    }
+
     /// Records still in the pipeline, open and sealed: the state log's pipe count.
     pub(super) fn pending_len(&self) -> usize {
         self.open.as_ref().map_or(0, |p| p.records.len())
@@ -336,6 +341,7 @@ pub(super) fn spawn_particle(
 pub(super) fn run_kind(
     pool: &mut Pool,
     kind: WeatherKind,
+    emit: bool,
     weather: &WeatherState,
     wind: &WeatherWind,
     heights: &mut HeightCache,
@@ -345,7 +351,7 @@ pub(super) fn run_kind(
     dt: f32,
     cam_pos: Vec3,
 ) {
-    let density = weather.density_for(kind);
+    let density = if emit { weather.density_for(kind) } else { 0.0 };
     let p = match kind {
         WeatherKind::Rain => RAIN_P,
         _ => SNOW_P,

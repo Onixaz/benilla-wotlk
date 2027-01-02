@@ -1545,6 +1545,31 @@ mod tests {
                 ..plain()
             }
         }
+        fn any_immune() -> SpellDisplay {
+            SpellDisplay {
+                attributes_ex3: 0x1000_0000,
+                ..plain()
+            }
+        }
+        fn past_0x10000() -> SpellDisplay {
+            SpellDisplay {
+                attributes_ex6: 0x0100_0000,
+                ..plain()
+            }
+        }
+        fn resurrect() -> SpellDisplay {
+            SpellDisplay {
+                targets: 0x8000,
+                ..Default::default()
+            }
+        }
+        fn enemy_corpse() -> SpellDisplay {
+            SpellDisplay {
+                targets: 0x200,
+                ..Default::default()
+            }
+        }
+        const TYPE: u16 = benilla_protocol::field::FIELD_OBJECT_TYPE;
         // (label, spell, the caster is the candidate, the candidate's fields, binds)
         #[allow(clippy::type_complexity)]
         let cases: Vec<(&str, fn() -> SpellDisplay, bool, Vec<(u16, u32)>, bool)> = vec![
@@ -1614,6 +1639,48 @@ mod tests {
                 vec![(HEALTH, 0)],
                 true,
             ),
+            (
+                "UNIT_FIELD_FLAGS & 0x100",
+                plain,
+                false,
+                vec![(HEALTH, 100), (FLAGS, 0x100)],
+                false,
+            ),
+            (
+                "UNIT_FIELD_FLAGS & 0x100, AttributesEx3 & 0x10000000",
+                any_immune,
+                false,
+                vec![(HEALTH, 100), (FLAGS, 0x100)],
+                true,
+            ),
+            (
+                "UNIT_FIELD_FLAGS & 0x10000, AttributesEx6 & 0x1000000",
+                past_0x10000,
+                false,
+                vec![(HEALTH, 100), (FLAGS, 0x1_0000)],
+                true,
+            ),
+            (
+                "a dead creature under the ally corpse word",
+                resurrect,
+                false,
+                vec![(TYPE, 0x9), (HEALTH, 0)],
+                false,
+            ),
+            (
+                "a dead creature under the enemy corpse word",
+                enemy_corpse,
+                false,
+                vec![(TYPE, 0x9), (HEALTH, 0)],
+                false,
+            ),
+            (
+                "a dead unassistable player under the enemy corpse word",
+                enemy_corpse,
+                false,
+                vec![(TYPE, 0x19), (HEALTH, 0)],
+                true,
+            ),
         ];
 
         for (label, make_def, on_self, fields, binds) in cases {
@@ -1667,8 +1734,9 @@ mod tests {
                 "{label}: a bind ends the cursor, a refusal leaves it up"
             );
 
-            // The press, from the same fields.
+            // The press, from the same fields, the player a live unit of his own.
             let (def, names) = (make_def(), make_names());
+            let own = ObjectStore(ObjectFields::from_pairs(&[(HEALTH, 100)]));
             let pressed = resolve_cast_target(
                 Some(&def),
                 &CastCandidates {
@@ -1680,7 +1748,7 @@ mod tests {
                 &TargetRelations {
                     target_store: Some(&store),
                     target_owner_store: None,
-                    self_store: Some(&store),
+                    self_store: Some(if on_self { &store } else { &own }),
                     factions: None,
                     reputations: &benilla_session::net::Reputations::default(),
                     types: crate::units::creature_type::CreatureTypeSources {

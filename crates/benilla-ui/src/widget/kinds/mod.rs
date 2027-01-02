@@ -487,7 +487,7 @@ impl ModelFog {
 /// their intensity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelLight {
-    /// `+0x60`: set by a nonzero `SetLight` first argument; `SetLight(0, …)` is inert.
+    /// `+0x60`: `SetLight`'s first argument; 0 switches the light off and blacks its colours.
     pub enabled: bool,
     /// `+0x08`: point (`1`, both ctors) or directional; picks where `SetLight`'s `(x, y, z)` goes.
     pub omni: bool,
@@ -882,6 +882,8 @@ pub struct ButtonState {
     pub locked: bool,
     /// A CheckButton's checked flag (`+0x4dc`, XML `checked`).
     pub checked: bool,
+    /// Set while the button's click or double click runs its scripts (bit 0x10 of `+0x2a8`).
+    pub clicking: bool,
     /// `<NormalTexture>`/`SetNormalTexture` (`+0x4bc`).
     pub normal: Option<RegionHandle>,
     /// `<PushedTexture>` (`+0x4c0`); a button with none keeps what it showed ([`Self::set_state`]).
@@ -926,6 +928,7 @@ impl Default for ButtonState {
         ButtonState {
             locked: false,
             checked: false,
+            clicking: false,
             normal: None,
             pushed: None,
             disabled: None,

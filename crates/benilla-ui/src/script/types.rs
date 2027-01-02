@@ -474,9 +474,6 @@ pub(crate) struct RegionData {
     /// as `DrawRouteLine`'s rotated quad relies on (`TaxiFrame.lua`). A same-path `SetTexture`
     /// keeps it, as the same-file check (`0x4b53a0`) returns before creating.
     pub(crate) wrap: (bool, bool),
-    /// `SetTexCoordModifiesRect`, the reference's `+0x124`. Stored, not applied: there a set flag
-    /// makes `SetTexCoord` re-derive the rect from the UV quad; no stock or corpus code sets it.
-    pub(crate) tex_coord_modifies_rect: bool,
     /// Rotation about the centre, radians counterclockwise; always 0: 1.12 has no Texture setter.
     pub(crate) rotation: f32,
     /// A backdrop slot's sampler wrap, which also keeps it on the backdrop's one-atlas quad path.

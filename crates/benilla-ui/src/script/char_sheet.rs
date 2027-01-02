@@ -11,11 +11,8 @@ use super::char_stats::UnitCombatStats;
 /// The 25 combat ratings; a 1-based index past them raises (`0x60ddb0`, `cmp 0x19`).
 const COMBAT_RATINGS: u32 = 25;
 
-/// Our own wording for the reference's raises; its strings are not carried.
-const RATING_INDEX_ERROR: &str = "rating index must be 1 .. 25";
-const SCHOOL_ERROR: &str = "spell school must be 1 .. 7";
-const UNIT_ERROR: &str = "expected a unit token";
-const STAT_ERROR: &str = "expected a stat index and a stat value";
+/// The reference's raise for a rating index past the count (`0xa1f780`, `%d` the count `0x19`).
+const RATING_RANGE_ERROR: &str = "ratingIndex is in the range 1 .. 25";
 
 fn player_stats<T>(lua: &Lua, absent: T, f: impl FnOnce(&UnitCombatStats) -> T) -> T {
     let model = lua
@@ -51,25 +48,26 @@ fn unit_stats<T>(lua: &Lua, token: &str, absent: T, f: impl FnOnce(&UnitCombatSt
 /// A 1-based rating index as `GetCombatRating`, `GetCombatRatingBonus` and
 /// `GetMaxCombatRatingBonus` take it (`0x60ddfc`, `0x60debc`, `0x60830b`): `is-number`, then the
 /// inline cast under the chop control word (truncation, the qword's low dword), 1 off and an
-/// unsigned test against the count; anything else raises.
-fn rating_index(lua: &Lua, v: Value) -> mlua::Result<usize> {
-    let n = super::binding_abi::number_of(lua, v)?
-        .ok_or_else(|| mlua::Error::runtime(RATING_INDEX_ERROR))?;
+/// unsigned test against the count; a non-number raises the verb's usage, an index past the count
+/// the range text. `usage` names the text without holding it, so each verb's copy keeps no more
+/// registers across the read than the index alone.
+fn rating_index(lua: &Lua, v: Value, usage: impl FnOnce() -> &'static str) -> mlua::Result<usize> {
+    let n = super::binding_abi::number_of(lua, v)?.ok_or_else(|| mlua::Error::runtime(usage()))?;
     let i = super::binding_abi::chop(n).wrapping_sub(1) as u32;
     if i >= COMBAT_RATINGS {
-        return Err(mlua::Error::runtime(RATING_INDEX_ERROR));
+        return Err(mlua::Error::runtime(RATING_RANGE_ERROR));
     }
     Ok(i as usize)
 }
 
 /// A 1-based school as `GetSpellCritChance` takes it: `lua_tonumber` then `_ftol2` (`0x88b9c0`,
 /// called at `0x60e2a3` and `0x60e324`) less one, checked unsigned against 6, so a non-number is
-/// school 0 and raises, and so do NaN and anything past the i32 range.
-fn school_index(lua: &Lua, v: Value) -> mlua::Result<usize> {
+/// school 0 and raises the verb's usage, and so do NaN and anything past the i32 range.
+fn school_index(lua: &Lua, v: Value, usage: impl FnOnce() -> &'static str) -> mlua::Result<usize> {
     let n = lua.coerce_number(v)?.unwrap_or(0.0);
     let i = i64::from(super::binding_abi::ftol(n)) - 1;
     if !(0..7).contains(&i) {
-        return Err(mlua::Error::runtime(SCHOOL_ERROR));
+        return Err(mlua::Error::runtime(usage()));
     }
     Ok(i as usize)
 }
@@ -108,7 +106,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetCombatRating",
         lua.create_function(|lua, i: Value| {
-            let i = rating_index(lua, i)?;
+            let i = rating_index(lua, i, || "Usage: GetCombatRating(ratingIndex)")?;
             Ok(player_stats(lua, 0, |s| i64::from(s.combat_ratings[i])))
         })?,
     )?;
@@ -117,7 +115,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetCombatRatingBonus",
         lua.create_function(|lua, i: Value| {
-            let i = rating_index(lua, i)?;
+            let i = rating_index(lua, i, || "Usage: GetCombatRatingBonus(ratingIndex)")?;
             Ok(player_stats(lua, 0.0, |s| {
                 f64::from(s.combat_rating_bonus[i])
             }))
@@ -129,7 +127,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetMaxCombatRatingBonus",
         lua.create_function(|lua, i: Value| {
-            let i = rating_index(lua, i)?;
+            let i = rating_index(lua, i, || "Usage: GetMaxCombatRatingBonus(ratingIndex)")?;
             Ok(if (14..=16).contains(&i) {
                 f64::from_bits(0x4040_8000_0b00_0000)
             } else {
@@ -154,7 +152,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSpellCritChance",
         lua.create_function(|lua, school: Value| {
-            let i = school_index(lua, school)?;
+            let i = school_index(lua, school, || "Usage: GetSpellCritChance(school)")?;
             Ok(player_stats(lua, 0.0, |s| {
                 f64::from(s.spell_crit_percent[i])
             }))
@@ -165,7 +163,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSpellBonusDamage",
         lua.create_function(|lua, school: Value| {
-            let i = school_index(lua, school)?;
+            let i = school_index(lua, school, || "Usage: GetSpellBonusDamage(school)")?;
             Ok(player_stats(lua, 0, |s| i64::from(s.spell_damage_bonus[i])))
         })?,
     )?;
@@ -264,7 +262,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (stat, value): (Value, Value)| {
             let (Some(stat), Some(value)) = (lua.coerce_number(stat)?, lua.coerce_number(value)?)
             else {
-                return Err(mlua::Error::runtime(STAT_ERROR));
+                return Err(mlua::Error::runtime(
+                    "Usage: Script_GetAttackPowerForStat(stat, value)",
+                ));
             };
             // Each `_ftol2` (`0x60e5c6`, `0x60e5db`): NaN or past the i32 range is
             // `0x8000_0000`; the stat less one wraps.
@@ -289,19 +289,49 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `GetUnitHealthModifier` (`0x6127f0`) and `GetUnitPowerModifier` (`0x612900`) answer the
     // player or a unit with a pet number. Deviation: a party member's pet reads 0, as no snapshot
     // of it is pushed.
-    for (name, pick) in [
-        ("GetCritChanceFromAgility", 0u8),
-        ("GetSpellCritChanceFromIntellect", 1),
-        ("GetUnitHealthRegenRateFromSpirit", 2),
-        ("GetUnitManaRegenRateFromSpirit", 3),
-        ("GetUnitMaxHealthModifier", 4),
-        ("GetUnitHealthModifier", 5),
-        ("GetUnitPowerModifier", 6),
+    // Each raises its own usage (`0xa23044`, `0xa2306c`, `0xa23818`, `0xa23848`, `0xa237cc`,
+    // `0xa237a4`, `0xa237f4`).
+    for (name, pick, usage) in [
+        (
+            "GetCritChanceFromAgility",
+            0u8,
+            "Usage: GetCritChanceFromAgility(\"unit\")",
+        ),
+        (
+            "GetSpellCritChanceFromIntellect",
+            1,
+            "Usage: GetSpellCritChanceFromIntellect(\"unit\")",
+        ),
+        (
+            "GetUnitHealthRegenRateFromSpirit",
+            2,
+            "Usage: GetUnitHealthRegenRateFromSpirit(\"unit\")",
+        ),
+        (
+            "GetUnitManaRegenRateFromSpirit",
+            3,
+            "Usage: GetUnitManaRegenRateFromSpirit(\"unit\")",
+        ),
+        (
+            "GetUnitMaxHealthModifier",
+            4,
+            "Usage: GetUnitMaxHealthModifier(\"unit\")",
+        ),
+        (
+            "GetUnitHealthModifier",
+            5,
+            "Usage: GetUnitHealthModifier(\"unit\")",
+        ),
+        (
+            "GetUnitPowerModifier",
+            6,
+            "Usage: GetUnitPowerModifier(\"unit\")",
+        ),
     ] {
         g.set(
             name,
             lua.create_function(move |lua, unit: Value| {
-                let token = super::binding_abi::string_arg(lua, unit, UNIT_ERROR)?;
+                let token = super::binding_abi::string_arg(lua, unit, usage)?;
                 Ok(unit_stats(lua, &token, 0.0, |s| match pick {
                     0 => f64::from(s.crit_from_agility),
                     1 => f64::from(s.spell_crit_from_intellect),
@@ -506,6 +536,84 @@ mod tests {
             -1.0
         );
         assert!(s.eval::<f64>("return GetMaxCombatRatingBonus(16)").unwrap() > 0.0);
+    }
+
+    /// Each verb raises 12340's own text: the usage strings at `0xa22ff4`, `0xa23018`,
+    /// `0xa1f7a4`, `0xa2309c`, `0xa230c0`, `0xa230e4` and the unit verbs', and for a rating index
+    /// past the count `0xa1f780` with the count (`0x60de0d`).
+    #[test]
+    fn the_raises_carry_12340s_texts() {
+        let mut s = UiScript::new().unwrap();
+        s.set_player_combat_stats(Some(sheet()));
+        for (call, text) in [
+            (
+                "GetCombatRating('x')",
+                "Usage: GetCombatRating(ratingIndex)",
+            ),
+            ("GetCombatRating(0)", "ratingIndex is in the range 1 .. 25"),
+            ("GetCombatRating(26)", "ratingIndex is in the range 1 .. 25"),
+            (
+                "GetCombatRatingBonus()",
+                "Usage: GetCombatRatingBonus(ratingIndex)",
+            ),
+            (
+                "GetCombatRatingBonus(0)",
+                "ratingIndex is in the range 1 .. 25",
+            ),
+            (
+                "GetMaxCombatRatingBonus({})",
+                "Usage: GetMaxCombatRatingBonus(ratingIndex)",
+            ),
+            (
+                "GetMaxCombatRatingBonus(-1)",
+                "ratingIndex is in the range 1 .. 25",
+            ),
+            ("GetSpellCritChance(0)", "Usage: GetSpellCritChance(school)"),
+            ("GetSpellCritChance(8)", "Usage: GetSpellCritChance(school)"),
+            (
+                "GetSpellBonusDamage(nil)",
+                "Usage: GetSpellBonusDamage(school)",
+            ),
+            (
+                "GetAttackPowerForStat(1)",
+                "Usage: Script_GetAttackPowerForStat(stat, value)",
+            ),
+            (
+                "GetAttackPowerForStat(nil, 1)",
+                "Usage: Script_GetAttackPowerForStat(stat, value)",
+            ),
+            (
+                "GetCritChanceFromAgility()",
+                "Usage: GetCritChanceFromAgility(\"unit\")",
+            ),
+            (
+                "GetSpellCritChanceFromIntellect()",
+                "Usage: GetSpellCritChanceFromIntellect(\"unit\")",
+            ),
+            (
+                "GetUnitHealthRegenRateFromSpirit()",
+                "Usage: GetUnitHealthRegenRateFromSpirit(\"unit\")",
+            ),
+            (
+                "GetUnitManaRegenRateFromSpirit()",
+                "Usage: GetUnitManaRegenRateFromSpirit(\"unit\")",
+            ),
+            (
+                "GetUnitMaxHealthModifier()",
+                "Usage: GetUnitMaxHealthModifier(\"unit\")",
+            ),
+            (
+                "GetUnitHealthModifier()",
+                "Usage: GetUnitHealthModifier(\"unit\")",
+            ),
+            (
+                "GetUnitPowerModifier()",
+                "Usage: GetUnitPowerModifier(\"unit\")",
+            ),
+        ] {
+            let err = s.eval::<f64>(&format!("return {call}")).unwrap_err();
+            assert_eq!(crate::script::lua_message(&err), text, "{call}");
+        }
     }
 
     /// Both arguments are `_ftol2` (`0x60e5c6`, `0x60e5db`), NaN and anything past the i32 range

@@ -1592,9 +1592,11 @@ impl CastLadder<'_, '_> {
         let enchants = self.trade_window.1.as_deref();
         let objects = &self.objects;
         let me = ctx.self_guid;
+        let items = &self.items;
         let bound_trade = |item: u64| {
             objects.object(item).is_some_and(|f| {
-                crate::frames::socket::bound_for_spell_enchant(f, me, enchants, &self.items, played)
+                let template = f.object_entry().and_then(|e| items.template_cached(e));
+                crate::frames::socket::window_tradeable(f, me, template, enchants, played)
             })
         };
         // The pressed spell's ranks in the book, taken here: a read of the lent book inside the

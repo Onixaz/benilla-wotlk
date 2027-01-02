@@ -1,6 +1,6 @@
 //! Frame methods: visibility, hierarchy, strata, level, scale, alpha, backdrop and input flags.
 
-use crate::script::binding_abi::NumArg;
+use crate::script::binding_abi::{number_of, NumArg};
 use mlua::{Lua, MultiValue, Table, Value};
 
 use crate::script::region_map::{set_shared, Side};
@@ -429,14 +429,34 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             ))
         })?,
     )?;
+    // SetScale (`0x49f820`): a number (`lua_isnumber`) above 0, else it raises and the scale stays.
     m.set(
         "SetScale",
-        lua.create_function(|lua, (this, scale): (Table, f32)| {
+        lua.create_function(|lua, (this, scale): (Table, NumArg)| {
             if !crate::script::taint::gate(lua, &this)? {
                 return Ok(());
             }
             let h = frame_handle_of(lua, &this)?;
-            crate::script::model_mut_of(lua).set_frame_scale(h, scale);
+            let scale = number_of(lua, scale)?;
+            let name = || {
+                let model = crate::script::model_mut_of(lua);
+                let name = model.arena.frame(h).and_then(|f| f.name.clone());
+                name.unwrap_or_else(|| "<unnamed>".to_string())
+            };
+            let Some(scale) = scale else {
+                let usage = format!("Usage: {}:SetScale(scale)", name());
+                return Err(mlua::Error::runtime(usage));
+            };
+            // NaN raises too: the unordered compare takes the error branch (`0x49f89b`).
+            if scale.is_nan() || scale <= 0.0 {
+                let refused = format!("{}:SetScale(): Scale must be > 0", name());
+                return Err(mlua::Error::runtime(refused));
+            }
+            // The scale set leaves a 0, here a double that rounds to it (`0x48f580`).
+            let scale = scale as f32;
+            if scale != 0.0 {
+                crate::script::model_mut_of(lua).set_frame_scale(h, scale);
+            }
             Ok(())
         })?,
     )?;

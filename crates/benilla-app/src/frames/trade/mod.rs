@@ -484,10 +484,7 @@ pub(crate) fn item_facts(
     let flags = fields.item_flags().unwrap_or(0);
     let enchant_ids =
         || (0..12u8).filter_map(|slot| crate::items::live_enchant(fields, slot, enchants));
-    // The binding-enchant test returns on the petition bit (`0x7073f7`).
-    let soulbound_enchant = template
-        .is_none_or(|t| t.flags & benilla_protocol::messages::ITEM_FLAG_PETITION == 0)
-        && enchant_ids().any(|id| crate::items::binds(id, enchants));
+    let soulbound_enchant = crate::items::binding_enchant(fields, template, enchants);
     // The bag's own count is of slots holding an item object (`0x5125b0`).
     let bag_items = fields.is_container().then(|| {
         let slots = fields.container_num_slots().unwrap_or(0).min(36) as u8;
