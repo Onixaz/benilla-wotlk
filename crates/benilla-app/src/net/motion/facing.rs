@@ -492,7 +492,7 @@ pub(crate) fn drive_display_facing(
     names: Option<Res<crate::units::names::NameCache>>,
     rates: Option<Res<ChaseRates>>,
     // `Option<Res<_>>` throughout: a headless test mounts this system without the UI plugins.
-    interact: Option<Res<crate::windows::session::InteractTarget>>,
+    interact: Option<Res<crate::frames::session::InteractTarget>>,
     emotes: Option<Res<crate::sound::EmoteSounds>>,
     // In view or not: the walk tests no cull (`0x739630` over every held object, `0x7395c0`).
     candidates: Query<
@@ -519,7 +519,7 @@ pub(crate) fn drive_display_facing(
         Query<(), With<crate::game_world::transport::Transport>>,
         crate::units::vehicle::SeatTurns,
         Query<&NetEntity>,
-        Option<Res<crate::windows::action::Spells>>,
+        Option<Res<crate::frames::action::Spells>>,
     ),
     mut transforms: Query<&mut Transform>,
     mut facings: Query<&mut DisplayFacing>,
@@ -571,7 +571,7 @@ pub(crate) fn drive_display_facing(
         .next()
         .and_then(|e| transforms.get(e).ok())
         .map(|t| bevy_to_wow(t.translation));
-    let interact_npc = interact.and_then(|t| crate::windows::session::interact_entity(&t, &index));
+    let interact_npc = interact.and_then(|t| crate::frames::session::interact_entity(&t, &index));
     let spell = |id: u32| spells.as_ref().and_then(|s| s.catalog.get(id));
 
     let smoothing_of = |fields: &benilla_protocol::ObjectFields, engaged: bool| {
@@ -1027,7 +1027,7 @@ mod tests {
             app.world_mut().resource_mut::<GuidIndex>().0.insert(g, e);
         }
         app.world_mut()
-            .resource_mut::<crate::windows::session::InteractTarget>()
+            .resource_mut::<crate::frames::session::InteractTarget>()
             .0 = guid;
     }
 
@@ -1035,7 +1035,7 @@ mod tests {
     fn the_interaction_npc_turns_to_face_us_and_swings_back_on_close() {
         let mut app = App::new();
         app.init_resource::<GuidIndex>()
-            .init_resource::<crate::windows::session::InteractTarget>()
+            .init_resource::<crate::frames::session::InteractTarget>()
             .add_systems(Update, drive_display_facing);
         // Us at the origin; the vendor 5 yd along +x, facing +x, away from us.
         let me = app
@@ -1108,7 +1108,7 @@ mod tests {
     fn the_latch_carries_the_step_applied_not_the_gap_remaining() {
         let mut app = App::new();
         app.init_resource::<GuidIndex>()
-            .init_resource::<crate::windows::session::InteractTarget>()
+            .init_resource::<crate::frames::session::InteractTarget>()
             .add_systems(Update, drive_display_facing);
         // A bearing of +2.601 rad, reached counterclockwise: every step is a left turn.
         app.world_mut().spawn((
@@ -1259,7 +1259,7 @@ mod tests {
         use benilla_protocol::ObjectFields;
         let mut app = App::new();
         app.init_resource::<GuidIndex>()
-            .init_resource::<crate::windows::session::InteractTarget>()
+            .init_resource::<crate::frames::session::InteractTarget>()
             .add_systems(Update, drive_display_facing);
         app.world_mut()
             .spawn((SelfPlayer, ActiveMover, Transform::default()));
@@ -1326,7 +1326,7 @@ mod tests {
         }
         let mut app = App::new();
         app.init_resource::<GuidIndex>()
-            .init_resource::<crate::windows::session::InteractTarget>()
+            .init_resource::<crate::frames::session::InteractTarget>()
             .init_resource::<Dirty>()
             .add_systems(Update, (drive_display_facing, spy).chain());
         // Off the vendor's axis: a goal at exactly pi sits on the wrap, where the unfolded-delta
@@ -1713,7 +1713,7 @@ mod tests {
             ..Default::default()
         };
         app.world_mut()
-            .insert_resource(crate::windows::action::Spells {
+            .insert_resource(crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(
                     [
                         (HOLDS, display(0, ATTR_EX5_CAST_KEEPS_FACING)),
@@ -1722,7 +1722,7 @@ mod tests {
                     ]
                     .into(),
                 ),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             });
         for (guid, pos) in [(VICTIM, [0.0, 5.0, 0.0]), (OBJECT, [0.0, -5.0, 0.0])] {
             let e = app

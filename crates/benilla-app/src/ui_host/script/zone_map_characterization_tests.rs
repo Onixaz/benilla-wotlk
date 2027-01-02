@@ -1886,13 +1886,17 @@ fn the_zone_update_writes_the_steps_wmo_group_for_the_world_map() {
         },
         "the step's zone, area and WMO group id"
     );
-    let map_group = super::live::with_world_view(rig.app.world_mut(), |v| v.world_map_wmo_group());
+    let map_group = crate::frames::lua_api::live::with_world_view(rig.app.world_mut(), |v| {
+        v.world_map_wmo_group()
+    });
     assert_eq!(
         map_group, 777,
         "the world map reads the feedback's group id"
     );
-    let map_player = super::live::with_world_view(rig.app.world_mut(), |v| v.world_map_player())
-        .expect("the active player");
+    let map_player = crate::frames::lua_api::live::with_world_view(rig.app.world_mut(), |v| {
+        v.world_map_player()
+    })
+    .expect("the active player");
     assert_eq!(map_player.wmo_group, 777);
     assert_eq!(map_player.zone, 12);
     rig.reload();
@@ -1971,8 +1975,8 @@ fn the_zone_sounds_read_the_area_the_zone_update_resolved_at_its_step() {
 /// drop (`0x409550`) stops them and the next update starts the destination's.
 #[test]
 fn the_departure_zones_sounds_play_until_the_loading_screen_drops() {
-    use crate::glue::loading_screen::LoadingScreen;
     use crate::sound::zone::{test_end_music, test_play_slots, test_slots, zone_sound_mix};
+    use crate::ui_host::loading_screen::LoadingScreen;
     use bevy::prelude::{First, Res, ResMut, Resource};
     use kira::sound::PlaybackState::{Playing, Stopped};
     #[derive(Resource)]

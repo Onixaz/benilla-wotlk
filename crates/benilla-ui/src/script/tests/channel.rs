@@ -95,7 +95,7 @@ fn a_numeric_string_resolves_as_an_index_not_as_a_name() {
     });
 }
 
-/// `windows::chat::feed` appends on the server's YOU_JOINED notice, never on the request.
+/// `frames::chat::feed` appends on the server's YOU_JOINED notice, never on the request.
 #[test]
 fn nothing_is_joined_before_the_server_confirms_it() {
     let s = script();

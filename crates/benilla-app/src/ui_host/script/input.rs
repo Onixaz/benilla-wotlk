@@ -1,6 +1,6 @@
 //! The UI's half of the input pass: [`UiWalk`] hands each input message to the UI engine's
 //! handlers against the rects the last [`super::extract::tick_script`] resolved, the ones on
-//! screen, ahead of the message's binding ([`crate::host::bindings::run_input_pass`]).
+//! screen, ahead of the message's binding ([`crate::runtime::bindings::run_input_pass`]).
 
 use bevy::input::keyboard::KeyboardInput;
 use bevy::input::ButtonState;
@@ -65,7 +65,7 @@ pub(crate) struct UiInputParams<'w, 's> {
     // The pasteboard the clipboard chords use.
     clipboard: NonSendMut<'w, HostClipboard>,
     // The characters the active layout makes, which name a key for a keyboard frame.
-    layout: Res<'w, crate::host::bindings::LayoutNames>,
+    layout: Res<'w, crate::runtime::bindings::LayoutNames>,
     // The pointer arbiter's halves: the dev overlay's, then the UI's hover.
     egui: Option<Res<'w, super::EguiPointerOver>>,
     over: ResMut<'w, super::PointerOverUi>,
@@ -113,7 +113,7 @@ pub(crate) struct UiWalk {
 }
 
 /// The modifiers a key handler reads, off the word its message carries.
-fn keymap_mods(word: crate::host::bindings::ModWord) -> keymap::Mods {
+fn keymap_mods(word: crate::runtime::bindings::ModWord) -> keymap::Mods {
     keymap::Mods {
         shift: word.shift(),
         ctrl: word.ctrl(),
@@ -132,10 +132,10 @@ impl UiWalk {
         world: &mut World,
         inputs: &mut bevy::ecs::system::SystemState<UiInputParams>,
         locals: &mut UiLocals,
-        mods: crate::host::bindings::ModWord,
-        messages: &[crate::host::bindings::Taken],
+        mods: crate::runtime::bindings::ModWord,
+        messages: &[crate::runtime::bindings::Taken],
     ) -> Option<Self> {
-        use crate::host::bindings::Taken;
+        use crate::runtime::bindings::Taken;
         let script = world
             .get_non_send_resource::<UiScript>()
             .map(UiScript::share);
@@ -299,8 +299,8 @@ impl UiWalk {
     /// A button message's bit in the event layer's button word, set or cleared as the message is
     /// dispatched (`0x47fe54`, `0x47ff38`), ahead of the game UI's filter and every handler; a
     /// press's event kept on the top too.
-    pub(crate) fn hold_button(&mut self, message: &crate::host::bindings::Taken) {
-        let crate::host::bindings::Taken::Button(button, state) = *message else {
+    pub(crate) fn hold_button(&mut self, message: &crate::runtime::bindings::Taken) {
+        let crate::runtime::bindings::Taken::Button(button, state) = *message else {
             return;
         };
         if let Some(&(_, name)) = UI_MOUSE_BUTTONS.iter().find(|(b, _)| *b == button) {
@@ -324,10 +324,10 @@ impl UiWalk {
     pub(crate) fn filter_mouse(
         &mut self,
         world: &mut World,
-        message: &crate::host::bindings::Taken,
+        message: &crate::runtime::bindings::Taken,
         relative: bool,
     ) -> Filtered {
-        let crate::host::bindings::Taken::Button(button, state) = *message else {
+        let crate::runtime::bindings::Taken::Button(button, state) = *message else {
             return Filtered::Passed;
         };
         let down = state == ButtonState::Pressed;
@@ -366,10 +366,10 @@ impl UiWalk {
         &mut self,
         world: &mut World,
         inputs: &mut bevy::ecs::system::SystemState<UiInputParams>,
-        message: &crate::host::bindings::Taken,
-        mods: crate::host::bindings::ModWord,
+        message: &crate::runtime::bindings::Taken,
+        mods: crate::runtime::bindings::ModWord,
     ) -> bool {
-        use crate::host::bindings::Taken;
+        use crate::runtime::bindings::Taken;
         // The modifier keys `IsShiftKeyDown` and its siblings read as this message's handlers run.
         self.mods = keymap_mods(mods);
         crate::ui_host::script::safe_world::lend(world, |s| s.set_modifier_keys(mods.sides()));
@@ -466,7 +466,7 @@ impl UiWalk {
         };
         // What the layout names the key: the clipboard chords' letters, and a keyboard frame's
         // `arg1` below.
-        let token = crate::host::bindings::chord::key_token(ev.key_code, &p.layout);
+        let token = crate::runtime::bindings::chord::key_token(ev.key_code, &p.layout);
         if ev.state != ButtonState::Pressed {
             // The release goes to the keyboard frame its press went to, by the name the press
             // dispatched under (`0x494490`): that frame's `OnKeyUp`.
@@ -509,7 +509,7 @@ impl UiWalk {
         }
         if let Some(name) = named {
             // An unconsumed press is not acted on here: ESCAPE's close ladder, TAB's targeting and
-            // ENTER's chat open live in the key's binding (`crate::host::bindings`), which runs
+            // ENTER's chat open live in the key's binding (`crate::runtime::bindings`), which runs
             // after this handler and reads the capture gate.
             if last_lua!(|s| s.key_input(name)) {
                 eaten = true;
@@ -529,7 +529,7 @@ impl UiWalk {
                 keymap::Chord::Edit(action) if !gated_arrow => {
                     last_lua!(|s| s.editbox_action(action));
                 }
-                // Declined: the key falls through to its binding, which `host/bindings.rs` allows
+                // Declined: the key falls through to its binding, which `runtime/bindings.rs` allows
                 // because `arrows_fall_through` exempts exactly these four from the typing gate.
                 keymap::Chord::Edit(_) => {}
                 // Copy and cut need a selection, and a password box yields its mask run, never the
@@ -595,7 +595,7 @@ pub(crate) fn init_ui_half(app: &mut App) {
         .init_resource::<super::CapturePointerPinned>()
         .init_resource::<UiKeyboardCapture>()
         .init_non_send_resource::<HostClipboard>()
-        .init_resource::<crate::host::bindings::LayoutNames>()
+        .init_resource::<crate::runtime::bindings::LayoutNames>()
         .init_resource::<super::PointerOverUi>();
 }
 
@@ -647,7 +647,7 @@ fn arbitrate(p: &mut UiInputParams) {
 /// The keys a keyboard frame gets by name before their chord runs: the editing keys, and the six
 /// modifiers, which it takes from the world frame (`0x4943c0`).
 fn frame_key_name(code: KeyCode) -> Option<&'static str> {
-    if let Some(name) = crate::host::bindings::chord::modifier_name(code) {
+    if let Some(name) = crate::runtime::bindings::chord::modifier_name(code) {
         return Some(name);
     }
     Some(match code {
@@ -666,7 +666,7 @@ fn frame_key_name(code: KeyCode) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::bindings::WheelNotches;
+    use crate::runtime::bindings::WheelNotches;
     use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 
     /// One frame's scroll as the input pass feeds it: a call per whole notch, `arg1 = ±1`.
@@ -677,7 +677,7 @@ mod tests {
         y: f32,
         scroll: &AccumulatedMouseScroll,
     ) {
-        let whole = notches.feed(crate::host::bindings::wheel_lines(
+        let whole = notches.feed(crate::runtime::bindings::wheel_lines(
             scroll.unit,
             scroll.delta.y,
         ));
@@ -757,10 +757,10 @@ mod tests {
             ]
         );
         for (i, (button, _)) in UI_MOUSE_BUTTONS.iter().enumerate() {
-            let chord = crate::host::bindings::chord::Chord::parse(&format!("BUTTON{}", i + 1));
+            let chord = crate::runtime::bindings::chord::Chord::parse(&format!("BUTTON{}", i + 1));
             assert_eq!(
                 chord.map(|c| c.key),
-                Some(crate::host::bindings::chord::BindKey::Mouse(*button)),
+                Some(crate::runtime::bindings::chord::BindKey::Mouse(*button)),
                 "BUTTON{} is {button:?}",
                 i + 1
             );

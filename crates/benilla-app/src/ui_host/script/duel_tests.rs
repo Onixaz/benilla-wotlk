@@ -1,4 +1,4 @@
-//! The stock duel popups, driven by the four events `windows::duel`'s feed fires
+//! The stock duel popups, driven by the four events `frames::duel`'s feed fires
 //! (`UIParent.lua:378`).
 
 use benilla_ui::script::{DuelRequest, ScriptValue, UiScript};
@@ -6,7 +6,7 @@ use benilla_ui::script::{DuelRequest, ScriptValue, UiScript};
 /// The production interface load, the popups' own file chain in `FrameXML.toc` order, with the
 /// environment lock the load needs held for the test.
 fn setup() -> (std::sync::MutexGuard<'static, ()>, UiScript) {
-    let lock = crate::host::local_state::test_env::ENV_LOCK
+    let lock = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, failures) = super::layer_tests::production_load_with("duel", false, "", |_| {});

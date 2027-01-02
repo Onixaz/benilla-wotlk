@@ -747,7 +747,7 @@ fn a_look_move_ends_the_follow_and_an_orbit_move_does_not() {
         );
         crate::player::take_relative_move(
             world,
-            crate::host::async_clock::LookMove {
+            crate::runtime::async_clock::LookMove {
                 delta: bevy::prelude::Vec2::new(delta, 0.0),
                 at: 0,
             },

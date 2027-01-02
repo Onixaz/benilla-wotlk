@@ -73,7 +73,7 @@ pub(super) fn drive_self_ride(world: &mut World, idle_ms: u32) {
 /// (`0x73c8e0` from `0x73f64e`): its path is on the block from then on (`0x6eb680`), which the
 /// mover setter's gate reads (`0x7290c1`-`0x7290d8`), and its sync runs (`0x73d18b`).
 pub(crate) fn build_ride_at_receipt(world: &mut World) {
-    let now_ms = crate::host::async_clock::now(world);
+    let now_ms = crate::runtime::async_clock::now(world);
     build_held(world, now_ms);
     // A path that did not start leaves no walk beside it, only the facing it gave the block.
     let facing = world
@@ -774,7 +774,7 @@ pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: b
     {
         return;
     }
-    let now_ms = crate::host::async_clock::now(world);
+    let now_ms = crate::runtime::async_clock::now(world);
     let Ok(Some((local, pos, yaw))) =
         world.run_system_cached_with(our_body_move, (now_ms, m, seat))
     else {

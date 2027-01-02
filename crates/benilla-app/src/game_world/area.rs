@@ -35,7 +35,7 @@
 //!   stock minimap repaints on the zone events (`Minimap.xml`).
 //!
 //! On the first world entry the zone updater also sets the world map to the player's zone
-//! (`0x5204f9` into `0x547170`); that half is `crate::windows::world_map`'s first-entry sync.
+//! (`0x5204f9` into `0x547170`); that half is `crate::frames::world_map`'s first-entry sync.
 //!
 //! Host globals are written before the event fires, so a handler's `GetZoneText()` sees the new
 //! state.
@@ -49,7 +49,7 @@
 //!
 use bevy::prelude::*;
 
-use crate::host::console::ConsoleCommandApp;
+use crate::runtime::console::ConsoleCommandApp;
 
 use benilla_formats::{AreaGroupCatalog, AreaTableCatalog};
 
@@ -113,7 +113,7 @@ pub(crate) struct CastAreaGate<'w> {
     current: Option<Res<'w, benilla_world::terrain_stream::CurrentArea>>,
     /// Where the player stands and its book, for the place legs.
     place: crate::spell::usable::UsablePlaceFeed<'w>,
-    actions: Option<Res<'w, crate::windows::action::PlayerActions>>,
+    actions: Option<Res<'w, crate::frames::action::PlayerActions>>,
 }
 
 impl CastAreaGate<'_> {
@@ -375,7 +375,7 @@ fn feed_zone_events(world: &mut World) {
         }
         crate::ui_host::script::safe_world::lend(world, |s| s.set_zone_texts(texts));
         if feedback.chat_zone_update {
-            crate::windows::chat::zone_update_step(world);
+            crate::frames::chat::zone_update_step(world);
             crate::ui_host::script::live::fire_handler_events(world);
         }
         if let Some(event) = feedback.event {
@@ -384,7 +384,7 @@ fn feed_zone_events(world: &mut World) {
     }
     // `0x5206d9`: the feedback ends in the full usable update (`0x53cf10`) whether or not it
     // fired an event, so every step the gate passed refreshes it.
-    crate::windows::action::usable_cache::step(crate::windows::action::usable_cache::Pass::Full)(
+    crate::frames::action::usable_cache::step(crate::frames::action::usable_cache::Pass::Full)(
         world,
     );
     crate::ui_host::script::live::fire_handler_events(world);
@@ -736,7 +736,7 @@ fn resolve_zone(
         .as_deref()
         .map_or((false, false), |c| (c.is_playing(), c.is_waiting()));
     let chat_zone_update =
-        zone_update && crate::windows::chat::zone_text_runs_zone_update(flags, running, waiting);
+        zone_update && crate::frames::chat::zone_text_runs_zone_update(flags, running, waiting);
     if let Some(event) = event {
         debug!(
             "area: {event} → zone {:?} / sub {:?} ({pvp_type})",
@@ -925,7 +925,7 @@ pub(crate) struct ZoneSoundParams<'w> {
     overrides: Option<Res<'w, crate::sound::zone_slots::ZoneSoundOverrides>>,
     world_states: Option<Res<'w, crate::game_world::world_state::WorldStates>>,
     config: Option<Res<'w, crate::sound::SoundConfig>>,
-    movie: Option<Res<'w, crate::windows::movie::MoviePlaying>>,
+    movie: Option<Res<'w, crate::game_world::movie::MoviePlaying>>,
 }
 
 /// `0x4c6710`: the zone sound refresh `SMSG_UPDATE_WORLD_STATE` runs; it sends no zone update.
@@ -939,7 +939,7 @@ pub(crate) struct ForceZoneSounds<'w, 's> {
     world_states: Option<Res<'w, crate::game_world::world_state::WorldStates>>,
     time: Option<Res<'w, Time>>,
     config: Option<Res<'w, crate::sound::SoundConfig>>,
-    movie: Option<Res<'w, crate::windows::movie::MoviePlaying>>,
+    movie: Option<Res<'w, crate::game_world::movie::MoviePlaying>>,
     movers: Query<
         'w,
         's,
@@ -1057,7 +1057,7 @@ impl Plugin for AreaPlugin {
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Client),
                 // The client idle (`0x403340`): after the game time's tick (`0x40334a`), the zone
                 // update (`0x6d7bb0` at `0x403352`).
-                feed_zone_events.after(crate::windows::minimap::tick_game_clock),
+                feed_zone_events.after(crate::frames::minimap::tick_game_clock),
             )
             .add_systems(
                 Update,
@@ -1164,7 +1164,7 @@ mod tests {
                 (3538, row(3483, 0.0)),
             ])))
             .add_systems(Update, super::world_area_step)
-            .add_plugins(crate::host::console::ConsolePlugin)
+            .add_plugins(crate::runtime::console::ConsolePlugin)
             .console_command("characterAmbient", "", super::character_ambient_command);
         let factor = |app: &App| app.world().resource::<CharacterAmbient>().factor;
         // A long frame lands at once on Hellfire's 1 + 2 × 0.6, read through Honor Hold's parent.
@@ -1173,9 +1173,11 @@ mod tests {
             .advance_by(std::time::Duration::from_secs(2));
         app.update();
         assert!((factor(&app) - 2.2).abs() < 1e-6, "{}", factor(&app));
-        let out = crate::host::console::execute(app.world_mut(), "characterAmbient 2");
+        let out = crate::runtime::console::execute(app.world_mut(), "characterAmbient 2");
         assert_eq!(out, vec!["Ambient multiply range 0.0 - 1.0.".to_string()]);
-        assert!(crate::host::console::execute(app.world_mut(), "characterAmbient 0.25").is_empty());
+        assert!(
+            crate::runtime::console::execute(app.world_mut(), "characterAmbient 0.25").is_empty()
+        );
         app.update();
         assert_eq!(factor(&app), 1.5, "pinned over the area");
     }

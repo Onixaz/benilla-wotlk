@@ -8,7 +8,7 @@ use super::test_live::SpellAnswersExt;
 
 /// The production load as `class`, with the environment lock the load needs held.
 fn setup(class: (&str, &str)) -> (std::sync::MutexGuard<'static, ()>, UiScript, Vec<String>) {
-    let lock = crate::host::local_state::test_env::ENV_LOCK
+    let lock = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, failures) = super::layer_tests::production_load_seeded(

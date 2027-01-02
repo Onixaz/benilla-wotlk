@@ -209,7 +209,7 @@ fn route_swing_impacts_body(
                     ui.as_deref_mut(),
                     p.swing.victim.and_then(|v| guids.get(v).ok()),
                 ) {
-                    crate::windows::unit::melee_unit_combat(ui, victim.0, &p.swing);
+                    crate::frames::unit::melee_unit_combat(ui, victim.0, &p.swing);
                 }
                 if let Some(victim) = p.swing.victim.filter(|_| p.swing.hit_info & 0x2 != 0) {
                     plays.write(KeyPlay::Flinch {
@@ -724,7 +724,7 @@ mod tests {
     /// (`0x755a60`).
     #[test]
     fn each_keys_unit_combat_fires_inside_the_step() {
-        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(
             &["UNIT_COMBAT"],
             "(...), (select(2, ...)), (select(4, ...))",
         );

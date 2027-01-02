@@ -6,7 +6,9 @@ use benilla_formats::startup_string;
 
 /// Whether anyone is there to answer a box.
 fn attended() -> bool {
-    !cfg!(test) && !crate::run_mode::unattended() && !benilla_world::bgwin::background_run()
+    !cfg!(test)
+        && !crate::runtime::run_mode::unattended()
+        && !benilla_world::bgwin::background_run()
 }
 
 /// Row `id`'s message and the boxes' title (row 1), read off the install as a box is needed.

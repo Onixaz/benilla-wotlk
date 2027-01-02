@@ -1,6 +1,6 @@
 //! The cover-input wall: every input channel the workspace names must carry a verdict in
-//! [`VERDICTS`], because the loading cover (`glue/loading_screen/input.rs`) swallows input at the
-//! source only for the channels it names.
+//! [`VERDICTS`], because the loading cover (`ui_host/loading_screen/input.rs`) swallows input at
+//! the source only for the channels it names.
 //!
 //! - `Swallowed`: the cover empties it; the name must appear in the gate's source.
 //! - `Open`: deliberately not swallowed, with the reason.
@@ -47,7 +47,7 @@ const VERDICTS: &[(&str, Verdict)] = &[
     (
         "KeyboardFocusLost",
         Open(
-            "the window deactivate, not player input: `host/bindings.rs` clears the held direction \
+            "the window deactivate, not player input: `runtime/bindings.rs` clears the held direction \
              bits on it, as the reference's deactivate handler does, which a load must not hide",
         ),
     ),
@@ -62,7 +62,7 @@ const VERDICTS: &[(&str, Verdict)] = &[
     (
         "RawWinitWindowEvent",
         Open(
-            "read only to learn what the layout names each key (`host/bindings/layout.rs`), which acts \
+            "read only to learn what the layout names each key (`runtime/bindings/layout.rs`), which acts \
              on nothing: a press under the cover still never reaches a binding or a box, and the \
              name it refreshes must be current when the cover lifts",
         ),
@@ -71,7 +71,7 @@ const VERDICTS: &[(&str, Verdict)] = &[
         "WindowEvent",
         Open(
             "read only for the arrival order of the keys, button edges, wheel messages and relative \
-             moves (`host/bindings.rs`), which come from their own channels the cover swallows: an \
+             moves (`runtime/bindings.rs`), which come from their own channels the cover swallows: an \
              order entry with no message left behind it takes nothing",
         ),
     ),
@@ -104,7 +104,7 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ("NativeKey", Plumbing),
     ("ExitCondition", Plumbing),
     ("Monitor", Plumbing),
-    // The OS window's frame size, read to fit the window to the screen (`host/video.rs`).
+    // The OS window's frame size, read to fit the window to the screen (`runtime/video.rs`).
     ("WINIT_WINDOWS", Plumbing),
     ("MonitorSelection", Plumbing),
     ("PrimaryMonitor", Plumbing),
@@ -126,7 +126,7 @@ const VERDICTS: &[(&str, Verdict)] = &[
 ];
 
 /// The gate's source, which every `Swallowed` row must name.
-const GATE: &str = "crates/benilla-app/src/glue/loading_screen/input.rs";
+const GATE: &str = "crates/benilla-app/src/ui_host/loading_screen/input.rs";
 
 /// Prelude re-exports, scanned for by bare identifier since no `bevy::input::` path names them.
 const PRELUDE_INPUT_NAMES: &[&str] = &[

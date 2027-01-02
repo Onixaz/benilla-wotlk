@@ -11,7 +11,7 @@ pub(crate) struct ProbeVar {
     pub purpose: &'static str,
     /// Whether the variable schedules on elapsed real time, so it is only right at full frame
     /// rate: macOS drops a covered window to ~1 fps, and such a run fires its script out of
-    /// order. A `true` row arms [`super::ProbeFocusPlugin`] from `dev.rs`, keeping the window
+    /// order. A `true` row arms [`super::ProbeFocusPlugin`] from `dev/mod.rs`, keeping the window
     /// un-occludable; a modifier rides its parent's arming.
     pub wall_clock: bool,
 }
@@ -333,7 +333,7 @@ pub(crate) const PROBE_VARS: &[ProbeVar] = &[
     },
 ];
 
-/// The named values of `WOW_PROBE`, `(value, purpose)`; `dev.rs` dispatches on them and `lib.rs`
+/// The named values of `WOW_PROBE`, `(value, purpose)`; `dev/mod.rs` dispatches on them and `lib.rs`
 /// answers `list`.
 pub(crate) const PROBE_NAMES: &[(&str, &str)] = &[
     ("list", "print this table and exit, before any window opens"),

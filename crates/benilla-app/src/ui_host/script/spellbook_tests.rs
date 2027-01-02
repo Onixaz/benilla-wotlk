@@ -326,6 +326,7 @@ fn set_checked_uses_blizzard_bool_coercion() {
 fn pet_book() -> benilla_ui::script::PetBookState {
     benilla_ui::script::PetBookState {
         token: Some("PET".into()),
+        unlisted: Vec::new(),
         slots: vec![
             SpellSlotView {
                 spell_id: 2649,
@@ -501,7 +502,10 @@ fn the_pet_tab_switches_books_and_renders_the_pets_spells() {
     // ── The clicks ────────────────────────────────────────────────────────────────────────────
     click(&mut s, "SpellButton1", "LeftButton");
     assert!(s.errors().is_empty(), "click errors: {:?}", s.errors());
-    assert_eq!(s.take_pet_spell_casts(), vec![(2649, false)]);
+    assert_eq!(
+        s.take_pet_spell_casts(),
+        vec![(2649, benilla_ui::script::CastAt::Selection)]
+    );
     assert!(s.take_spell_casts().is_empty());
     assert!(s.take_pet_writes().spell_autocasts.is_empty());
 

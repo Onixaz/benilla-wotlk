@@ -110,6 +110,7 @@ fn linen(slot_guid: u32, count: u32) -> MailAttachmentView {
         quality: 1,
         link: Some("|cffffffff|Hitem:2589:0:0:0:0:0:0:0:0|h[Linen Cloth]|h|r".into()),
         random_property_id: 0,
+        spell_charges: 0,
     }
 }
 
@@ -215,7 +216,7 @@ fn seat_send_tab(s: &mut UiScript) {
 #[test]
 fn the_stock_mail_window_paints_a_12340_inbox() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -292,7 +293,7 @@ fn the_stock_mail_window_paints_a_12340_inbox() {
 #[test]
 fn the_stock_send_tab_attaches_by_bag_click_and_sends_both() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -347,7 +348,7 @@ fn the_stock_send_tab_attaches_by_bag_click_and_sends_both() {
 #[test]
 fn the_minimap_mail_tooltip_lists_the_latest_senders() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
