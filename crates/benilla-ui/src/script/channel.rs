@@ -603,16 +603,14 @@ fn join_by_name(
             (id, resolved, Some(shortcut))
         }
     };
-    // The reference takes the frame number less one (a missing one reads -1) and skips a window
-    // registration for anything outside the ten chat windows.
-    let window = match frame {
-        Value::Integer(n) => Some(n as f64),
-        Value::Number(n) => Some(n),
-        _ => None,
-    }
-    .map(|n| n.trunc() as i64 - 1)
-    .and_then(|i| usize::try_from(i).ok())
-    .filter(|i| *i < 10);
+    // The reference takes the frame number (`lua_isnumber`, so a numeric string too) chopped to a
+    // qword, its low dword less one (`0x50da17`; a missing one reads -1), and skips a window
+    // registration for anything unsigned past the ten chat windows (`0x507ced`): 2^32 + 1 is
+    // window 1.
+    let window = lua
+        .coerce_number(frame)?
+        .map(|n| (super::binding_abi::chop(n) as u32).wrapping_sub(1) as usize)
+        .filter(|i| *i < 10);
     let password = if id != 0 { String::new() } else { password };
     // The join finds or claims its record and sends; a failed claim answers nothing and registers
     // no window (`0x507c51`, `0x50da57`).
@@ -766,6 +764,38 @@ mod command_tests {
             // The joins went out whatever the frame argument: five, as this catalog's Trade is the
             // nil leg, which registers nothing either.
             assert_eq!(s.take_channel_commands().len(), 5);
+        });
+    }
+
+    /// 12340 reads `frameId` with `lua_isnumber`, so a numeric string counts, and chops it to a
+    /// qword, its low dword less one against the ten windows unsigned (`0x50da17`, `0x507ced`):
+    /// 2^32 + 1 is window 1, and 2^63 or NaN no window.
+    #[test]
+    fn the_join_window_takes_12340s_chop() {
+        let mut s = UiScript::new().unwrap();
+        let mut view = crate::script::live::TestView {
+            zone_channels: catalog(),
+            ..Default::default()
+        };
+        s.with_live(&mut view, |s| {
+            s.run(
+                "JoinChannelByName('General', nil, 4294967297) \
+                 JoinTemporaryChannel('ChanB', nil, '0x2') \
+                 JoinPermanentChannel('ChanC', nil, -4294967293) \
+                 JoinChannelByName('ChanD', nil, 2^63) \
+                 JoinChannelByName('ChanE', nil, 0/0) \
+                 JoinChannelByName('ChanF', nil, 4294967307)",
+            )
+            .unwrap();
+            let looks = s.chat_window_looks();
+            assert_eq!(looks[0].channels, vec![("General".to_string(), 1)]);
+            assert_eq!(looks[1].channels, vec![("ChanB".to_string(), 0)]);
+            assert_eq!(looks[2].channels, vec![("ChanC".to_string(), 0)]);
+            assert!(
+                looks[3..].iter().all(|l| l.channels.is_empty()),
+                "2^63, NaN and 2^32 + 11 register nowhere"
+            );
+            assert_eq!(s.take_channel_commands().len(), 6);
         });
     }
 

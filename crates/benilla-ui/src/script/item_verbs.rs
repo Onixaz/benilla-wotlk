@@ -43,13 +43,9 @@ fn item_arg(lua: &Lua, model: &Model, v: &Value, cast: IntCast) -> mlua::Result<
 /// enabled)` in `GetTime` seconds.
 pub(super) fn item_cooldown(model: &Model, spell: u32, id: u32) -> Option<(f64, f64, bool)> {
     let (anchor, ui_now) = (model.clock_wall.get(), model.now);
-    let (start_ms, duration_ms, enabled) =
-        super::read_live(|l| l.item_spell_cooldown(spell, id, anchor, ui_now)).flatten()??;
-    Some((
-        start_ms as f64 / 1000.0,
-        f64::from(duration_ms) / 1000.0,
-        enabled,
-    ))
+    super::read_live(|l| l.item_spell_cooldown(spell, id, anchor, ui_now))
+        .flatten()?
+        .map(super::clock::ms_triple)
 }
 
 /// A template by argument, read with no callback: a miss answers nothing and asks nothing

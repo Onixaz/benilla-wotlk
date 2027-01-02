@@ -6,7 +6,7 @@
 //! comment). `CEILING` is the standing count of gameplay files and `SLACK` how far under it the
 //! count may sit, as in `world_api_wall.rs`. `WOW_UISCRIPT_DUMP=1` prints the files.
 //!
-//! Window feeds (`windows/`, `ui/`), `dev/capture/` probes and test modules are reported; only
+//! Frame feeds (`frames/`, `ui_host/`), `dev/capture/` probes and test modules are reported; only
 //! gameplay files, the ones that can reach zero, are gated.
 
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 enum Family {
     /// Gameplay code that knows the FrameXML VM exists: the one family this wall gates.
     Game,
-    /// `windows/` and `ui/`, a window's feed: the legitimate caller. Reported, never gated.
+    /// `frames/` and `ui_host/`, a frame's feed: the legitimate caller. Reported, never gated.
     Feed,
     /// `dev/capture/`, a live probe that asks the stock binding on purpose. Reported.
     Probe,
@@ -24,7 +24,7 @@ enum Family {
     Test,
 }
 
-/// Modules under `windows/` and `ui/` that are no window's feed: counted with the gameplay files.
+/// Modules under `frames/` and `ui_host/` that are no frame's feed: counted with the gameplay files.
 const GATED: &[&str] = &[
     "ui_host/banned_addons",
     "ui_host/cursor",
@@ -39,9 +39,9 @@ const GATED: &[&str] = &[
     "ui_host/text_filter",
     "ui_host/textinput",
     "ui_host/world_backdrop",
-    "windows/minimap",
-    "windows/tutorial",
-    "windows/world_state",
+    "frames/minimap",
+    "frames/tutorial",
+    "frames/world_state",
 ];
 
 fn is_feed(rel: &str) -> bool {
@@ -49,7 +49,7 @@ fn is_feed(rel: &str) -> bool {
         rel.strip_prefix(m)
             .is_some_and(|rest| rest.starts_with(['/', '.']))
     };
-    (under("windows") || under("ui_host")) && !GATED.iter().any(|m| under(m))
+    (under("frames") || under("ui_host")) && !GATED.iter().any(|m| under(m))
 }
 
 fn family(rel: &str) -> Family {
@@ -121,7 +121,7 @@ fn the_vm_is_named_by_no_more_files_than_the_ceiling_says() {
             "{n} gameplay files outside ui_host/script/ and the feeds name UiScript; the \
          ceiling is {CEILING}.\nA new file learned that the FrameXML VM exists. The line is that \
          only the feed layer may know: feed a model value instead, or — if this file genuinely is \
-         feed code — it belongs under `windows/`, and a probe under `dev/capture/`. Raise CEILING \
+         feed code — it belongs under `frames/`, and a probe under `dev/capture/`. Raise CEILING \
          here only with the reason, the way world_api_wall.rs requires.\nWOW_UISCRIPT_DUMP=1 lists \
          the files by family."
         ));

@@ -84,7 +84,7 @@ fn escape_is_consumed_and_acted_on_rather_than_falling_through() {
 /// A key with no name is silently never delivered to a keyboard frame ([`super::input`]).
 #[test]
 fn the_host_has_a_reference_name_for_the_keys_it_now_delivers() {
-    use crate::host::bindings::chord::key_token;
+    use crate::runtime::bindings::chord::key_token;
     use bevy::prelude::KeyCode;
 
     for (code, name) in [
@@ -218,7 +218,7 @@ fn the_screenshot_confirmation_shows_during_a_cinematic() {
     start_cinematic(&mut s);
     assert_eq!(visible(&s, "UIParent"), 0, "the fly-by hid the HUD");
 
-    // The engine's report of a finished capture (`crate::host::screenshot`).
+    // The engine's report of a finished capture (`crate::runtime::screenshot`).
     s.fire_event("SCREENSHOT_SUCCEEDED", vec![]);
     s.resolve();
     assert_eq!(

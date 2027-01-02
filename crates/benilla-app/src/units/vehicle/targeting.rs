@@ -384,12 +384,12 @@ pub(super) fn update_trajectory_targeting(
     index: Option<Res<benilla_session::net::GuidIndex>>,
     (tables, mut aim): (Res<super::VehicleTables>, ResMut<super::aim::VehicleAim>),
     (spells, visuals, pet_bar): (
-        Option<Res<crate::windows::action::Spells>>,
+        Option<Res<crate::frames::action::Spells>>,
         Option<Res<crate::units::creature_anim::SpellVisuals>>,
-        Option<Res<crate::windows::pet::PetBar>>,
+        Option<Res<crate::frames::pet::PetBar>>,
     ),
     (binds, rig, player): (
-        Res<crate::host::bindings::BindingsState>,
+        Res<crate::runtime::bindings::BindingsState>,
         Option<Res<crate::player::CameraControl>>,
         Option<Res<crate::player::Player>>,
     ),
@@ -463,8 +463,8 @@ pub(super) fn update_trajectory_targeting(
             .filter(|&id| missile_of(id).is_some());
         let turn_or_action = rig.as_deref().is_some_and(|r| r.turn_or_action());
         let look = turn_or_action || binds.steering();
-        let turn_keys = binds.pressed(crate::host::bindings::Input::TurnLeft)
-            || binds.pressed(crate::host::bindings::Input::TurnRight);
+        let turn_keys = binds.pressed(crate::runtime::bindings::Input::TurnLeft)
+            || binds.pressed(crate::runtime::bindings::Input::TurnRight);
         let free_look = look && may_sync_facing(store, seat, index.as_deref(), &vehicles, &tables);
         let active = active_mode(
             rec.flags,

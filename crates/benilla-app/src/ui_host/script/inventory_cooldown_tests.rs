@@ -16,9 +16,9 @@ use benilla_protocol::messages::{ItemSpellEntry, ItemUseSpell, ObjectType};
 use benilla_protocol::{ItemInfo, ObjectFields};
 use benilla_ui::script::UiScript;
 
+use crate::frames::action::Spells;
 use crate::items::{Enchants, Items};
 use crate::spell::Cooldowns;
-use crate::windows::action::Spells;
 use benilla_session::net::{Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 /// Our player.
@@ -151,7 +151,7 @@ impl Rig {
             .init_resource::<GuidIndex>()
             .init_resource::<crate::units::names::NameCache>()
             .init_resource::<Cooldowns>()
-            .init_resource::<crate::windows::inspect::InspectGuid>()
+            .init_resource::<crate::frames::inspect::InspectGuid>()
             .init_resource::<crate::target::Selection>()
             .insert_resource(spells)
             .insert_resource(Enchants(enchants, GemPropertiesCatalog::default()))
@@ -215,7 +215,7 @@ impl Rig {
     fn inspect(&mut self, guid: u64) {
         self.app
             .world_mut()
-            .resource_mut::<crate::windows::inspect::InspectGuid>()
+            .resource_mut::<crate::frames::inspect::InspectGuid>()
             .set(guid);
     }
 
@@ -537,7 +537,7 @@ fn a_bank_slot_reads_only_with_the_bank_open() {
     rig.arm(SPELL);
     assert_eq!(rig.read("'player', 40"), (3, 0.0, 0), "bank closed");
     rig.app
-        .insert_non_send_resource(crate::windows::bank::BankOpen { banker: Some(0x30) });
+        .insert_non_send_resource(crate::frames::bank::BankOpen { banker: Some(0x30) });
     assert_eq!(rig.read("'player', 40"), (3, 30.0, 1), "bank open");
 }
 
@@ -618,7 +618,7 @@ fn get_item_cooldown_reads_a_worn_copy_with_no_use_spell_cold() {
 /// `call`'s answer with the world lent, as [`Rig::values`] gives it, and the live views the call
 /// built.
 fn views(rig: &mut Rig, call: &str) -> ((i64, f64, i64), u32) {
-    use crate::ui_host::script::live::VIEW_BUILDS;
+    use crate::frames::lua_api::live::VIEW_BUILDS;
     rig.app
         .init_resource::<crate::items::pending_item_ops::PendingItemOps>();
     let (values, built) = crate::ui_host::script::live::with_live_world(rig.app.world_mut(), |s| {

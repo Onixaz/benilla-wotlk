@@ -10,7 +10,8 @@ use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::item_link::{item_hyperlink, ItemLinkFields, QUALITY_COLORS};
+use super::item_link::{item_hyperlink, ItemLinkFields};
+use super::palette::quality_entry;
 
 /// An `ItemLimitCategory.dbc` row, as the tooltip (`0x6280a0`) and `GetItemUniqueness` read it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -86,13 +87,9 @@ pub struct ItemTemplateView {
     pub required_rep_line: Option<String>,
     pub required_rep_faction: u32,
     pub required_rep_rank: u32,
-    /// Green trigger-spell lines `(trigger, spell id, text)` in wire order: 0 and 5 "Use:",
-    /// 1 "Equip:", 2 "Chance on hit:", 6 a taught spell (no line, only the "Already known" red).
-    pub spell_triggers: Vec<(u32, u32, String)>,
+    /// The template's spell lines in wire order, each with an app-resolved text.
+    pub spell_lines: Vec<ItemSpellLine>,
     pub lock_id: u32,
-    /// "N Charge(s)" for the first spell slot past the builder's gate (else the absolute value); 0
-    /// prints no line.
-    pub charges: i32,
     pub description: String,
     pub page_text: u32,
     /// Copper: the merchant money row, or `ITEM_UNSELLABLE` when 0 in a sell context.
@@ -139,6 +136,47 @@ pub struct ItemTemplateView {
     /// (`EnchantID`) and that enchant's name, the gem tooltip's line and a socket's once filled.
     /// `None` when the template names no row.
     pub gem: Option<GemView>,
+    /// The zone and the map the item is bound to (`ItemRec+0x1b0`, `+0x1b4`); 0 for anywhere.
+    pub area: u32,
+    pub map: u32,
+    /// The template lifetime in seconds (`ItemRec+0x1e8`); 0 for none.
+    pub duration: i32,
+    /// `Holidays.dbc` id (`ItemRec+0x1f0`); 0 for none.
+    pub holiday: u32,
+}
+
+/// One spell line of an item's tooltip: 0 "Use:", 1 "Equip:", 2 "Chance on hit:", 6 a taught spell
+/// (no line, only the "Already known" red), any other the text alone (`0x62d908`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ItemSpellLine {
+    pub trigger: u32,
+    pub spell: u32,
+    pub text: String,
+    /// The template's spell slot, 0..=4, which an item object's charges are read at.
+    pub index: u8,
+    /// The template's charges for the slot; 0 and -1 print no charges line (`0x62c31f`).
+    pub charges: i32,
+    /// The cooldown a "Use:" line ends with, 0 for none.
+    pub cooldown_ms: u32,
+}
+
+/// An item object's charges as the tooltip reads them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemObjectCharges {
+    /// `ITEM_FIELD_SPELL_CHARGES`, by template spell slot.
+    pub spells: [i32; 5],
+    /// The charges left (`0x707dc0`), which a source passing a block prints on every spell line.
+    pub left: i32,
+    /// The charges of the template's first on-use spell; `None` with no such spell.
+    pub first_use: Option<i32>,
+}
+
+/// A use enchant's "Use:" parts, off its spell's own row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ItemUseLine {
+    pub text: String,
+    /// The larger of the spell's recovery and category recovery, 0 for none.
+    pub cooldown_ms: u32,
 }
 
 /// One of an item's spell blocks.
@@ -973,18 +1011,16 @@ pub fn equip_loc_token(inventory_type: u32) -> &'static str {
     TOKENS.get(inventory_type as usize).copied().unwrap_or("")
 }
 
-/// `GetItemInfo`'s argument (`0x516c60`): a number, or a string holding `item:` anywhere, a bare
-/// item string or a full link (a case-sensitive substring search). A name (the reference searches the
-/// item cache by name) and any other string are id 0. A non-number non-string raises.
-fn parse_item_arg(v: &Value) -> mlua::Result<(i64, ItemLinkFields)> {
-    let as_number = match v {
-        Value::Integer(i) => Some(*i as f64),
-        Value::Number(n) => Some(*n),
-        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()),
-        _ => None,
-    };
-    if let Some(n) = as_number {
-        return Ok((n as i64, ItemLinkFields::default()));
+/// `GetItemInfo`'s argument (`0x516c60`): a number or numeric string (`lua_isnumber`, Lua's own
+/// conversion, so `"0x10"` is 16) through `_ftol2` (`0x516c94`), whose dword is the id read, so a
+/// negative is an id past 2^31 and NaN or a number past the i32 range is `0x8000_0000`; or a
+/// string holding `item:` anywhere, a bare item string or a full link (a case-sensitive substring
+/// search). A name (the reference searches the item cache by name) and any other string are id 0,
+/// `None` for a number. A non-number non-string raises.
+fn parse_item_arg(lua: &Lua, v: &Value) -> mlua::Result<(Option<i64>, ItemLinkFields)> {
+    if let Some(n) = super::binding_abi::number_of(lua, v)? {
+        let id = super::binding_abi::ftol(n) as u32;
+        return Ok((Some(i64::from(id)), ItemLinkFields::default()));
     }
     let Value::String(s) = v else {
         return Err(mlua::Error::RuntimeError(
@@ -995,8 +1031,11 @@ fn parse_item_arg(v: &Value) -> mlua::Result<(i64, ItemLinkFields)> {
         mlua::Error::RuntimeError("Usage: GetItemInfo(itemID|\"name\"|\"itemlink\")".into())
     })?;
     let s = String::from_utf8_lossy(s.as_bytes());
-    Ok(ItemLinkFields::parse(&s)
-        .map_or((0, ItemLinkFields::default()), |(id, f)| (i64::from(id), f)))
+    Ok(
+        ItemLinkFields::parse(&s).map_or((None, ItemLinkFields::default()), |(id, f)| {
+            (Some(i64::from(id)).filter(|&id| id != 0), f)
+        }),
+    )
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -1032,9 +1071,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetItemQualityColor(quality) → r, g, b, escapeString. 7 and up, or a negative quality, answer
-    // Common (an unsigned `cmp ecx,7; jb`), so `ITEM_QUALITY_COLORS[-1]` is white, the colour of
-    // an uncached loot row.
+    // GetItemQualityColor(quality) → r, g, b, escapeString. 8 and up, or a negative quality, answer
+    // Common (the accessor `0x61a510` compares unsigned: `cmp eax,8; jb`), so
+    // `ITEM_QUALITY_COLORS[-1]` is white, the colour of an uncached loot row.
     lua.globals().set(
         "GetItemQualityColor",
         lua.create_function(|lua, quality: NumArg| {
@@ -1042,11 +1081,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // compared unsigned against the palette.
             let quality =
                 super::binding_abi::chop_arg(lua, quality, "Usage: GetItemQualityColor(index)")?;
-            let i = match quality as u32 as usize {
-                q if q >= QUALITY_COLORS.len() => 1,
-                q => q,
-            };
-            let (r, g, b, hex) = QUALITY_COLORS[i];
+            let &(r, g, b, hex) = quality_entry(quality as u32);
             Ok(mlua::MultiValue::from_vec(vec![
                 Value::Number(f64::from(r) / 255.0),
                 Value::Number(f64::from(g) / 255.0),
@@ -1064,17 +1099,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetItemInfo",
         lua.create_function(|lua, arg: Value| {
-            let (id, fields) = parse_item_arg(&arg)?;
+            let (id, fields) = parse_item_arg(lua, &arg)?;
             // A name, not an item string: an item the player holds by that name (`0x709de0`).
             let id = match (&arg, id) {
-                (Value::String(s), 0) => {
+                (Value::String(s), None) => {
                     let name = s.to_string_lossy();
                     let model = lua
                         .app_data_ref::<crate::script::ModelCell>()
                         .expect("model app_data");
                     super::socket::item_id_by_name(&model, &name).map_or(0, i64::from)
                 }
-                (_, id) => id,
+                (_, id) => id.unwrap_or(0),
             };
             let Ok(item_id) = u32::try_from(id) else {
                 return Ok(MultiValue::new()); // no record holds a negative or past-u32 id
@@ -1425,6 +1460,47 @@ mod tests {
         // Id 0 records no ask.
         assert!(s.eval::<bool>("return GetItemInfo(0) == nil").unwrap());
         assert!(s.take_item_stat_asks().is_empty());
+    }
+
+    /// A number or numeric string is `_ftol2` (`0x516c94`), Lua's own conversion reading the
+    /// string, and its dword is the id read: NaN and every number past the i32 range read id
+    /// 0x8000_0000, and -5 reads 0xffff_fffb, where a 64-bit truncation found no record for
+    /// them and a Rust parse took "0x19" for a name.
+    #[test]
+    fn the_item_id_takes_12340s_read() {
+        let mut s = UiScript::new().unwrap();
+        for (id, name) in [
+            (25, "Worn Shortsword"),
+            (0x8000_0000, "Far"),
+            (0xffff_fffb, "Wrapped"),
+        ] {
+            s.set_item_template(
+                id,
+                ItemTemplateView {
+                    name: name.into(),
+                    quality: 1,
+                    ..Default::default()
+                },
+            );
+        }
+        for (arg, want) in [
+            ("25.9", Some("Worn Shortsword")),
+            ("'0x19'", Some("Worn Shortsword")),
+            ("' 25 '", Some("Worn Shortsword")),
+            ("2 ^ 32 + 25", Some("Far")),
+            ("2 ^ 31 + 7", Some("Far")),
+            ("-2 ^ 31 - 1", Some("Far")),
+            ("0 / 0", Some("Far")),
+            ("-5", Some("Wrapped")),
+            ("0.5", None),
+        ] {
+            assert_eq!(
+                s.eval::<Option<String>>(&format!("return (GetItemInfo({arg}))"))
+                    .unwrap(),
+                want.map(str::to_string),
+                "GetItemInfo({arg})"
+            );
+        }
     }
 }
 

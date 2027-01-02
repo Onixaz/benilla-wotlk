@@ -13,8 +13,8 @@ use benilla_formats::CreatureFamilies;
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
+use crate::frames::pet_stats::PetFamilyTables;
 use crate::units::names::{CreatureRecord, NameCache};
-use crate::windows::pet_stats::PetFamilyTables;
 use benilla_session::net::{NetEntity, ObjectStore};
 
 use super::Creatures;

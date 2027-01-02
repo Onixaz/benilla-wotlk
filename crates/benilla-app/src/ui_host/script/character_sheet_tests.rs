@@ -95,7 +95,7 @@ impl LiveState for TitleView {
 #[test]
 fn the_character_window_opens_and_the_title_picker_lists_the_known_titles() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = load("charsheet-titles");
@@ -165,7 +165,7 @@ fn the_character_window_opens_and_the_title_picker_lists_the_known_titles() {
 #[test]
 fn the_spell_crit_tooltip_lists_every_school_with_its_icon() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = load("charsheet-crit");
@@ -201,7 +201,7 @@ fn the_spell_crit_tooltip_lists_every_school_with_its_icon() {
 #[test]
 fn the_gear_manager_saves_lists_and_equips_a_set() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = load("charsheet-gear");

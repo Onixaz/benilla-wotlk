@@ -626,7 +626,7 @@ pub(crate) struct DriveWorld<'w, 's> {
     /// Its `Emotes.dbc` → `AnimID` column resolves the `UNIT_NPC_EMOTESTATE` idle.
     emote_sounds: Option<Res<'w, EmoteSounds>>,
     /// Whether the latched loot target is one the self unit kneels at; false while cold.
-    loot_kneel: Option<Res<'w, crate::windows::loot::LootKneel>>,
+    loot_kneel: Option<Res<'w, crate::frames::loot::LootKneel>>,
     /// Scene animation clock (falls back to `Time` in isolated harnesses without `WorldPlugin`).
     time: Res<'w, Time>,
     anim_clock: Option<Res<'w, AnimClock>>,
@@ -634,7 +634,7 @@ pub(crate) struct DriveWorld<'w, 's> {
     names: Option<Res<'w, crate::units::names::NameCache>>,
     /// The interact target, whose state emote is passed over when the row's `EmoteFlags` carry
     /// `0x2000`, and the base re-picks its set and clear call (`0x51fdaf`, `0x518db0`).
-    interact: Option<Res<'w, crate::windows::session::InteractTarget>>,
+    interact: Option<Res<'w, crate::frames::session::InteractTarget>>,
     index: Option<Res<'w, benilla_session::net::GuidIndex>>,
     /// The displays' model rows, for the whole-body flag.
     creatures: Option<Res<'w, crate::units::entities::Creatures>>,
@@ -643,9 +643,9 @@ pub(crate) struct DriveWorld<'w, 's> {
     /// The models whose clock is stopped.
     stopped: Query<'w, 's, (), With<AnimRateFreeze>>,
     /// The player classes' sheath flag.
-    classes: Option<Res<'w, crate::host::chr_classes::ChrClassTable>>,
+    classes: Option<Res<'w, crate::runtime::chr_classes::ChrClassTable>>,
     /// A held cast's record, for its sheath bit.
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     /// The session seed each unit's own variation stream is cut from.
     session_rng: Res<'w, benilla_assets::AnimRng>,
     /// The scene walk's list, absent from a harness that runs no walk.
@@ -1046,12 +1046,12 @@ struct UnitCx<'a> {
     asks: &'a FrameAsks,
     creatures: Option<&'a crate::units::entities::Creatures>,
     vehicle_tables: Option<&'a crate::units::vehicle::VehicleTables>,
-    classes: Option<&'a crate::host::chr_classes::ChrClassTable>,
-    spells: Option<&'a crate::windows::action::Spells>,
+    classes: Option<&'a crate::runtime::chr_classes::ChrClassTable>,
+    spells: Option<&'a crate::frames::action::Spells>,
     catalog: Option<&'a AnimDataCatalog>,
     net: &'a NetCommands,
     emote_sounds: Option<&'a EmoteSounds>,
-    loot_kneel: Option<&'a crate::windows::loot::LootKneel>,
+    loot_kneel: Option<&'a crate::frames::loot::LootKneel>,
     names: Option<&'a crate::units::names::NameCache>,
     /// The interact target's unit.
     interact: Option<Entity>,

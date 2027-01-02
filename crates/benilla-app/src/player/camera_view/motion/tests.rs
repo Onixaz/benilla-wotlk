@@ -250,7 +250,7 @@ fn a_script_s_start_turns_the_camera_until_its_stop() {
         })
         .expect("the VM");
     };
-    let now = crate::host::async_clock::now(world);
+    let now = crate::runtime::async_clock::now(world);
     world.resource_mut::<InputEventTime>().0 = now.wrapping_sub(2000);
     script(world, "MoveViewLeftStart(0.1)");
     world.resource_mut::<InputEventTime>().0 = now.wrapping_sub(1000);

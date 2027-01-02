@@ -130,9 +130,11 @@ fn index_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<i64> {
     ftol_arg(lua, v, usage).map(i64::from)
 }
 
-/// `lua_isnumber` without a raise: `None` for a non-number.
-fn opt_number(lua: &Lua, v: &Value) -> mlua::Result<Option<i32>> {
-    Ok(lua.coerce_number(v.clone())?.map(|n| n as i64 as i32))
+/// `lua_isnumber` without a raise, then `_ftol2` (`0x88b9c0`): `None` for a non-number, and
+/// `0x8000_0000` for NaN or a number past the i32 range. The filter setters read every argument
+/// so (`0x5dd125`, `0x5dd1ab`, `0x5dd1ec`; `0x5dd267`, `0x5dd357`, `0x5dd389`).
+fn opt_ftol(lua: &Lua, v: &Value) -> mlua::Result<Option<i32>> {
+    Ok(binding_abi::number_of(lua, v)?.map(binding_abi::ftol))
 }
 
 fn error(msg: &str) -> mlua::Error {
@@ -622,9 +624,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     "Usage: SetTradeSkillSubClassFilter(index [, on\\off, exclusive])",
                 ));
             }
-            let i = opt_number(lua, &index)?.unwrap_or(0) - 1;
-            let on = opt_number(lua, &on)?;
-            let exclusive = opt_number(lua, &exclusive)?.unwrap_or(0) != 0;
+            // A non-numeric string is `lua_tonumber`'s 0; the index less one wraps as an i32.
+            let i = opt_ftol(lua, &index)?.unwrap_or(0).wrapping_sub(1);
+            let on = opt_ftol(lua, &on)?;
+            let exclusive = opt_ftol(lua, &exclusive)?.unwrap_or(0) != 0;
             filter_edit(lua, "TRADE_SKILL_UPDATE", |t| {
                 if i < 0 {
                     t.sub_class_filter = u32::MAX;
@@ -682,9 +685,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     "Usage: SetTradeSkillInvSlotFilter(index [, on\\off, exclusive])",
                 ));
             }
-            let i = opt_number(lua, &index)?.unwrap_or(0) - 1;
-            let on = opt_number(lua, &on)?;
-            let exclusive = opt_number(lua, &exclusive)?.unwrap_or(0) != 0;
+            // A non-numeric string is `lua_tonumber`'s 0; the index less one wraps as an i32.
+            let i = opt_ftol(lua, &index)?.unwrap_or(0).wrapping_sub(1);
+            let on = opt_ftol(lua, &on)?;
+            let exclusive = opt_ftol(lua, &exclusive)?.unwrap_or(0) != 0;
             filter_edit(lua, "TRADE_SKILL_UPDATE", |t| {
                 if i < 0 {
                     t.inv_type_filter = u32::MAX;
@@ -828,7 +832,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "DoTradeSkill",
         lua.create_function(|lua, (index, times): (Value, Value)| {
             let index = index_arg(lua, index, "Usage: DoTradeSkill(index [, repeat])")?;
-            let times = opt_number(lua, &times)?.map_or(1, |n| n as u32);
+            // `lua_isnumber`, else 1; the inline chop's low dword (`0x5dac73`), compared unsigned
+            // with what the reagents cover (`0x5dac9a`).
+            let times =
+                binding_abi::number_of(lua, &times)?.map_or(1, |n| binding_abi::chop(n) as u32);
             let queued = with_live(lua, |l| {
                 let t = l.trade_skill_mut()?;
                 let (spell, available) = t

@@ -8,8 +8,8 @@ use bevy::prelude::*;
 use crossbeam_channel::Receiver;
 
 use super::world_frame_tests::{frame, lift_cover, lua, place, point_at, OBJECT_TYPE_PLAYER};
-use crate::host::bindings::BindingsState;
 use crate::player::CameraControl;
+use crate::runtime::bindings::BindingsState;
 use crate::ui_host::script::characterization_tests::Rig;
 use crate::ui_host::script::live::with_live_world;
 use benilla_session::net::{ClientCommand, MoveKind};

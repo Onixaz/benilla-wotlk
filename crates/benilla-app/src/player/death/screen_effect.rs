@@ -111,8 +111,8 @@ pub(crate) fn ghost_probe() -> Option<bool> {
 /// (`0x6da7ac`) and our player's creation (`0x6e6da0`, `0x6e8080`).
 fn select_screen_effect(
     effects: Option<Res<ScreenEffects>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
-    arena: crate::windows::arena::ArenaInstance,
+    spells: Option<Res<crate::frames::action::Spells>>,
+    arena: crate::frames::arena::ArenaInstance,
     me: Query<(&ObjectStore, Option<&UnitAuras>), With<SelfPlayer>>,
     mut active: ResMut<ActiveScreenEffect>,
     mut ffx: ResMut<FfxDeathFade>,
@@ -162,8 +162,8 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows::action::Spells;
-    use crate::windows::battlefield::BattlefieldQueue;
+    use crate::frames::action::Spells;
+    use crate::frames::battlefield::BattlefieldQueue;
     use benilla_protocol::field::{FIELD_PLAYER_FIELD_BYTES2, FIELD_PLAYER_FLAGS};
     use benilla_protocol::messages::{BattlefieldActive, BattlefieldStatus};
 
