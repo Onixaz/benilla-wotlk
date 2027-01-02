@@ -96,8 +96,8 @@ fn far_sight_through_a_held_subject_takes_full_control() {
     app.insert_resource(benilla_session::net::NetCommands(tx))
         .init_resource::<crate::spell::QueuedMeleeSpell>()
         .init_resource::<crate::spell::AutoRepeatActive>()
-        .init_resource::<crate::windows::loot::LootState>()
-        .init_resource::<crate::windows::loot::LootLatch>()
+        .init_resource::<crate::frames::loot::LootState>()
+        .init_resource::<crate::frames::loot::LootLatch>()
         .init_resource::<crate::ui_host::script::live::UiEvents>()
         .add_message::<crate::units::creature_anim::SheathRequest>();
     let me = app
@@ -367,7 +367,7 @@ fn a_game_start_regains_control_silently() {
     app.insert_non_send_resource(script);
     let world = app.world_mut();
     world.resource_mut::<ControlFlag>().0 = false;
-    crate::ui_host::script::initialize_game(world);
+    crate::game_start::initialize_game_ui(world);
     dispatch(
         world,
         vec![

@@ -338,7 +338,7 @@ struct MeleeTables<'w, 's> {
     swing_sounds: Option<Res<'w, WeaponSwings>>,
     materials: Option<Res<'w, super::Materials>>,
     /// Owned by the tooltip; the whoosh reads the same rows' weight column.
-    sub_classes: Option<Res<'w, crate::windows::items::ItemSubClasses>>,
+    sub_classes: Option<Res<'w, crate::frames::items::ItemSubClasses>>,
     voices: Voices<'w, 's>,
     strikes: StrikeSounds<'w, 's>,
 }
@@ -1466,9 +1466,9 @@ mod tests {
                 visual: 93,
                 ..Default::default()
             };
-            world.insert_resource(crate::windows::action::Spells {
+            world.insert_resource(crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays([(MINING, display)].into()),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             });
             world.init_resource::<Messages<SwingMessage>>();
             world.init_resource::<Messages<SwingImpact>>();
@@ -1984,7 +1984,7 @@ mod tests {
             let kit = swings.kit(0, false).expect("a light swing");
             rig.world.insert_resource(WeaponSwings(swings));
             rig.world
-                .insert_resource(crate::windows::items::ItemSubClasses(subs));
+                .insert_resource(crate::frames::items::ItemSubClasses(subs));
             rig.world.write_message(landed(rig.swing, text_only));
             rig.swing_key();
             let heard = rig.world.resource::<SoundKits>().opened(kit);

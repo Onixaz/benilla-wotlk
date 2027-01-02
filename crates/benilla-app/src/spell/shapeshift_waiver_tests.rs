@@ -15,9 +15,9 @@ use crossbeam_channel::Receiver;
 
 use super::cast_target::CastTargeting;
 use super::{CastCommit, CastLadder, TargetedBind};
-use crate::ui_host::script::live::with_world_view;
-use crate::windows::action::{take_refusals, CastFail, Spells};
-use crate::windows::spell_info::CallReads;
+use crate::frames::action::{take_refusals, CastFail, Spells};
+use crate::frames::lua_api::live::with_world_view;
+use crate::frames::spell_info::CallReads;
 use benilla_session::net::{
     ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer,
 };
@@ -192,11 +192,11 @@ impl Rig {
             .init_resource::<super::AutoRepeatActive>()
             .init_resource::<super::SpellTargeting>()
             .init_resource::<super::HeldForPick>()
-            .init_resource::<crate::windows::action::RefusalsSeen>()
-            .init_resource::<crate::windows::action::PlayerActions>()
-            .init_resource::<crate::windows::action::ActionSlots>()
-            .init_resource::<crate::windows::action::usable_cache::UsableCaches>()
-            .init_resource::<crate::windows::cast::PressEdges>()
+            .init_resource::<crate::frames::action::RefusalsSeen>()
+            .init_resource::<crate::frames::action::PlayerActions>()
+            .init_resource::<crate::frames::action::ActionSlots>()
+            .init_resource::<crate::frames::action::usable_cache::UsableCaches>()
+            .init_resource::<crate::frames::cast::PressEdges>()
             .init_resource::<crate::ui_host::script::live::UiEvents>()
             .init_resource::<Messages<crate::units::creature_anim::SheathRequest>>()
             .init_resource::<Messages<crate::player::StandStateRequest>>()
@@ -240,7 +240,7 @@ impl Rig {
                 (FIELD_UNIT_SUMMON + 1, (PET >> 32) as u32),
             ],
         );
-        let mut bar = crate::windows::pet::PetBar::default();
+        let mut bar = crate::frames::pet::PetBar::default();
         bar.spells.pet_guid = PET;
         self.app.insert_resource(bar);
     }
@@ -312,7 +312,7 @@ impl Rig {
 
     pub(super) fn outcome(&mut self) -> (Vec<Sent>, Vec<CastFail>) {
         let world = self.app.world_mut();
-        crate::windows::cast::PressEdges::run_tails(world);
+        crate::frames::cast::PressEdges::run_tails(world);
         world.insert_resource(super::PendingCast::default());
         let sent = self
             .sent
@@ -603,7 +603,7 @@ fn the_waiving_auras_packet_repaints_the_bar_as_it_comes_and_goes() {
     };
     let world = rig.app.world_mut();
     world
-        .resource_mut::<crate::windows::action::ActionSlots>()
+        .resource_mut::<crate::frames::action::ActionSlots>()
         .buttons
         .insert(0, button);
     let script = UiScript::new().expect("VM");
@@ -672,7 +672,7 @@ fn the_real_carriers_waive_the_real_spells() {
     const WARBRINGER: u32 = 57499;
     const AMBUSH: u32 = 8676;
     const SHADOW_DANCE: u32 = 51713;
-    let Some(mut spells) = crate::windows::action::real_spells() else {
+    let Some(mut spells) = crate::frames::action::real_spells() else {
         return;
     };
     let applied = |id: u32| {

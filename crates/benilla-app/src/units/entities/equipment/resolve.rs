@@ -212,7 +212,7 @@ pub(in crate::units::entities) struct SwapEdges<'w, 's> {
     clears: Option<Res<'w, Messages<crate::units::creature_anim::KitEffectClear>>>,
     lists: Option<Res<'w, Messages<crate::units::creature_anim::UnitEffectClear>>>,
     /// The spells a death clear spares.
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     cursors: Local<
         's,
         (
@@ -303,7 +303,7 @@ fn apply_swap_edges(
     swaps: &mut Option<&mut ItemSwaps>,
     fresh: &mut Option<ItemSwaps>,
     edges: &[SwapEdge],
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
 ) {
     if swaps.is_none() && edges.iter().any(|e| matches!(e, SwapEdge::Begin { .. })) {
         *fresh = Some(ItemSwaps::default());
@@ -456,10 +456,10 @@ pub(in crate::units::entities) fn resolve_equipment(
     // The object lookup and the item entities' change watch, one param under Bevy's limit of 16.
     item_objects: (crate::net::Objects, crate::items::ItemChanges),
     // A miss sends the `CMSG_GUILD_QUERY` whose answer paints the tabard.
-    guilds: Option<Res<crate::windows::guild::GuildCache>>,
-    tabard_design: Option<Res<crate::windows::tabard::TabardDesign>>,
+    guilds: Option<Res<crate::frames::guild::GuildCache>>,
+    tabard_design: Option<Res<crate::frames::tabard::TabardDesign>>,
     (barber, local_worn): (
-        Option<Res<crate::windows::barber::BarberBody>>,
+        Option<Res<crate::frames::barber::BarberBody>>,
         Option<Res<super::LocalWornDisplay>>,
     ),
     mut swap_edges: SwapEdges,
@@ -684,7 +684,7 @@ pub(in crate::units::entities) fn resolve_equipment(
             eq.emblem = guilds
                 .as_deref()
                 .filter(|_| wears_items)
-                .and_then(|g| crate::windows::guild::unit_guild_emblem(s, g, &net));
+                .and_then(|g| crate::frames::guild::unit_guild_emblem(s, g, &net));
             // The designer's preview, our own body only (`[cc+0xc]`).
             if is_self {
                 if let Some(design) = tabard_design.as_deref().and_then(|d| d.preview()) {
@@ -705,7 +705,7 @@ pub(in crate::units::entities) fn resolve_equipment(
                 if wears_items {
                     eq.helm = 0;
                 }
-                eq.bodyslots[7] = crate::windows::barber::BARBER_CAPE_DISPLAY;
+                eq.bodyslots[7] = crate::frames::barber::BARBER_CAPE_DISPLAY;
                 eq.emblem = None;
                 eq.tabard_preview = false;
                 if b.preview.is_some() {
@@ -1253,7 +1253,7 @@ pub(in crate::units::entities) fn resolve_corpse_equipment(
     asset_server: Res<AssetServer>,
     net: Res<NetCommands>,
     // A miss sends the `CMSG_GUILD_QUERY` whose answer paints the crest.
-    guilds: Option<Res<crate::windows::guild::GuildCache>>,
+    guilds: Option<Res<crate::frames::guild::GuildCache>>,
     mut last_guild_epoch: Local<Option<u64>>,
 ) {
     let Some(mut held) = held else {
@@ -1290,7 +1290,7 @@ pub(in crate::units::entities) fn resolve_corpse_equipment(
             // display has flag bit 0), through the living body's guild cache.
             eq.emblem = guilds
                 .as_deref()
-                .and_then(|g| crate::windows::guild::corpse_guild_emblem(s, g, &net));
+                .and_then(|g| crate::frames::guild::corpse_guild_emblem(s, g, &net));
         }
         if current != Some(&eq) {
             commands.entity(entity).insert(eq);
@@ -1948,7 +1948,7 @@ mod tests {
             },
         );
         app.insert_resource(creatures);
-        let mut guilds = crate::windows::guild::GuildCache::default();
+        let mut guilds = crate::frames::guild::GuildCache::default();
         guilds.answer_for_tests(&benilla_protocol::messages::GuildQueryResponse {
             guild_id: 7,
             name: "Crest".into(),
@@ -1961,7 +1961,7 @@ mod tests {
         });
         app.insert_resource(guilds);
         if in_chair {
-            app.insert_resource(crate::windows::barber::BarberBody {
+            app.insert_resource(crate::frames::barber::BarberBody {
                 open: true,
                 preview: None,
             });

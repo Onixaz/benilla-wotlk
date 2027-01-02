@@ -6,7 +6,7 @@ use benilla_ui::script::LiveState;
 
 use super::shapeshift_waiver_tests::{cast, refused, Rig, ASKED, ME};
 use super::SpellModifiers;
-use crate::ui_host::script::live::with_world_view;
+use crate::frames::lua_api::live::with_world_view;
 
 const FAMILY: u32 = 7;
 const FEATHER: u32 = 17056;
@@ -160,15 +160,14 @@ fn tool_rig() -> Rig {
         ..feathered(1)
     };
     let mut r = rig(spell, &[(FIELD_PLAYER_NO_REAGENT_COST_1, 1)]);
-    r.app
-        .insert_resource(crate::windows::totem::TotemCategories(
-            benilla_formats::TotemCategoryCatalog::from_rows([benilla_formats::TotemCategory {
-                id: TOOL,
-                name: "Mining Pick".into(),
-                category_type: 0x18,
-                mask: 0x8,
-            }]),
-        ));
+    r.app.insert_resource(crate::frames::totem::TotemCategories(
+        benilla_formats::TotemCategoryCatalog::from_rows([benilla_formats::TotemCategory {
+            id: TOOL,
+            name: "Mining Pick".into(),
+            category_type: 0x18,
+            mask: 0x8,
+        }]),
+    ));
     r
 }
 

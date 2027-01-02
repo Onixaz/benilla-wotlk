@@ -15,7 +15,7 @@ fn harness() -> (UiScript, Vec<String>) {
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
     let mut errors = Vec::new();
-    s.register_cvars(crate::host::cvars::registered_pairs());
+    s.register_cvars(crate::runtime::cvars::registered_pairs());
     for entry in super::test_ui::production_order(&[&[
         r"Interface\FrameXML\GlobalStrings.lua",
         r"Interface\FrameXML\Fonts.xml",

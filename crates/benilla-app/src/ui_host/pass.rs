@@ -358,7 +358,7 @@ pub(crate) struct UiQuadMaterial {
 
 impl UiQuadMaterial {
     /// The WMO-interior minimap tile material: the texture and an alpha test, nothing else, for the
-    /// minimap's own composite target ([`crate::windows::minimap`]). A passing fragment emits `a =
+    /// minimap's own composite target ([`crate::frames::minimap`]). A passing fragment emits `a =
     /// 1`, so the forced blend of [`Self::specialize`] is a plain replace: the reference's blending
     /// off.
     pub(crate) fn interior_tile(texture: Handle<Image>, alpha_ref: f32) -> Self {
@@ -388,11 +388,11 @@ pub(crate) fn tile_quad_mesh() -> Mesh {
 impl Material2d for UiQuadMaterial {
     /// Our own vertex stage, which unpacks the run's tint from the instance tag ([`tint_tag`]).
     fn vertex_shader() -> ShaderRef {
-        "embedded://benilla_app/shaders/ui_quad.wgsl".into()
+        "embedded://benilla_app/ui_host/shaders/ui_quad.wgsl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "embedded://benilla_app/shaders/ui_quad.wgsl".into()
+        "embedded://benilla_app/ui_host/shaders/ui_quad.wgsl".into()
     }
 
     fn alpha_mode(&self) -> bevy::sprite_render::AlphaMode2d {

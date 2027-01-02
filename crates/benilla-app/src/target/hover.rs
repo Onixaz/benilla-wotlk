@@ -194,7 +194,7 @@ pub(super) struct TargetHoverState<'w, 's> {
     /// possession clause (`0x4f7350`).
     self_guid: Res<'w, benilla_session::net::SelfGuid>,
     /// The pet list, for the highlight test's pet clause (`0x71a390`).
-    pets: Option<Res<'w, crate::windows::pet::PetList>>,
+    pets: Option<Res<'w, crate::frames::pet::PetList>>,
     /// The reference's pick flag `0x20`, as the frame began.
     picks_self: Res<'w, crate::spell::PicksSelf>,
     /// The corpse leg's word, as the frame began.
@@ -207,13 +207,13 @@ pub(super) struct TargetHoverState<'w, 's> {
     /// The unit, player and GameObject filter while a word stands (`0x4f7530`, `0x801b10`).
     units: crate::spell::targeting::PickChecks<'w, 's>,
     /// Spell catalog and shapeshift form flags (`0x7fff20`, `0x6d5a60`).
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     /// Learned skinning spells, for the low-priority check's skinnable leg (`0x7207e0` -> `0x53bce0`).
-    learned: Option<Res<'w, crate::windows::action::LearnedAbilities>>,
+    learned: Option<Res<'w, crate::frames::action::LearnedAbilities>>,
     /// Creature template cache, for the creature skinning type (`0x715e50`).
     names: Option<Res<'w, crate::units::names::NameCache>>,
     /// Active loot window latch (`0x6d5a60`).
-    loot_latch: Option<Res<'w, crate::windows::loot::LootLatch>>,
+    loot_latch: Option<Res<'w, crate::frames::loot::LootLatch>>,
     /// Player movement and control state (`0x6d5a60`).
     player: Option<Res<'w, crate::player::Player>>,
     /// Auto-interact config (`0x6d5a60`).
@@ -235,7 +235,7 @@ impl TargetHoverState<'_, '_> {
             self.self_guid.0,
             self.pets
                 .as_deref()
-                .and_then(crate::windows::pet::PetList::head),
+                .and_then(crate::frames::pet::PetList::head),
         )
     }
 
@@ -356,7 +356,7 @@ impl TargetHoverState<'_, '_> {
                 .learned
                 .as_deref()
                 .and_then(|l| {
-                    l.skinning_spell(crate::windows::action::SkinSubject::of(
+                    l.skinning_spell(crate::frames::action::SkinSubject::of(
                         store,
                         self.names.as_deref(),
                     ))
@@ -929,7 +929,7 @@ pub(crate) struct GoGateInputs<'w, 's> {
     locks: Option<Res<'w, crate::game_world::go_templates::Locks>>,
     objects: crate::net::Objects<'w, 's>,
     self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
 }
 
 impl GoGateInputs<'_, '_> {
@@ -2967,7 +2967,7 @@ mod tests {
             (benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1, 0),
         ]));
         let pet = unit_at(&mut world, 77, 5.0, pet_store);
-        world.insert_resource(crate::windows::pet::PetList(vec![77]));
+        world.insert_resource(crate::frames::pet::PetList(vec![77]));
         let (hovered, _) = both_picks(&mut world);
         assert_eq!(hovered.target, Some(pet), "own pet passes 0x71a390");
         let chest = object_at(&mut world, 20, Vec3::ZERO);
@@ -2994,7 +2994,7 @@ mod tests {
             attributes_ex6: 0x0100_0000,
             ..Default::default()
         };
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog =
             benilla_formats::SpellCatalog::from_displays([(fx::RESURRECTION, def)].into());
         world.insert_resource(spells);
@@ -3437,7 +3437,7 @@ mod tests {
             dead_creature(super::super::cursor_mode::UNIT_FLAG_SKINNABLE, 0),
         );
         object_at(&mut world, 20, Vec3::ZERO);
-        let mut learned = crate::windows::action::LearnedAbilities::default();
+        let mut learned = crate::frames::action::LearnedAbilities::default();
         learned.skinning[0] = Some(8613); // Skinning
         world.insert_resource(learned);
         assert_eq!(
@@ -3621,7 +3621,7 @@ mod tests {
             effect_misc_value: [1, 0, 0], // LockType 1 = Pick Lock
             ..Default::default()
         };
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays([(PICK_LOCK, def)].into());
         world.insert_resource(spells);
 

@@ -9,7 +9,7 @@
 //!   revive, our ghost bit and our own reaction update. Each sends in its handler, once a run.
 //!
 //! The gold `!` and the flight master's green `!` share one slot, `unit+0xb2c`, so one refresh owns
-//! both asks, and `windows::taxi` keeps only the answer.
+//! both asks, and `frames::taxi` keeps only the answer.
 
 use std::collections::HashMap;
 
@@ -19,8 +19,8 @@ use bevy::prelude::*;
 use benilla_formats::Reaction;
 use benilla_protocol::EntityKind;
 
+use crate::frames::quest::QuestStatuses;
 use crate::target::ring::Factions;
-use crate::windows::quest::QuestStatuses;
 use benilla_session::net::{
     ClientCommand, GuidIndex, NetCommands, NetEntity, ObjectStore, SelfPlayer,
 };
@@ -59,7 +59,7 @@ type ObjectRow<'a> = (
     &'a benilla_session::net::Guid,
     &'a NetEntity,
     Ref<'a, ObjectStore>,
-    Has<crate::windows::taxi::FlightMasterStatus>,
+    Has<crate::frames::taxi::FlightMasterStatus>,
 );
 
 /// What the refresh and the walk read of us and the world's reactions, and where their asks go.
@@ -69,7 +69,7 @@ pub(super) struct Asks<'w, 's> {
     index: Res<'w, GuidIndex>,
     factions: Option<Res<'w, Factions>>,
     reputations: Option<Res<'w, benilla_session::net::Reputations>>,
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
     quest: ResMut<'w, QuestStatuses>,
     net: Res<'w, NetCommands>,
     ecs: Commands<'w, 's>,
@@ -92,7 +92,7 @@ impl Asks<'_, '_> {
         if marked {
             self.ecs
                 .entity(entity)
-                .remove::<crate::windows::taxi::FlightMasterStatus>();
+                .remove::<crate::frames::taxi::FlightMasterStatus>();
         }
     }
 
@@ -567,7 +567,7 @@ mod tests {
     /// flight master its taxi status, and leaves an interactable giver's marker for the answer.
     #[test]
     fn a_sweep_walks_the_flight_masters_and_a_bare_ask_does_not() {
-        use crate::windows::taxi::FlightMasterStatus;
+        use crate::frames::taxi::FlightMasterStatus;
         const FM: u64 = 0x9001;
         const VENDOR: u64 = 0x9003;
         let (mut app, rx, _) = world();
