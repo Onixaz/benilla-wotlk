@@ -117,10 +117,13 @@ impl Gpu {
         };
         use wgpu::BufferUsages as Use;
         let input = buffer(size_of::<Uniform>(), Use::UNIFORM | Use::COPY_DST);
-        let shares = buffer(16, Use::STORAGE | Use::COPY_SRC);
+        let shares = buffer(16, Use::STORAGE | Use::COPY_SRC | Use::COPY_DST);
         let read = buffer(16, Use::MAP_READ | Use::COPY_DST);
         self.queue
             .write_buffer(&input, 0, bytemuck::bytes_of(&uniform));
+        // The moon's last answer, which a frame that does not ask about it keeps.
+        self.queue
+            .write_buffer(&shares, 0, bytemuck::bytes_of(&[0.75f32, 0.25, 0.0, 0.0]));
 
         let shader = module(include_str!("../shaders/glare_share.wgsl"));
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -186,7 +189,9 @@ impl Gpu {
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("the pass");
         let bytes = read.slice(..).get_mapped_range();
-        f32::from_le_bytes(bytes[..4].try_into().unwrap())
+        let answer: [f32; 4] = bytemuck::pod_read_unaligned(&bytes[..16]);
+        assert_eq!(answer[1], 0.25, "the body not asked about, {samples}x");
+        answer[0]
     }
 }
 

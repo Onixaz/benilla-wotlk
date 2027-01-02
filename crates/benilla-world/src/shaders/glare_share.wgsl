@@ -45,14 +45,16 @@ fn pixel(quad: Quad, i: u32, j: u32) -> vec2<i32> {
 @compute @workgroup_size(1)
 fn single() {
     for (var body = 0u; body < 2u; body++) {
+        // A body not asked about keeps its last answer (`0x9abe3d`).
+        if measure.wanted[body] == 0u {
+            continue;
+        }
         var open = 0u;
-        if measure.wanted[body] != 0u {
-            for (var i = 0u; i < GRID; i++) {
-                for (var j = 0u; j < GRID; j++) {
-                    let at = pixel(measure.quads[body], i, j);
-                    if at.x >= 0 && textureLoad(depth, at, 0) <= 0.0 {
-                        open++;
-                    }
+        for (var i = 0u; i < GRID; i++) {
+            for (var j = 0u; j < GRID; j++) {
+                let at = pixel(measure.quads[body], i, j);
+                if at.x >= 0 && textureLoad(depth, at, 0) <= 0.0 {
+                    open++;
                 }
             }
         }
@@ -64,18 +66,19 @@ fn single() {
 fn multi() {
     let samples = textureNumSamples(depth_ms);
     for (var body = 0u; body < 2u; body++) {
+        if measure.wanted[body] == 0u {
+            continue;
+        }
         var open = 0u;
-        if measure.wanted[body] != 0u {
-            for (var i = 0u; i < GRID; i++) {
-                for (var j = 0u; j < GRID; j++) {
-                    let at = pixel(measure.quads[body], i, j);
-                    if at.x < 0 {
-                        continue;
-                    }
-                    for (var s = 0u; s < samples; s++) {
-                        if textureLoad(depth_ms, at, i32(s)) <= 0.0 {
-                            open++;
-                        }
+        for (var i = 0u; i < GRID; i++) {
+            for (var j = 0u; j < GRID; j++) {
+                let at = pixel(measure.quads[body], i, j);
+                if at.x < 0 {
+                    continue;
+                }
+                for (var s = 0u; s < samples; s++) {
+                    if textureLoad(depth_ms, at, i32(s)) <= 0.0 {
+                        open++;
                     }
                 }
             }
