@@ -775,16 +775,20 @@ pub(crate) fn resolve_cast_target(
     if cand.selection == Some(GUID_NOBODY) {
         return CastWireTarget::Refused(ERR_NO_TARGET);
     }
-    // `0x80c93c`-`0x80c943`, `0x80d7af`-`0x80d7b5`: `none` (`0xffffffff_ffffffff`) binds no unit and raises the cursor.
-    if cand.selection == Some(GUID_NONE) {
-        return CastWireTarget::Targeting(word);
-    }
     // Implicit target 16 enters the cursor before any candidate bind, but after the word-0 commit
     // above.
     if def.implicit_target_a1 == 16 {
         // The reference flags this outside the word; the click seams read only the word, so the
         // DEST bit carries it (shipped arm-16 rows already have it in `Targets`).
         return CastWireTarget::Targeting(word | TF_DEST_LOCATION);
+    }
+    // `0x80c93c`-`0x80c943`: `none` (`0xffffffff_ffffffff`) binds no unit or item; the cast tail
+    // still refuses an empty main hand (`0x80d771`-`0x80d7a4`) before raising the cursor (`0x80d7af`).
+    if cand.selection == Some(GUID_NONE) {
+        if def.targets_main_hand_item() && cand.main_hand_item.is_none() {
+            return CastWireTarget::Refused(ERR_MAINHAND_EMPTY);
+        }
+        return CastWireTarget::Targeting(word);
     }
     // `Attributes & 0x200` takes the main hand as the candidate. This must precede the non-unit
     // cursor defer below: an item candidate clears bit 4.
@@ -1298,6 +1302,44 @@ mod tests {
             resolve_cast_target(Some(&stone), &armed, true, &rel_none()),
             CastWireTarget::Targeting(TF_ITEM),
             "without the attribute the cursor comes up even with a weapon equipped"
+        );
+    }
+
+    /// A cast at `none` binds nothing (`0x80c93c`), still refuses an empty main hand (`0x80d771`), then raises the cursor (`0x80d7af`); implicit 16 keeps its DEST bit.
+    #[test]
+    fn a_cast_at_none_binds_nothing_and_still_checks_the_main_hand() {
+        let imbue = SpellDisplay {
+            targets: 0x10,
+            attributes: 0x0005_0200,
+            effects: [benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, 0, 0],
+            ..Default::default()
+        };
+        let at_none = |main_hand_item| CastCandidates {
+            selection: Some(GUID_NONE),
+            locked_target: Some(42),
+            caster: Some(1),
+            main_hand_item,
+        };
+        assert_eq!(
+            resolve_cast_target(Some(&imbue), &at_none(None), false, &rel_none()),
+            CastWireTarget::Refused(ERR_MAINHAND_EMPTY),
+            "an empty main hand refuses 0x32 before the cursor"
+        );
+        assert_eq!(
+            resolve_cast_target(
+                Some(&imbue),
+                &at_none(Some(0xdead_beef)),
+                false,
+                &rel_none()
+            ),
+            CastWireTarget::Targeting(TF_ITEM),
+            "with a weapon equipped `none` binds nothing and raises the cursor"
+        );
+        let ground = spell(0x20, 16);
+        assert_eq!(
+            resolve_cast_target(Some(&ground), &at_none(None), false, &rel_none()),
+            CastWireTarget::Targeting(TF_SOURCE_LOCATION | TF_DEST_LOCATION),
+            "implicit target 16 keeps its DEST bit on the `none` cursor"
         );
     }
 
