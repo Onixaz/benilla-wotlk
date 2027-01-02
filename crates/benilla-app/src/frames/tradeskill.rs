@@ -26,7 +26,7 @@ use benilla_ui::strings::Arg;
 use crate::frames::action::{PlayerActions, Spells};
 use crate::frames::items::{item_icon, tool_categories};
 use crate::frames::spellbook::SkillLines;
-use crate::items::{Items, RecordWait, RecordWaits};
+use crate::items::{Enchants, Items, RecordWait, RecordWaits};
 use crate::net::Objects;
 use crate::spell::{cast_target, CastCommit, CastLadder};
 use crate::ui_host::script::live::UiEvents;
@@ -224,11 +224,19 @@ fn signed_line(template: &str, value: i32, rest: &[Arg<'_>]) -> String {
     benilla_ui::strings::fill(template, &args)
 }
 
+/// The socket name of each colour-mask bit, low bit first (the table `0xad6704`, upper-cased).
+const SOCKET_NAMES: [&str; 4] = [
+    "EMPTY_SOCKET_META",
+    "EMPTY_SOCKET_RED",
+    "EMPTY_SOCKET_YELLOW",
+    "EMPTY_SOCKET_BLUE",
+];
+
 /// The product's own texts the name filter searches, in the reference's filter order (`0x5dc110`):
-/// its stats, resistances, spell lines and description. Sockets and a gem's enchantment name are
-/// not read: the template keeps neither.
+/// its stats, resistances, spell lines, sockets, gem enchant and description.
 fn product_texts(
     t: &ItemInfo,
+    enchants: Option<&Enchants>,
     global: &dyn Fn(&str) -> Option<String>,
     spell_text: &dyn Fn(u32) -> Option<String>,
     out: &mut Vec<String>,
@@ -276,6 +284,19 @@ fn product_texts(
             None => text,
         });
     }
+    for mask in t.socket_colors {
+        for (bit, key) in SOCKET_NAMES.iter().enumerate() {
+            if mask & (1 << bit) != 0 {
+                out.extend(global(key));
+            }
+        }
+    }
+    // The gem's enchant, its id's sign dropped (`0x5dc6f6`).
+    let gem = enchants.and_then(|e| {
+        let (enchant, _) = e.1.gem(t.gem_properties)?;
+        e.0.name((enchant as i32).unsigned_abs())
+    });
+    out.extend(gem.map(str::to_string));
     if !t.description.is_empty() {
         out.push(t.description.clone());
     }
@@ -796,6 +817,7 @@ pub(crate) struct TradeSkillLive<'w, 's> {
     subclasses: Option<Res<'w, crate::frames::items::ItemSubClasses>>,
     totem_categories: Option<Res<'w, crate::frames::totem::TotemCategories>>,
     items: Option<Res<'w, Items>>,
+    enchants: Option<Res<'w, Enchants>>,
     commands: Option<Res<'w, NetCommands>>,
     self_guid: Option<Res<'w, SelfGuid>>,
     names: Option<Res<'w, crate::units::names::NameCache>>,
@@ -1278,8 +1300,19 @@ impl TradeSkillLive<'_, '_> {
         let hit = |text: &str| benilla_ui::locale::fold_case_accent(text).contains(name);
         let spell_text = |id: u32| self.description(id, known, global, cost_ctx);
         if let Some(t) = product {
+            // A spell with a record keeps its trigger word over an empty text (`0x5dc4c4`).
+            let item_spell_text = |id: u32| {
+                self.spells.as_deref()?.catalog.get(id)?;
+                Some(spell_text(id).unwrap_or_default())
+            };
             let mut texts = Vec::new();
-            product_texts(t, global, &spell_text, &mut texts);
+            product_texts(
+                t,
+                self.enchants.as_deref(),
+                global,
+                &item_spell_text,
+                &mut texts,
+            );
             if texts.iter().any(|s| hit(s)) {
                 return true;
             }
@@ -2039,6 +2072,127 @@ mod tests {
         assert!(matches(world, 3, 1002, "grosse"));
         assert!(matches(world, 6, 1003, "pocion"));
         assert!(matches(world, 8, 1004, "ежик"));
+    }
+
+    /// The name filter on a product's gem enchant, sockets and a text-less item spell
+    /// (`0x5dc110`).
+    #[test]
+    fn filter_spell_searches_the_products_gem_sockets_and_trigger_word() {
+        use benilla_formats::{EnchantCatalog, GemPropertiesCatalog};
+        use benilla_protocol::messages::ItemSpellEntry;
+        const GEM: u32 = 2001;
+        const HELM: u32 = 2002;
+        const RING: u32 = 2003;
+        const USE: u32 = 3001;
+
+        let (mut app, _rx, _me) = craft_world();
+        let world = app.world_mut();
+        let recipe = |product: u32| SpellDisplay {
+            name: "Recipe".into(),
+            effect_item_type: [product, 0, 0],
+            ..Default::default()
+        };
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [
+                (GEM, recipe(GEM)),
+                (HELM, recipe(HELM)),
+                (RING, recipe(RING)),
+                (USE, SpellDisplay::default()),
+            ]
+            .into(),
+        );
+        world.insert_resource(spells);
+        let gem = ItemInfo {
+            gem_properties: 5,
+            ..crate::items::test_template("Gem")
+        };
+        // Meta and blue in one socket, yellow in the next.
+        let helm = ItemInfo {
+            socket_colors: [1 | 8, 4, 0],
+            ..crate::items::test_template("Helm")
+        };
+        let mut ring = crate::items::test_template("Ring");
+        ring.spells = vec![ItemSpellEntry {
+            index: 0,
+            spell_id: USE,
+            trigger: 0,
+            charges: 0,
+            cooldown_ms: -1,
+            category: 0,
+            category_cooldown_ms: -1,
+        }];
+        {
+            let mut items = world.resource_mut::<Items>();
+            items.insert_template(GEM, Some(gem));
+            items.insert_template(HELM, Some(helm));
+            items.insert_template(RING, Some(ring));
+        }
+        // A negative enchant id names the row of its absolute value.
+        world.insert_resource(Enchants(
+            EnchantCatalog::from_rows(
+                Default::default(),
+                [(77, "+12 Strength".to_string())].into(),
+                Default::default(),
+            ),
+            GemPropertiesCatalog::from_full_rows([(5, -77i32 as u32, 2)]),
+        ));
+        let matches = |world: &mut World, spell: u32, needle: &str| {
+            world
+                .run_system_cached_with(
+                    |In((spell, needle)): In<(u32, String)>, live: TradeSkillLive| {
+                        let global = |key: &str| {
+                            let text = match key {
+                                "EMPTY_SOCKET_META" => "Meta Socket",
+                                "EMPTY_SOCKET_RED" => "Red Socket",
+                                "EMPTY_SOCKET_YELLOW" => "Yellow Socket",
+                                "EMPTY_SOCKET_BLUE" => "Blue Socket",
+                                "ITEM_SPELL_TRIGGER_ONUSE" => "Use:",
+                                _ => return None,
+                            };
+                            Some(text.to_string())
+                        };
+                        live.filter_spell(
+                            spell,
+                            0,
+                            0,
+                            Some(&needle),
+                            &Default::default(),
+                            &global,
+                            &crate::spell::usable::PowerCostCtx::NONE,
+                        )
+                    },
+                    (spell, needle.to_string()),
+                )
+                .unwrap()
+        };
+        assert!(matches(world, GEM, "strength"));
+        assert!(!matches(world, GEM, "agility"));
+        assert!(!matches(world, GEM, "socket"));
+        assert!(matches(world, HELM, "meta socket"));
+        assert!(matches(world, HELM, "blue socket"));
+        assert!(matches(world, HELM, "yellow socket"));
+        assert!(!matches(world, HELM, "red socket"));
+        assert!(matches(world, RING, "use:"));
+        assert!(!matches(world, HELM, "use:"));
+    }
+
+    /// Bold Bloodstone's `GemProperties` row (1141) leads to a Strength enchant in the install.
+    #[test]
+    fn bold_bloodstones_gem_properties_give_the_filter_a_strength_enchant() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let enchants = Enchants(
+            benilla_formats::load_enchant_catalog(&mut chain).expect("enchants"),
+            benilla_formats::load_gem_properties(&mut chain).expect("gems"),
+        );
+        let gem = ItemInfo {
+            gem_properties: 1141,
+            ..crate::items::test_template("Bold Bloodstone")
+        };
+        let mut texts = Vec::new();
+        product_texts(&gem, Some(&enchants), &|_| None, &|_| None, &mut texts);
+        assert_eq!(texts, ["+12 Strength"]);
     }
 
     /// `SetHyperlink` on `trade:` (`0x62ddf3` -> `0x5de300` -> `0x5de120`): full mask decodes
