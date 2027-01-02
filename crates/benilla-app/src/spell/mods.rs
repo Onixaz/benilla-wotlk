@@ -226,6 +226,12 @@ impl SpellModifiers {
         self.modifiers(d, op).map(|m| m.pct)
     }
 
+    /// A range modifier reaches the spell, which takes the melee wording off its tooltip
+    /// (`0x800770` with op 5, `0x623f33`).
+    pub(crate) fn modifies_range(&self, d: &SpellDisplay) -> bool {
+        self.modifiers(d, OP_RANGE).is_some()
+    }
+
     /// Apply a spell's modifier for `op` to `value`: the applier with its `test al,al` gate.
     pub(crate) fn apply(&self, d: &SpellDisplay, op: u8, value: i32) -> i32 {
         self.modifiers(d, op).map_or(value, |m| m.apply(value))

@@ -205,7 +205,15 @@ impl Bar {
 
     /// The tooltip's cost cell, ours, the pet's or the inspect target's.
     fn cell(&mut self, pet: bool, inspect: bool) -> Option<String> {
-        self.view(|l| l.spell_tooltip(ASKED, pet, inspect, &|_| None))
+        let get = |key: &str| {
+            let text = match key {
+                "MANA_COST" => "%d Mana",
+                "MANA_COST_PER_TIME" => "%d Mana, plus %d per sec",
+                _ => return None,
+            };
+            Some(text.to_owned())
+        };
+        self.view(|l| l.spell_tooltip(ASKED, pet, inspect, &get))
             .expect("the view")
             .cost
     }

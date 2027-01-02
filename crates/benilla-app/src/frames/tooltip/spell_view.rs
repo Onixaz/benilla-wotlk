@@ -101,12 +101,17 @@ pub(crate) struct ViewCtx<'a, 'w, 's> {
     pub(crate) operands: &'a crate::spell::text_caster::Operands,
     /// The current map's difficulty, at which a description reads another spell (`0x802850`).
     pub(crate) difficulty: Option<u32>,
+    /// `SpellRuneCost.dbc`, the rune cost cell's rows.
+    pub(crate) rune_costs: Option<&'a benilla_formats::SpellRuneCostCatalog>,
+    /// `TotemCategory.dbc`, the tools line's category names and coverage.
+    pub(crate) totem_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
+    /// The player's standings and `Faction.dbc`, the reputation line's.
+    pub(crate) reputations: Option<&'a benilla_session::net::Reputations>,
+    pub(crate) factions: Option<&'a benilla_formats::FactionCatalog>,
 }
 
-/// Build one spell's tooltip view, every cell resolved here where the catalogs live, and what it
-/// The range, cast, cooldown, form and item cells fill their `GlobalStrings.lua`
-/// keys; the cost, reagents and chance cells are composed in English, where the reference fills
-/// `MANA_COST` and its kin, `SPELL_REAGENTS` and `CHANCE_TO_*`.
+/// Build one spell's tooltip view, every cell resolved here where the catalogs live and worded by
+/// its `GlobalStrings.lua` key.
 pub(crate) fn build_view(
     spell_id: u32,
     spells: &Spells,
@@ -251,81 +256,18 @@ pub(crate) fn build_view(
         .power_displays
         .get(d.power_display_id)
         .map(|row| (vctx.get)(&row.tag).unwrap_or_else(|| row.tag.clone()));
-    let cost = {
-        // The shared per-type divisor, never a local `power_type == 1` test.
-        let div = benilla_protocol::messages::power_display_scale(d.power_type);
-        let unit = match d.power_type {
-            0 => "Mana",
-            1 => "Rage",
-            2 => "Focus",
-            3 => "Energy",
-            4 => "Happiness",
-            _ => "Health",
-        };
-        // Both columns divide unsigned before the signed tests (`0x623bfe`, `0x623c15`, `0x623d8a`).
-        let cost = (resolved_cost / div) as i32;
-        let per_second = (per_second as u32 / div) as i32;
-        if cost <= 0 && per_second <= 0 {
-            None
-        } else if let Some(noun) = &display_noun {
-            if per_second > 0 {
-                keyed(
-                    vctx.get,
-                    "POWER_DISPLAY_COST_PER_TIME",
-                    &[
-                        Arg::D(i64::from(cost)),
-                        Arg::S(noun),
-                        Arg::D(i64::from(per_second)),
-                    ],
-                )
-            } else {
-                keyed(
-                    vctx.get,
-                    "POWER_DISPLAY_COST",
-                    &[Arg::D(i64::from(cost)), Arg::S(noun)],
-                )
-            }
-        } else if per_second > 0 {
-            Some(format!("{cost} {unit}, plus {per_second} per sec"))
-        } else {
-            Some(format!("{cost} {unit}"))
-        }
+    let cost = if d.power_type == POWER_RUNE {
+        rune_cost_cell(d, vctx.rune_costs, vctx.get)
+    } else {
+        power_cost_cell(
+            d,
+            resolved_cost,
+            per_second,
+            display_noun.as_deref(),
+            vctx.get,
+        )
     };
-    // The range cell: two attribute gates, the range getter, then `max <= 0`. There is no melee
-    // wording: the melee row (flags bit 0, row 2 only) resolves to
-    // `max(reach + casterReach + 1.3333334, 5.0)` and prints like any other, usually "5 yd range".
-    let range = (!d.tooltip_omits_range_line())
-        .then(|| {
-            let row = spells.ranges.get(d.range_index);
-            // The call passes a null target: the auto-attack target is the melee arm's own lookup,
-            // and the ranged arm, with no target, pads nothing.
-            let targets = benilla_formats::RangeTargets {
-                target: None,
-                attack_target: vctx.attack_target,
-            };
-            let mut range_caster = vctx.range_caster;
-            // `0x7ff480` reads the caster's own ranged-slot item; an inspected player other than
-            // us holds no item in its bag, so our ranged-mod range cannot apply.
-            if matches!(caster, ViewCaster::Inspect(_)) && !inspect_is_active {
-                range_caster.player = false;
-            }
-            let (min, max) = vctx
-                .spell_mods
-                .min_max_range(d, row, range_caster, targets)?;
-            if max <= 0.0 {
-                return None;
-            }
-            // `SPELL_RANGE`'s hole is a string: the number is composed first, `"%d"` or `"%d-%d"`
-            // (Charge's 8-25), each a `fistp` conversion that rounds to nearest.
-            let yd = |v: f32| f64::from(v).round_ties_even() as i64;
-            let yards = if min > 0.0 {
-                format!("{}-{}", yd(min), yd(max))
-            } else {
-                format!("{}", yd(max))
-            };
-            keyed(vctx.get, "SPELL_RANGE", &[Arg::S(&yards)])
-        })
-        .flatten();
+    let range = range_cells(d, spells.ranges.get(d.range_index), vctx, inspect_is_active);
     // No cast line for a TRADE_SKILL or ATTACK `Effect[0]`, a passive or a craft spell (`0x624432`-`0x624457`); else channeled (`0x6244ee`) wins over a negative time (`0x62450d`), then the attack attributes and the signed mana test (`0x624564`).
     let cast_time = if d.tooltip_omits_cast_line() {
         None
@@ -425,49 +367,49 @@ pub(crate) fn build_view(
         })
         .flatten()
         .and_then(|name| keyed(vctx.get, "SPELL_EQUIPPED_ITEM", &[Arg::S(&name)]));
-    let chance = chance_line(d, vctx.store);
+    let chance = chance_line(d, vctx.store, vctx.get);
     // The unit selector passes the item test outright.
     let item_met = matches!(caster, ViewCaster::Pet(_))
         || vctx.store.is_none_or(|s| {
             usable::equipped_item_fits(d, s, vctx.objects, vctx.items, vctx.commands, vctx.item_dbc)
         });
-    // Reagents (`SPELL_REAGENTS`), red when short; one whose template has not streamed is absent,
-    // and its template is asked for. The line is dropped for a pet view and when the
-    // no-reagent-cost waiver holds (`0x624e36` -> `0x800d60`).
-    let mut reagents_met = true;
-    let waived = matches!(caster, ViewCaster::Pet(_))
+    // The totems and tools (`0x624646`) and the reagents (`0x624e21`), both dropped for a pet
+    // view; the reagents also when the no-reagent-cost waiver holds (`0x624e36` -> `0x800d60`).
+    let pet_view = matches!(caster, ViewCaster::Pet(_));
+    let (totems, totems_met) = if pet_view {
+        (None, true)
+    } else {
+        totem_line(d, vctx)
+    };
+    let waived = pet_view
         || vctx
             .store
             .is_some_and(|s| usable::has_no_reagent_cost(d, s, vctx.spell_mods));
-    let reagents = if waived {
-        None
+    let (reagents, reagents_met) = if waived {
+        (None, true)
     } else {
-        let mut parts: Vec<String> = Vec::new();
-        for (entry, count) in d.reagents.iter().copied().filter(|&(e, _)| e != 0) {
-            let Some(name) = vctx
-                .items
-                .template(entry, 0, vctx.commands)
-                .map(|t| t.name.clone())
-            else {
-                continue;
-            };
-            let text = if count > 1 {
-                format!("{name} ({count})")
-            } else {
-                name
-            };
-            let short = vctx.store.is_some_and(|s| {
-                count_of(&s.0, vctx.objects, entry, InventoryScope::CARRIED) < count
-            });
-            reagents_met &= !short;
-            parts.push(if short {
-                format!("|cffff2020{text}|r")
-            } else {
-                text
-            });
-        }
-        (!parts.is_empty()).then(|| format!("Reagents: {}", parts.join(", ")))
+        reagent_line(d, vctx)
     };
+    let (reputation, reputation_met) = reputation_line(d, vctx);
+    // A spell skipped as a passive or a trade-skill opener, not a recipe (`0x62463f`), says the
+    // level the view's unit lacks (`0x624d97`-`0x624dc4`).
+    let unit = match caster {
+        ViewCaster::Player => vctx.store.map(|s| &s.0),
+        ViewCaster::Pet(unit) | ViewCaster::Inspect(unit) => unit,
+    };
+    let min_level = ((d.passive || d.effects[0] == benilla_formats::SPELL_EFFECT_TRADE_SKILL)
+        && !d.is_recipe()
+        && unit
+            .and_then(|u| u.unit_level())
+            .is_some_and(|level| level < d.base_level))
+    .then(|| {
+        keyed(
+            vctx.get,
+            "ITEM_MIN_LEVEL",
+            &[Arg::D(i64::from(d.base_level))],
+        )
+    })
+    .flatten();
     // `AttributesEx & 2`'s line (`0x625122`): the display's name, else the power's own key.
     let use_all_power = (d.attributes_ex & 2 != 0)
         .then(|| match &display_noun {
@@ -491,7 +433,14 @@ pub(crate) fn build_view(
         // The aura variant's right column, gated on `SpellDispelType.dbc` `[+0x28]`.
         dispel_type: spells.catalog.dispel_name(d).map(str::to_string),
         cost,
-        range,
+        range: range.line,
+        friendly_range: range.friendly,
+        dual_range: range.dual,
+        totems,
+        totems_met,
+        reputation,
+        reputation_met,
+        min_level,
         cast_time,
         cooldown,
         requires_item,
@@ -526,16 +475,321 @@ const EFFECT_ATTACK: u32 = 78;
 
 /// The chance-to-X line: ATTACK skips the passive gate that dodge, parry and block need. The wire's
 /// values are already percents.
-fn chance_line(d: &benilla_formats::SpellDisplay, store: Option<&ObjectStore>) -> Option<String> {
+fn chance_line(
+    d: &benilla_formats::SpellDisplay,
+    store: Option<&ObjectStore>,
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
     let fields = &store?.0;
-    let (percent, label) = match d.effects[0] {
-        EFFECT_ATTACK => (fields.player_crit_percentage(), "crit"),
-        EFFECT_DODGE if d.passive => (fields.player_dodge_percentage(), "dodge"),
-        EFFECT_PARRY if d.passive => (fields.player_parry_percentage(), "parry"),
-        EFFECT_BLOCK if d.passive => (fields.player_block_percentage(), "block"),
+    let (percent, key) = match d.effects[0] {
+        EFFECT_ATTACK => (fields.player_crit_percentage(), "CHANCE_TO_CRIT"),
+        EFFECT_DODGE if d.passive => (fields.player_dodge_percentage(), "CHANCE_TO_DODGE"),
+        EFFECT_PARRY if d.passive => (fields.player_parry_percentage(), "CHANCE_TO_PARRY"),
+        EFFECT_BLOCK if d.passive => (fields.player_block_percentage(), "CHANCE_TO_BLOCK"),
         _ => return None,
     };
-    // The enUS text of the reference's `CHANCE_TO_*` keys (`%.2f%% chance to crit`); the wire's
-    // values are already percents.
-    Some(format!("{:.2}% chance to {label}", percent?))
+    keyed(get, key, &[Arg::F(f64::from(percent?))])
+}
+
+/// `Spell.dbc` power type 5, runes, whose cost is the `SpellRuneCost.dbc` row's (`0x623c35`).
+const POWER_RUNE: u32 = 5;
+
+/// The rune cost cell: blood, unholy and frost in that order, each only when spent, a space between
+/// (`0x623c3e`-`0x623d85`).
+fn rune_cost_cell(
+    d: &benilla_formats::SpellDisplay,
+    costs: Option<&benilla_formats::SpellRuneCostCatalog>,
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let row = costs?.get(d.rune_cost_id)?;
+    let parts: Vec<String> = [
+        ("RUNE_COST_BLOOD", row.blood),
+        ("RUNE_COST_UNHOLY", row.unholy),
+        ("RUNE_COST_FROST", row.frost),
+    ]
+    .into_iter()
+    .filter(|&(_, n)| n > 0)
+    .filter_map(|(key, n)| keyed(get, key, &[Arg::D(i64::from(n))]))
+    .collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// The cost keys by power type, `Health` past the table (`0xad2ea0`, `0x623c22`).
+const COST_KEYS: [&str; 7] = [
+    "MANA_COST",
+    "RAGE_COST",
+    "FOCUS_COST",
+    "ENERGY_COST",
+    "HAPPINESS_COST",
+    "RUNE_COST",
+    "RUNIC_POWER_COST",
+];
+
+/// The power cost cell: the display's noun, else the power type's key, with `_PER_TIME` for a
+/// per-second column (`0x623d8a`-`0x623edb`). Nothing at all leaves it empty.
+fn power_cost_cell(
+    d: &benilla_formats::SpellDisplay,
+    resolved_cost: u32,
+    per_second: i32,
+    display_noun: Option<&str>,
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    // The shared per-type divisor, never a local `power_type == 1` test.
+    let div = benilla_protocol::messages::power_display_scale(d.power_type);
+    // Both columns divide unsigned before the signed tests (`0x623bfe`, `0x623c15`, `0x623d8a`).
+    let (cost, per) = (
+        (resolved_cost / div) as i32,
+        (per_second as u32 / div) as i32,
+    );
+    if cost <= 0 && per <= 0 {
+        return None;
+    }
+    let timed = per > 0;
+    let (cost, per) = (Arg::D(i64::from(cost)), Arg::D(i64::from(per)));
+    if let Some(noun) = display_noun {
+        return if timed {
+            keyed(
+                get,
+                "POWER_DISPLAY_COST_PER_TIME",
+                &[cost, Arg::S(noun), per],
+            )
+        } else {
+            keyed(get, "POWER_DISPLAY_COST", &[cost, Arg::S(noun)])
+        };
+    }
+    let key = COST_KEYS
+        .get(d.power_type as usize)
+        .copied()
+        .unwrap_or("HEALTH_COST");
+    if timed {
+        keyed(get, &format!("{key}_PER_TIME"), &[cost, per])
+    } else {
+        keyed(get, key, &[cost])
+    }
+}
+
+/// The range column: one cell, or for a row whose friendly and enemy ranges differ the enemy line
+/// and the friendly one.
+#[derive(Default)]
+struct RangeCells {
+    line: Option<String>,
+    friendly: Option<String>,
+    dual: bool,
+}
+
+/// `SpellRange.dbc` maxes from here up read as unlimited (`0xa258d8`).
+const UNLIMITED_RANGE: f32 = 50_000.0;
+
+/// The range cells (`0x623ef7`-`0x624381`): two attribute gates, then the melee wording for a melee
+/// row with no range modifier, else the range getter for an enemy and for a friend.
+fn range_cells(
+    d: &benilla_formats::SpellDisplay,
+    row: Option<&benilla_formats::SpellRange>,
+    vctx: &ViewCtx,
+    inspect_is_active: bool,
+) -> RangeCells {
+    let mut cells = RangeCells::default();
+    if d.tooltip_omits_range_line() {
+        return cells;
+    }
+    let Some(row) = row else {
+        return cells;
+    };
+    if row.is_melee() && !vctx.spell_mods.modifies_range(d) {
+        cells.line = keyed(vctx.get, "MELEE_RANGE", &[]);
+        return cells;
+    }
+    // The call passes a null target: the auto-attack target is the melee arm's own lookup, and
+    // the ranged arm, with no target, pads nothing.
+    let targets = benilla_formats::RangeTargets {
+        target: None,
+        attack_target: vctx.attack_target,
+    };
+    let mut caster = vctx.range_caster;
+    // `0x7ff480` reads the caster's own ranged-slot item; an inspected player other than us holds
+    // no item in its bag, so our ranged-mod range cannot apply.
+    if matches!(vctx.caster, ViewCaster::Inspect(_)) && !inspect_is_active {
+        caster.player = false;
+    }
+    let side = |friendly: bool| {
+        let (min, max) = row.pair(friendly);
+        let one_side = benilla_formats::SpellRange {
+            min,
+            max,
+            friendly_min: min,
+            friendly_max: max,
+            flags: row.flags,
+        };
+        let (mut min, max) = vctx
+            .spell_mods
+            .min_max_range(d, Some(&one_side), caster, targets)
+            .unwrap_or((0.0, 0.0));
+        // A min-on-reach row's minimum shows as 5 yards plus the row's, by the spell's own side
+        // for both calls (`0x7ff400`).
+        if row.min_on_reach() && !row.is_melee() {
+            min = benilla_formats::MELEE_RANGE_FLOOR + row.pair(d.is_helpful()).0;
+        }
+        (min, max)
+    };
+    let (enemy, friend) = (side(false), side(true));
+    cells.dual = enemy != friend;
+    // `"%d"` or `"%d-%d"` (Charge's 8-25), each a `fistp` conversion that rounds to nearest; a
+    // dual line names its side, an unlimited one does not.
+    let text = |(min, max): (f32, f32), side: Option<&str>| {
+        if max <= 0.0 {
+            return None;
+        }
+        if max >= UNLIMITED_RANGE {
+            return keyed(vctx.get, "SPELL_RANGE_UNLIMITED", &[]);
+        }
+        let yd = |v: f32| f64::from(v).round_ties_even() as i64;
+        // The friendly line too tests the enemy minimum (`0x62429b`), so it can read "0-150".
+        let yards = if enemy.0 > 0.0 {
+            format!("{}-{}", yd(min), yd(max))
+        } else {
+            format!("{}", yd(max))
+        };
+        match side {
+            Some(key) => {
+                let side = (vctx.get)(key)?;
+                keyed(
+                    vctx.get,
+                    "SPELL_RANGE_DUAL",
+                    &[Arg::S(&side), Arg::S(&yards)],
+                )
+            }
+            None => keyed(vctx.get, "SPELL_RANGE", &[Arg::S(&yards)]),
+        }
+    };
+    if cells.dual {
+        cells.line = text(enemy, Some("ENEMY"));
+        cells.friendly = text(friend, Some("FRIENDLY"));
+    } else {
+        cells.line = text(enemy, None);
+    }
+    cells
+}
+
+/// A needed thing's name, red when we lack it.
+fn red_if(missing: bool, name: String) -> String {
+    if missing {
+        format!("|cffff2020{name}|r")
+    } else {
+        name
+    }
+}
+
+/// A list line under its `GlobalStrings.lua` head, the names comma-joined; none named, no line.
+fn list_line(get: &dyn Fn(&str) -> Option<String>, head: &str, names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    Some(get(head)? + &names.join(", "))
+}
+
+/// The totems and tools line (`SPELL_TOTEMS`, `0x624660`-`0x62489e`): the `Totem` items, then the
+/// `TotemCategory` names, each red when nothing carried is it, and whether all are carried. An item
+/// whose template has not streamed is absent, and its template is asked for.
+fn totem_line(d: &benilla_formats::SpellDisplay, vctx: &ViewCtx) -> (Option<String>, bool) {
+    let mut names = Vec::new();
+    let mut met = true;
+    for entry in d.totems.into_iter().filter(|&e| e != 0) {
+        let Some(name) = vctx
+            .items
+            .template(entry, 0, vctx.commands)
+            .map(|t| t.name.clone())
+        else {
+            continue;
+        };
+        let missing = vctx
+            .store
+            .is_some_and(|s| count_of(&s.0, vctx.objects, entry, InventoryScope::CARRIED) == 0);
+        met &= !missing;
+        names.push(red_if(missing, name));
+    }
+    let tools = vctx
+        .totem_categories
+        .filter(|_| d.totem_categories != [0; 2]);
+    if let Some(categories) = tools {
+        let carried = vctx.store.map(|s| {
+            crate::frames::items::tool_categories(
+                &s.0,
+                vctx.objects,
+                vctx.items,
+                vctx.commands,
+                InventoryScope::CARRIED,
+            )
+        });
+        for (id, row) in d
+            .totem_categories
+            .into_iter()
+            .filter_map(|id| Some((id, categories.get(id)?)))
+        {
+            let missing = carried
+                .as_ref()
+                .is_some_and(|c| !categories.covered_by(id, c.iter().copied()));
+            met &= !missing;
+            names.push(red_if(missing, row.name.clone()));
+        }
+    }
+    (list_line(vctx.get, "SPELL_TOTEMS", &names), met)
+}
+
+/// The reagent line (`SPELL_REAGENTS`, `0x624e60`-`0x624feb`), a short one red, and whether none is
+/// short. One whose template has not streamed is absent, and its template is asked for.
+fn reagent_line(d: &benilla_formats::SpellDisplay, vctx: &ViewCtx) -> (Option<String>, bool) {
+    let mut names = Vec::new();
+    let mut met = true;
+    for (entry, count) in d.reagents.into_iter().filter(|&(e, _)| e != 0) {
+        let Some(name) = vctx
+            .items
+            .template(entry, 0, vctx.commands)
+            .map(|t| t.name.clone())
+        else {
+            continue;
+        };
+        let text = if count > 1 {
+            format!("{name} ({count})")
+        } else {
+            name
+        };
+        let short = vctx
+            .store
+            .is_some_and(|s| count_of(&s.0, vctx.objects, entry, InventoryScope::CARRIED) < count);
+        met &= !short;
+        names.push(red_if(short, text));
+    }
+    (list_line(vctx.get, "SPELL_REAGENTS", &names), met)
+}
+
+/// `ITEM_REQ_REPUTATION` for a spell naming a faction (`0x624ca9`-`0x624d8d`), and whether our
+/// standing reaches the rank; the rank's label takes the player's gender.
+fn reputation_line(d: &benilla_formats::SpellDisplay, vctx: &ViewCtx) -> (Option<String>, bool) {
+    if d.min_faction_id == 0 {
+        return (None, true);
+    }
+    let info = vctx.factions.and_then(|f| f.faction_row(d.min_faction_id));
+    let standing = match (info, vctx.reputations) {
+        (Some(info), Some(store)) => store.standing(info.rep_index),
+        _ => 0,
+    };
+    let met = u32::from(benilla_formats::reputation_rank(standing)) >= d.min_reputation;
+    let faction = vctx
+        .factions
+        .and_then(|f| f.faction_name(d.min_faction_id))
+        .unwrap_or("UNKNOWN");
+    let key = format!("FACTION_STANDING_LABEL{}", d.min_reputation + 1);
+    let female = vctx.store.and_then(|s| s.0.unit_gender()) == Some(1);
+    let line = female
+        .then(|| (vctx.get)(&format!("{key}_FEMALE")))
+        .flatten()
+        .or_else(|| (vctx.get)(&key))
+        .and_then(|label| {
+            keyed(
+                vctx.get,
+                "ITEM_REQ_REPUTATION",
+                &[Arg::S(faction), Arg::S(&label)],
+            )
+        });
+    (line, met)
 }
