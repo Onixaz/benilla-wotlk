@@ -154,7 +154,9 @@ pub(super) fn append_tracked_quests(lua: &Lua, this: &Table, guid: u64) -> mlua:
 }
 
 /// The builder: the title, the active line for a quest in the log, the objectives paragraph and
-/// the requirements, then `OnTooltipSetQuest` before the show.
+/// the requirements, then `OnTooltipSetQuest` before the show. The title, the blank lines and the
+/// requirements heading are gold (`0xad2d2c`), the objectives text and each requirement white
+/// (`0xad2d30`).
 pub(super) fn set_quest(lua: &Lua, this: &Table, quest_id: u32) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
     // The caches at the call, each miss asked with the tooltip's callback (`0x622984`, `0x622a62`).
@@ -177,21 +179,21 @@ pub(super) fn set_quest(lua: &Lua, this: &Table, quest_id: u32) -> mlua::Result<
     let Some(view) = view else {
         return Ok(());
     };
-    append_line(lua, this, (view.title.clone(), WHITE), None, false)?;
+    append_line(lua, this, (view.title.clone(), GOLD), None, false)?;
     if active {
         if let Some(text) = crate::strings::global(lua, "QUEST_TOOLTIP_ACTIVE") {
             append_line(lua, this, (text, GREEN), None, false)?;
         }
     }
-    append_line(lua, this, (" ".into(), WHITE), None, false)?;
-    append_line(lua, this, (view.objectives_text.clone(), GOLD), None, true)?;
+    append_line(lua, this, (" ".into(), GOLD), None, false)?;
+    append_line(lua, this, (view.objectives_text.clone(), WHITE), None, true)?;
     if !view.requirements.is_empty() {
-        append_line(lua, this, (" ".into(), WHITE), None, false)?;
+        append_line(lua, this, (" ".into(), GOLD), None, false)?;
         if let Some(text) = crate::strings::global(lua, "QUEST_TOOLTIP_REQUIREMENTS") {
-            append_line(lua, this, (text, WHITE), None, false)?;
+            append_line(lua, this, (text, GOLD), None, false)?;
         }
         for line in &view.requirements {
-            append_line(lua, this, (format!(" - {line}"), GOLD), None, false)?;
+            append_line(lua, this, (format!(" - {line}"), WHITE), None, false)?;
         }
     }
     let id = crate::script::model_mut_of(lua).frame_id(h);
@@ -369,6 +371,50 @@ mod tests {
             assert_eq!(
                 s.eval::<String>("return TTextLeft1:GetText()").unwrap(),
                 "other"
+            );
+        });
+    }
+
+    /// The title, the blanks and the requirements heading are gold, the objectives text and the
+    /// requirements white, the active line of a logged quest green (`0x6229ad`-`0x622b45`).
+    #[test]
+    fn a_quest_links_lines_take_12340s_colours() {
+        use crate::script::QuestLogRow;
+        let (mut s, mut caches_v) = tip();
+        s.run(
+            r#"
+            function lines()
+                T:SetOwner(Owner, "ANCHOR_PRESERVE")
+                T:SetHyperlink("quest:176:13")
+                local out = {}
+                for i = 1, T:NumLines() do
+                    local fs = _G["TTextLeft" .. i]
+                    local r, g, b = fs:GetTextColor()
+                    out[i] = format("%s=%02x%02x%02x", fs:GetText(),
+                        floor(r * 255 + 0.5), floor(g * 255 + 0.5), floor(b * 255 + 0.5))
+                end
+                return table.concat(out, "|")
+            end
+            "#,
+        )
+        .unwrap();
+        crate::script::live::lending(&mut caches_v, || {
+            cache(QuestTooltipRead {
+                view: Some(hogger("Claw x 1")),
+                waits: Vec::new(),
+            });
+            assert_eq!(
+                s.eval::<String>("return lines()").unwrap(),
+                "Wanted: Hogger=ffd200| =ffd200|Bring the paw.=ffffff| =ffd200|REQS=ffd200| - Claw x 1=ffffff"
+            );
+            s.set_quest_log_rows(vec![QuestLogRow {
+                quest_id: 176,
+                ..Default::default()
+            }]);
+            // The shown quest is set again from a hidden tooltip: `SetOwner` clears it.
+            assert_eq!(
+                s.eval::<String>("return lines()").unwrap(),
+                "Wanted: Hogger=ffd200|ACTIVE=00ff00| =ffd200|Bring the paw.=ffffff| =ffd200|REQS=ffd200| - Claw x 1=ffffff"
             );
         });
     }
