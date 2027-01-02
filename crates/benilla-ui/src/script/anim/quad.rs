@@ -21,9 +21,16 @@ pub(crate) enum Move {
 /// The corners as top left, top right, bottom right, bottom left, y up.
 pub(crate) type Corners = [[f32; 2]; 4];
 
+/// The squared length, in layout units, an offset or an edge has to pass (`0x9ea27c`).
+pub(crate) const NEAR_ZERO: f32 = 2.384_185_8e-7;
+
+/// The same for an origin's offset (`0x9ea624`).
+const NEAR_ZERO_ORIGIN: f32 = 1.192_092_9e-7;
+
 /// The origin (`0x48b890`): one of the nine points of the quad as it stands, plus the offset turned
-/// with the bottom edge.
-fn origin_of(q: &Corners, origin: OriginPoint) -> [f32; 2] {
+/// with the bottom edge. `unit` is the UI units in a layout unit: an offset under about half a UI
+/// unit is left out (`0x48b9ca`), and an edge as short is not made unit length (`0x48ba14`).
+fn origin_of(q: &Corners, origin: OriginPoint, unit: f32) -> [f32; 2] {
     let [tl, tr, br, bl] = *q;
     let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
     let [x, y] = match origin.point {
@@ -37,13 +44,14 @@ fn origin_of(q: &Corners, origin: OriginPoint) -> [f32; 2] {
         "BOTTOMRIGHT" => br,
         _ => mid(tl, br),
     };
-    let (dx, dy) = (br[0] - bl[0], br[1] - bl[1]);
-    let len = dx.hypot(dy);
-    let (ux, uy) = if len > 0.0 {
-        (dx / len, dy / len)
-    } else {
-        (0.0, 0.0)
-    };
+    let (ox, oy) = (origin.x / unit, origin.y / unit);
+    if oy * oy + ox * ox <= NEAR_ZERO_ORIGIN {
+        return [x, y];
+    }
+    let (dx, dy) = ((br[0] - bl[0]) / unit, (br[1] - bl[1]) / unit);
+    let len2 = dy * dy + dx * dx;
+    let len = if len2 > NEAR_ZERO { len2.sqrt() } else { 1.0 };
+    let (ux, uy) = (dx / len, dy / len);
     [
         x + origin.x * ux - origin.y * uy,
         y + origin.x * uy + origin.y * ux,
@@ -52,8 +60,9 @@ fn origin_of(q: &Corners, origin: OriginPoint) -> [f32; 2] {
 
 /// `rect` after `moves`, in order. A result that is still an upright rect comes back as one, with no
 /// corners; otherwise the rect is `rect` itself and the corners say where it draws. A FontString
-/// (`text`) only translates: its rotate and scale slots are a bare return (`0x47add0`).
-pub(crate) fn moved(rect: Rect, moves: &[Move], text: bool) -> (Rect, Option<Corners>) {
+/// (`text`) only translates: its rotate and scale slots are a bare return (`0x47add0`). `unit` as in
+/// [`origin_of`].
+pub(crate) fn moved(rect: Rect, moves: &[Move], text: bool, unit: f32) -> (Rect, Option<Corners>) {
     let mut q: Corners = [
         [rect.left, rect.top],
         [rect.right, rect.top],
@@ -64,7 +73,7 @@ pub(crate) fn moved(rect: Rect, moves: &[Move], text: bool) -> (Rect, Option<Cor
         match *m {
             Move::Translate(x, y) => q = q.map(|p| [p[0] + x, p[1] + y]),
             Move::Rotate { origin, radians } if !text => {
-                let o = origin_of(&q, origin);
+                let o = origin_of(&q, origin, unit);
                 let (sin, cos) = radians.sin_cos();
                 q = q.map(|p| {
                     let (dx, dy) = (p[0] - o[0], p[1] - o[1]);
@@ -72,7 +81,7 @@ pub(crate) fn moved(rect: Rect, moves: &[Move], text: bool) -> (Rect, Option<Cor
                 });
             }
             Move::Scale { origin, shrink } if !text => {
-                let o = origin_of(&q, origin);
+                let o = origin_of(&q, origin, unit);
                 q = q.map(|p| {
                     [
                         p[0] + (o[0] - p[0]) * shrink.0,

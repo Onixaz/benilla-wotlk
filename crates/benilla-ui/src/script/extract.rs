@@ -486,7 +486,7 @@ fn animated(
 ) -> Option<Box<[[f32; 2]; 4]>> {
     let moves = model.anims.moves.get(&rh)?;
     let r = rect.as_mut()?;
-    let (moved, corners) = super::anim::quad::moved(*r, moves, text);
+    let (moved, corners) = super::anim::quad::moved(*r, moves, text, model.layout_unit());
     *r = moved;
     corners.map(Box::new)
 }

@@ -404,6 +404,21 @@ means and records the difference here.
   asks again until the next change, so a creature with such a sound that mounts can fall silent.
 - **benilla:** the loop plays on.
 
+### Animation: a repeating Scale that overruns its end
+
+- **12340:** When a looping animation group runs past its end within one tick, each animation takes its
+  full effect back before the next pass starts. A Scale animation does it with its own step
+  (`0x498150`), which divides each corner's distance from the origin by `1 - scale` instead of by the
+  scale. So a repeating Scale of 2 draws upside down and oversized for that tick, and the shorter its
+  duration, the more often.
+- **benilla:** divides by the scale, so the tick shows the new pass alone.
+
+### Animation: the Scale factor's warning
+
+- **12340:** The XML loader's warning for a `scaleX` or `scaleY` under 0.001 passes the floor as a
+  double to a `%d` (`0x49bd7f`, `0x49bde5`), so the log says "Value must be at least -755914244."
+- **benilla:** prints 0.001.
+
 ### Animation: a flinch over a Knockdown
 
 - **12340:** A creature's flinch is blended in over the bone's running anim (`0x736714`), which plays on

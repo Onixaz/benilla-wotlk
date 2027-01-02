@@ -622,12 +622,10 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
                 return Err(usage(lua, id, "SetInitialOffset(x, y)"));
             };
             let (x, y) = (x as f32, y as f32);
-            if let Some(g) = crate::script::model_mut_of(lua).anims.groups.get_mut(&id) {
-                g.initial_offset = if y * y + x * x <= 0.000_000_24 {
-                    (0.0, 0.0)
-                } else {
-                    (x, y)
-                };
+            let mut model = crate::script::model_mut_of(lua);
+            let offset = super::kept_offset(&model, x, y);
+            if let Some(g) = model.anims.groups.get_mut(&id) {
+                g.initial_offset = offset;
             }
             Ok(())
         })?,
@@ -985,11 +983,7 @@ fn install_translation(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 return Err(usage(lua, id, "SetOffset(x, y)"));
             };
             let (x, y) = (x as f32, y as f32);
-            let o = if y * y + x * x <= 0.000_000_24 {
-                (0.0, 0.0)
-            } else {
-                (x, y)
-            };
+            let o = super::kept_offset(&crate::script::model_mut_of(lua), x, y);
             with_kind(lua, &this, |k| *k = Kind::Translation(o.0, o.1))
         })?,
     )?;

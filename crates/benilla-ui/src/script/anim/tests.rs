@@ -498,10 +498,10 @@ fn scale_floors_at_a_thousandth_and_the_setters_raise_their_usage() {
     }
 }
 
-/// A loop that overran undoes the full apply (`0x49b679`): Scale by its own undo (`0x498150`),
-/// which divides each distance by `1 - scale`, so 2 flips the quad for that tick.
+/// A loop that overran undoes the full apply (`0x49b679`) before the next pass, so the quad is the
+/// new pass's alone, never flipped (`docs/DEVIATIONS.md`, "Bugs in 12340").
 #[test]
-fn a_scale_loop_overrun_undoes_as_0x498150() {
+fn a_scale_loop_overrun_takes_the_full_scale_back() {
     let mut s = icon();
     s.run(
         r#"local g = T:CreateAnimationGroup() g:SetLooping("REPEAT")
@@ -510,16 +510,44 @@ fn a_scale_loop_overrun_undoes_as_0x498150() {
     )
     .unwrap();
     s.tick(1.25);
-    // 80 doubled, then divided by -1, then the new pass at a quarter: 200 across, mirrored.
-    at(
-        &mut s,
-        [
-            [100.0, -100.0],
-            [-100.0, -100.0],
-            [-100.0, 100.0],
-            [100.0, 100.0],
-        ],
-    );
+    // 80 doubled, halved back, then the new pass at a quarter: 100 across, upright.
+    at(&mut s, REST.map(|p| p.map(|v| v * 1.25)));
+}
+
+/// The lengths are tested in layout units (1280 UI units at 4:3): an offset under 0.625 UI units is
+/// none (`0x497ff0`, `0x4981f0`, `0x4985a0`), an origin's under 0.442 is kept and not used
+/// (`0x48b9ca`).
+#[test]
+fn a_short_offset_is_none() {
+    let s = icon();
+    s.run(
+        r#"M, G = play(T, "Translation") P = T:CreateAnimationGroup():CreateAnimation("Path")
+        C = P:CreateControlPoint()"#,
+    )
+    .unwrap();
+    for (x, want) in [(0.62, 0.0), (0.63, 0.63)] {
+        for (set, get) in [
+            ("M:SetOffset", "M:GetOffset"),
+            ("C:SetOffset", "C:GetOffset"),
+            ("G:SetInitialOffset", "G:GetInitialOffset"),
+        ] {
+            s.run(&format!("{set}({x}, 0)")).unwrap();
+            let kept: f64 = eval(&s, &format!("local x = {get}() return x"));
+            assert!((kept - want).abs() < 1e-6, "{set}({x}): {kept}");
+        }
+    }
+
+    for (x, shift) in [(0.44, 0.0), (0.45, -0.45)] {
+        let mut s = icon();
+        s.run(&format!(
+            r#"A = play(T, "Scale") A:SetScale(2, 2) A:SetOrigin("CENTER", {x}, 0)"#
+        ))
+        .unwrap();
+        s.tick(1.0);
+        at(&mut s, REST.map(|[cx, cy]| [cx * 2.0 + shift, cy * 2.0]));
+        let kept: f64 = eval(&s, "local _, x = A:GetOrigin() return x");
+        assert!((kept - x).abs() < 1e-6, "{kept}");
+    }
 }
 
 /// `0x49bd20`: the XML factors take the floor, an absent one too.
@@ -528,7 +556,8 @@ fn an_xml_scale_takes_the_floor() {
     let s = UiScript::new().unwrap();
     let doc = crate::framexml::parse(
         r#"<Ui><Frame name="XmlScaleF" parent="UIParent"><Animations>
-            <AnimationGroup parentKey="g"><Scale parentKey="s" scaleX="2" duration="1"/></AnimationGroup>
+            <AnimationGroup parentKey="g"><Scale parentKey="s" scaleX="2" duration="1"/>
+            <Scale parentKey="low" scaleX="0.0x" scaleY="" duration="1"/></AnimationGroup>
         </Animations></Frame></Ui>"#,
     )
     .unwrap();
@@ -538,5 +567,16 @@ fn an_xml_scale_takes_the_floor() {
         s.eval::<String>("return format('%.14g %.14g', XmlScaleF.g.s:GetScale())")
             .unwrap(),
         "2 0.00099998712539673"
+    );
+    // The warning quotes the attribute as written; an empty one has none.
+    let low: Vec<_> = report
+        .warnings
+        .iter()
+        .filter(|w| w.contains("Invalid scale"))
+        .collect();
+    assert_eq!(low.len(), 1, "{low:?}");
+    assert!(
+        low[0].ends_with("Invalid scaleX value: 0.0x. Value must be at least 0.001."),
+        "{low:?}"
     );
 }

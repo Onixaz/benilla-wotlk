@@ -60,6 +60,18 @@ pub(crate) enum Kind {
     Path,
 }
 
+/// An offset as its setter keeps it (`0x497ff0`, `0x4981f0`, `0x4985a0`): the length is tested in
+/// layout units, so one under about 0.6 UI units is none.
+pub(crate) fn kept_offset(model: &super::Model, x: f32, y: f32) -> (f32, f32) {
+    let unit = model.layout_unit();
+    let (lx, ly) = (x / unit, y / unit);
+    if ly * ly + lx * lx <= quad::NEAR_ZERO {
+        (0.0, 0.0)
+    } else {
+        (x, y)
+    }
+}
+
 /// A scale factor as kept: at least 0.001, held as its 32-bit float complement to 1 (`0x497720`),
 /// so the floor reads back as 0.00099998712539673 (`0x4980d0`).
 pub(crate) fn scale_factor(v: f32) -> f32 {
@@ -149,7 +161,7 @@ pub(crate) struct Anim {
     pub(crate) smoothing: Option<(f32, f32)>,
 }
 
-/// A Path's control point (`0x499d00`): its offset in UI units, zeroed under a length of 2.38e-7
+/// A Path's control point (`0x499d00`): its offset in UI units, by [`kept_offset`]
 /// (`0x4981f0`), and its 0-based order, -1 until set.
 #[derive(Clone, Debug)]
 pub(crate) struct ControlPoint {

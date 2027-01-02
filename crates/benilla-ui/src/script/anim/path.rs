@@ -278,12 +278,10 @@ pub(super) fn install_point_meta(lua: &Lua) -> mlua::Result<()> {
                 return Err(usage(lua, id, "SetOffset(x, y)"));
             };
             let (x, y) = (x as f32, y as f32);
-            if let Some(p) = crate::script::model_mut_of(lua).anims.points.get_mut(&id) {
-                p.offset = if x * x + y * y <= 2.384_185_8e-7 {
-                    (0.0, 0.0)
-                } else {
-                    (x, y)
-                };
+            let mut model = crate::script::model_mut_of(lua);
+            let offset = super::kept_offset(&model, x, y);
+            if let Some(p) = model.anims.points.get_mut(&id) {
+                p.offset = offset;
             }
             Ok(())
         })?,

@@ -412,8 +412,8 @@ fn apply(lua: &Lua, a: u32, progress: f32) {
 }
 
 /// The undo of a full apply after a loop overran: the negative progress (`0x497700`), but for
-/// Scale its own (`0x498150`), which divides each corner's distance by `1 - scale`, not by the
-/// scale; 12340 was seen to draw a short repeating Scale of 2 upside down and oversized.
+/// Scale its own (`0x498150`), which divides each corner's distance by the scale. Deviation:
+/// 12340 divides by `1 - scale` (`docs/DEVIATIONS.md`, "Bugs in 12340").
 fn undo(lua: &Lua, a: u32) {
     let scale = with_store(lua, |s| {
         let anim = s.anims.get(&a)?;
@@ -426,15 +426,8 @@ fn undo(lua: &Lua, a: u32) {
         apply(lua, a, -1.0);
         return;
     };
-    let back = |v: f32| {
-        let d = 1.0 - v;
-        if d.abs() < f32::EPSILON * 2.0 {
-            0.0
-        } else {
-            1.0 - 1.0 / d
-        }
-    };
-    let shrink = (back(x), back(y));
+    // A factor is at least 0.001.
+    let shrink = (1.0 - 1.0 / x, 1.0 - 1.0 / y);
     if shrink != (0.0, 0.0) {
         with(lua, |m| add_move(m, owner, Move::Scale { origin, shrink }));
     }
