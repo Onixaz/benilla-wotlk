@@ -153,8 +153,8 @@ fn rank_key(is_boss: bool, rank: u32) -> Option<&'static str> {
     }
 }
 
-/// The level line: level, class and type slots in one of the four `TOOLTIP_UNIT_LEVEL*`
-/// GlobalStrings, keyed as the builder keys them (`_CLASS_TYPE`, `_CLASS`, `_TYPE`), never by their
+/// The level line: level, race, class and type slots in one of the six `TOOLTIP_UNIT_LEVEL*`
+/// GlobalStrings, keyed as the builder keys them (`0x6219cc`-`0x621b05`), never by their
 /// English, which other keys share. `None` when the install has no template for the combination,
 /// and then no row shows.
 fn level_line(lua: &Lua, u: &UnitState, player_level: u32) -> Option<String> {
@@ -165,27 +165,45 @@ fn level_line(lua: &Lua, u: &UnitState, player_level: u32) -> Option<String> {
     } else {
         u.level.to_string()
     };
-    // `CORPSE` when dead, "Race Class" for a player, the creature type only if hostile or neutral.
-    let class_slot = if u.dead {
-        get("CORPSE")
+    // `CORPSE` when dead, race and class for a player (both or neither, `0x6218ed`), the creature
+    // type only if hostile or neutral.
+    let (race_slot, class_slot) = if u.dead {
+        (None, get("CORPSE"))
     } else if u.is_player {
         match (&u.race, &u.class) {
-            (Some(r), Some(c)) => Some(format!("{r} {c}")),
-            (Some(r), None) => Some(r.clone()),
-            (None, Some(c)) => Some(c.clone()),
-            (None, None) => None,
+            (Some(r), Some(c)) => (Some(r.clone()), Some(c.clone())),
+            _ => (None, None),
         }
     } else if u.reaction != 0 && u.reaction <= 4 {
-        u.creature_type_name.clone()
+        (None, u.creature_type_name.clone())
     } else {
-        None
+        (None, None)
     };
     let type_slot = if u.is_player {
-        get("PLAYER")
+        // An unheld player is one only by its name record (`0x621959`).
+        let known = u.unheld_member.as_ref().is_none_or(|m| m.name_record);
+        known.then(|| get("PLAYER")).flatten()
     } else {
         rank_key(u.is_boss, u.rank).and_then(&get)
     };
     let (key, args): (&str, Vec<Arg<'_>>) = match (&class_slot, &type_slot) {
+        (Some(c), Some(t)) if race_slot.is_some() => (
+            "TOOLTIP_UNIT_LEVEL_RACE_CLASS_TYPE",
+            vec![
+                Arg::S(&level_text),
+                Arg::S(race_slot.as_deref().unwrap_or_default()),
+                Arg::S(c),
+                Arg::S(t),
+            ],
+        ),
+        (Some(c), None) if race_slot.is_some() => (
+            "TOOLTIP_UNIT_LEVEL_RACE_CLASS",
+            vec![
+                Arg::S(&level_text),
+                Arg::S(race_slot.as_deref().unwrap_or_default()),
+                Arg::S(c),
+            ],
+        ),
         (Some(c), Some(t)) => (
             "TOOLTIP_UNIT_LEVEL_CLASS_TYPE",
             vec![Arg::S(&level_text), Arg::S(c), Arg::S(t)],
@@ -203,9 +221,15 @@ fn level_line(lua: &Lua, u: &UnitState, player_level: u32) -> Option<String> {
     Some(fill(&get(key)?, &args))
 }
 
-/// Render the unit tooltip for the unit `token` names at the call; returns whether it existed.
+/// Render the unit tooltip for the unit `token` names at the call. `None` with no unit built,
+/// else the builder's answer: whether it added the threat line (`0x6223da`, `0x622401`).
 /// `hide_status` is `SetUnit`'s second argument.
-fn render_unit(lua: &Lua, this: &Table, token: &str, hide_status: bool) -> mlua::Result<bool> {
+fn render_unit(
+    lua: &Lua,
+    this: &Table,
+    token: &str,
+    hide_status: bool,
+) -> mlua::Result<Option<bool>> {
     let unit = crate::script::model_mut_of(lua)
         .unit(token)
         .map(std::borrow::Cow::into_owned);
@@ -214,7 +238,7 @@ fn render_unit(lua: &Lua, this: &Table, token: &str, hide_status: bool) -> mlua:
 
 /// Render the unit tooltip for `guid` itself, as the builder's callers that pass the held guid do
 /// (`0x61de0d`, `0x512af1`): its object looked up by guid (`0x62109d`), else its group record.
-fn render_unit_guid(lua: &Lua, this: &Table, guid: u64) -> mlua::Result<bool> {
+fn render_unit_guid(lua: &Lua, this: &Table, guid: u64) -> mlua::Result<Option<bool>> {
     let unit = crate::script::model_mut_of(lua)
         .unit_of_guid(guid)
         .map(std::borrow::Cow::into_owned);
@@ -228,7 +252,7 @@ fn render_unit_state(
     this: &Table,
     unit: Option<UnitState>,
     hide_status: bool,
-) -> mlua::Result<bool> {
+) -> mlua::Result<Option<bool>> {
     let h = frame_handle_of(lua, this)?;
     let unit = unit.filter(|u| u.exists);
     let player_level = crate::script::item_stats::player_level();
@@ -240,7 +264,7 @@ fn render_unit_state(
     let Some(u) = unit else {
         set_subject(lua, h, None);
         show_or_hide_empty(lua, h);
-        return Ok(false);
+        return Ok(None);
     };
     // The name, every miss falling to `UNKNOWNOBJECT` as `UnitName`'s does, then the chosen title
     // with titles on, as `UnitPVPName` (the chosen-title lookup, `0x72a290`), so no CVar gates it.
@@ -293,14 +317,15 @@ fn render_unit_state(
     if let Some(level) = level_line(lua, &u, player_level) {
         append_line(lua, this, (level, WHITE), None, false)?;
     }
-    // An unheld member who is offline ends here (`0x621b4b`-`0x621bac`).
+    // An unheld member who is offline ends here (`0x621b4b`-`0x621bac`), answering 0.
     let offline = u.unheld_member.is_some() && !u.is_connected && !hide_status;
+    let mut threat_line = false;
     if offline {
         if let Some(text) = crate::strings::global(lua, "PLAYER_OFFLINE") {
             append_line(lua, this, (text, WHITE), None, false)?;
         }
     } else {
-        append_status_lines(lua, this, &u)?;
+        threat_line = append_status_lines(lua, this, &u)?;
     }
     // An unresolved guid (0) is no subject: nothing can push for it.
     set_subject(lua, h, Some(u.guid).filter(|&g| g != 0));
@@ -312,11 +337,11 @@ fn render_unit_state(
         crate::script::model_mut_of(lua).record_lua_error(&e);
     }
     show_or_hide_empty(lua, h);
-    Ok(true)
+    Ok(Some(threat_line))
 }
 
-/// The lines under the level line, which the "Offline" leg skips.
-fn append_status_lines(lua: &Lua, this: &Table, u: &UnitState) -> mlua::Result<()> {
+/// The lines under the level line, which the "Offline" leg skips; true once the threat line is on.
+fn append_status_lines(lua: &Lua, this: &Table, u: &UnitState) -> mlua::Result<bool> {
     // The faction name, between the level line and "PvP"; the app applied its gates.
     if let Some(faction) = &u.faction_name {
         append_line(lua, this, (faction.clone(), WHITE), None, false)?;
@@ -380,9 +405,10 @@ fn append_status_lines(lua: &Lua, this: &Table, u: &UnitState) -> mlua::Result<(
                 None,
                 super::threat::threat_status_color(status),
             )?;
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Mark the tooltip as world-hover-owned (the fade-on-loss gate).
@@ -464,7 +490,7 @@ impl super::UiScript {
             }
         };
         let shown = match render_unit(&self.lua, &wrapper, token, false) {
-            Ok(s) => s,
+            Ok(answer) => answer.is_some(),
             Err(e) => {
                 self.push_error(e);
                 false
@@ -991,16 +1017,17 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             ]))
         })?,
     )?;
-    // GameTooltip:SetUnit(token[, hideStatus]) → 1 or nil, which `UnitFrame_OnEnter` reads to arm
-    // its re-poll; `hideStatus` (`0x625e92`, absent off) drops the "Offline" leg.
+    // GameTooltip:SetUnit(token[, hideStatus]) → 1 with a threat line, else nil
+    // (`0x625eca`-`0x625eea`), which `UnitFrame_OnEnter` reads to arm its re-poll; `hideStatus`
+    // (`0x625e92`, absent off) drops the "Offline" leg.
     m.set(
         "SetUnit",
         lua.create_function(|lua, (this, token, hide): (Table, String, Option<Value>)| {
             // The token gate every `Unit*` verb uses: an unknown token raises. Not in
             // `render_unit`, which the app calls with canonical tokens.
             let hide = super::binding_abi::bool_or_default(hide.as_ref(), false);
-            let ok = render_unit(lua, &this, &token, hide)?;
-            Ok(if ok {
+            let threat_line = render_unit(lua, &this, &token, hide)? == Some(true);
+            Ok(if threat_line {
                 mlua::Value::Integer(1)
             } else {
                 mlua::Value::Nil
