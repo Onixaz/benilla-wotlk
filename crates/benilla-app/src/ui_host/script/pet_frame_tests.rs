@@ -35,7 +35,7 @@ fn load_pet_frame() -> UiScript {
 /// The production 3.3.5a load with a player seated, the environment lock held for the test;
 /// errors from the load's unrelated gaps are dropped.
 fn load_stock_pet_frame() -> (std::sync::MutexGuard<'static, ()>, UiScript) {
-    let lock = crate::host::local_state::test_env::ENV_LOCK
+    let lock = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _failures) =
@@ -70,7 +70,7 @@ fn pet_errors(s: &mut UiScript) -> Vec<String> {
         .collect()
 }
 
-/// A pet snapshot off a descriptor through the real [`crate::windows::unit::snapshot`], as the
+/// A pet snapshot off a descriptor through the real [`crate::frames::unit::snapshot`], as the
 /// `"pet"` feed builds it, so whatever that builder leaves unset (the connection flag included)
 /// reaches the stock frame here as it does in game; `max_power == 0` is a powerless pet, which
 /// swaps the art.
@@ -92,7 +92,7 @@ fn pet(name: &str, health: u32, power: u32, max_power: u32, power_type: u8) -> U
         (POWER1 + slot, power),
         (MAXPOWER1 + slot, max_power),
     ]));
-    crate::windows::unit::snapshot(
+    crate::frames::unit::snapshot(
         &store,
         0,
         Some(name.into()),

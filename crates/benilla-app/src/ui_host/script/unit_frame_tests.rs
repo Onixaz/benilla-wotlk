@@ -924,7 +924,7 @@ fn an_exalted_npc_target_reads_exalted_and_its_plate_is_green() {
             FIELD_UNIT_FACTIONTEMPLATE,
             template,
         )]));
-        let reaction = crate::windows::unit::unit_reaction(
+        let reaction = crate::frames::unit::unit_reaction(
             Some(&factions),
             &reps,
             &crate::target::NoGroup,
@@ -2031,7 +2031,7 @@ fn the_3_3_5a_target_focus_and_boss_frames_hide_until_their_unit_exists() {
     // Collected, not asserted per file: the files around these frames carry unrelated 3.3.5a
     // gaps (`BuffFrame.xml`), and only these six frames' own errors are under test.
     let mut errors = Vec::new();
-    s.register_cvars(crate::host::cvars::registered_pairs());
+    s.register_cvars(crate::runtime::cvars::registered_pairs());
     for entry in super::test_ui::production_order(&[&[
         r"Interface\FrameXML\GlobalStrings.lua",
         r"Interface\FrameXML\Fonts.xml",

@@ -101,7 +101,7 @@ fn app() -> App {
             ),
         ]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([
             (
                 SPELL,
@@ -119,7 +119,7 @@ fn app() -> App {
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, route_cast_visuals);
     app
@@ -450,7 +450,7 @@ fn precast_kit_sound_rings_once_at_start() {
             },
         )]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             HERB,
             SpellDisplay {
@@ -458,7 +458,7 @@ fn precast_kit_sound_rings_once_at_start() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, route_cast_visuals);
     let unit = app.world_mut().spawn_empty().id();
@@ -527,7 +527,7 @@ fn held_strike_sound_reads_the_visuals_field_14() {
         ]),
         HashMap::new(),
     );
-    let spells = crate::windows::action::Spells {
+    let spells = crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([
             (
                 MINING,
@@ -544,7 +544,7 @@ fn held_strike_sound_reads_the_visuals_field_14() {
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     };
     assert_eq!(
         super::held_strike_sound(&spells, &visuals, MINING, || None),
@@ -621,7 +621,7 @@ fn ranged_spells_merge_the_weapon_visual_into_their_empty_slots() {
         ]),
         HashMap::new(),
     );
-    let spells = crate::windows::action::Spells {
+    let spells = crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([
             (
                 THROW,
@@ -656,7 +656,7 @@ fn ranged_spells_merge_the_weapon_visual_into_their_empty_slots() {
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     };
 
     let throw = super::resolve_stages(&spells, &visuals, THROW, || Some(WEAPON_VISUAL));
@@ -768,7 +768,7 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
         )]),
         HashMap::from([(BREAD_FX, "Spells\\Item_Bread.mdx".to_string())]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             FOOD,
             SpellDisplay {
@@ -776,7 +776,7 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(
         Update,
@@ -947,7 +947,7 @@ fn an_ending_aura_plays_its_state_done_kit_once() {
         )]),
         HashMap::from([(DONE_FX, "Spells\\Done.mdx".to_string())]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             AURA,
             SpellDisplay {
@@ -955,7 +955,7 @@ fn an_ending_aura_plays_its_state_done_kit_once() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(
         Update,
@@ -1080,7 +1080,7 @@ fn a_harmful_go_wounds_each_hit_once_and_a_missile_arrival_always() {
             ),
         ]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([
             (
                 HARMFUL,
@@ -1099,7 +1099,7 @@ fn a_harmful_go_wounds_each_hit_once_and_a_missile_arrival_always() {
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, route_cast_visuals);
 
@@ -1252,7 +1252,7 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
             ),
         ]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([
             (
                 ANIMATED,
@@ -1279,7 +1279,7 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, route_cast_visuals);
 
@@ -1426,7 +1426,7 @@ fn ground_app(
         kits,
         paths,
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             spell_id,
             SpellDisplay {
@@ -1435,7 +1435,7 @@ fn ground_app(
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, route_cast_visuals);
     app
@@ -1906,7 +1906,7 @@ fn a_kit_with_a_chain_char_proc_asks_for_a_beam_from_both_dispatcher_sites() {
         },
     );
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(visuals, kits)));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([
             (
                 BEAM_SPELL,
@@ -1923,7 +1923,7 @@ fn a_kit_with_a_chain_char_proc_asks_for_a_beam_from_both_dispatcher_sites() {
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
 
     let plays = |app: &mut App| -> Vec<(Entity, u32, bool)> {
@@ -2090,9 +2090,9 @@ fn real_shooter(weapon: &RealRanged) -> Option<(App, Entity)> {
         .add_message::<super::UnitEffectClear>()
         .add_message::<SheathRequest>();
     app.insert_resource(SpellVisuals(visuals));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: spells,
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.insert_resource(crate::units::entities::ItemDisplays::icons_for_tests(
         displays,
@@ -2355,7 +2355,7 @@ fn an_instant_hit_plays_its_impact_kit_and_no_state_kit() {
             ),
         ]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             CHARGE,
             SpellDisplay {
@@ -2363,7 +2363,7 @@ fn an_instant_hit_plays_its_impact_kit_and_no_state_kit() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, route_cast_visuals);
 
@@ -2480,7 +2480,7 @@ fn an_anim_only_state_kit_still_arms_on_the_aura_add_edge() {
             },
         )]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             SPELL,
             SpellDisplay {
@@ -2488,7 +2488,7 @@ fn an_anim_only_state_kit_still_arms_on_the_aura_add_edge() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, super::arm_aura_state_fx);
 
@@ -2561,7 +2561,7 @@ fn a_detection_aura_s_state_kit_follows_our_own_aura_vision() {
             },
         )]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             SPELL,
             SpellDisplay {
@@ -2570,7 +2570,7 @@ fn a_detection_aura_s_state_kit_follows_our_own_aura_vision() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, super::arm_aura_state_fx);
 
@@ -2675,7 +2675,7 @@ fn an_earn_arms_the_achievement_base_on_the_earning_player() {
         Vec::new(),
         Vec::new(),
     );
-    app.insert_resource(crate::windows::achievement::Achievements(
+    app.insert_resource(crate::frames::achievement::Achievements(
         std::sync::Arc::new(db),
     ));
     let unit = app.world_mut().spawn_empty().id();
@@ -3363,7 +3363,7 @@ fn the_impact_kit_is_the_casters_on_the_caster_and_the_targets_elsewhere() {
             (TARGET_IMPACT, kit(300)),
         ]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([
             (
                 SPELL_ID,
@@ -3380,7 +3380,7 @@ fn the_impact_kit_is_the_casters_on_the_caster_and_the_targets_elsewhere() {
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     let caster = app.world_mut().spawn_empty().id();
     let target = app.world_mut().spawn_empty().id();
@@ -3530,7 +3530,7 @@ fn a_weapon_effect_stows_unless_the_spell_keeps_the_sheath() {
     let run = |attributes: u32| {
         let mut app = App::new();
         app.add_message::<SheathRequest>();
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays(HashMap::from([(
                 SPELL,
                 SpellDisplay {
@@ -3538,12 +3538,12 @@ fn a_weapon_effect_stows_unless_the_spell_keeps_the_sheath() {
                     ..Default::default()
                 },
             )])),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let unit = app.world_mut().spawn_empty().id();
         let _ = app.world_mut().run_system_once(
             move |mut w: MessageWriter<SheathRequest>,
-                  spells: Res<crate::windows::action::Spells>| {
+                  spells: Res<crate::frames::action::Spells>| {
                 super::stow_for_weapon_effects(&mut w, &spells, unit, SPELL, &kit);
             },
         );
@@ -3657,7 +3657,7 @@ fn a_starts_cast_time_decides_whether_its_precast_plays() {
         {
             let mut spells = app
                 .world_mut()
-                .resource_mut::<crate::windows::action::Spells>();
+                .resource_mut::<crate::frames::action::Spells>();
             spells.catalog = SpellCatalog::from_displays(HashMap::from([(
                 SPELL,
                 SpellDisplay {
@@ -3734,7 +3734,7 @@ fn a_spell_without_a_cast_time_row_has_no_cast_time() {
     let mut app = app();
     let mut spells = app
         .world_mut()
-        .resource_mut::<crate::windows::action::Spells>();
+        .resource_mut::<crate::frames::action::Spells>();
     let ranged = SpellDisplay {
         attributes: 0x2,
         casting_time_index: 7,
@@ -3866,7 +3866,7 @@ fn an_instants_flinch_is_its_kits_and_a_missiles_its_own() {
             HashMap::from([(PRECAST_KIT, kit)]),
         );
         app.world_mut()
-            .resource_mut::<crate::windows::action::Spells>()
+            .resource_mut::<crate::frames::action::Spells>()
             .catalog = SpellCatalog::from_displays(HashMap::from([(
             SPELL,
             SpellDisplay {
@@ -3936,7 +3936,7 @@ fn stage_plays(kit_anim: Option<u16>, edge: CastEventKind) -> (Vec<u16>, bool, u
         )]),
     );
     app.world_mut()
-        .resource_mut::<crate::windows::action::Spells>()
+        .resource_mut::<crate::frames::action::Spells>()
         .cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(
         0,
         benilla_formats::SpellCastTime {
@@ -4242,7 +4242,7 @@ fn a_dest_location_missile_flies_from_the_source_to_the_dest() {
         )]),
         HashMap::from([(AREA_KIT, VisualKit::default())]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             SPELL_ID,
             SpellDisplay {
@@ -4251,7 +4251,7 @@ fn a_dest_location_missile_flies_from_the_source_to_the_dest() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, super::play_dest_loc_casts);
     let (src, dest) = (Vec3::new(0.0, 5.0, 0.0), Vec3::new(30.0, 0.0, 0.0));
@@ -4348,7 +4348,7 @@ fn a_dest_location_missile_takes_the_packets_trajectory() {
         )
         .with_missile(MISSILE_ROW, row),
     ));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             SPELL_ID,
             SpellDisplay {
@@ -4358,7 +4358,7 @@ fn a_dest_location_missile_takes_the_packets_trajectory() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, super::play_dest_loc_casts);
     let trajectory = super::super::Trajectory {
@@ -4611,14 +4611,14 @@ fn hold_app() -> (App, Entity, Entity) {
         flies_aim,
         ..Default::default()
     };
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(
             (1..=5)
                 .map(|v| (100 + v, display(v, v == 5)))
                 .chain([(106, display(1, true))])
                 .collect(),
         ),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     let unit = app.world_mut().spawn_empty().id();
     let me = app
@@ -4727,7 +4727,7 @@ fn only_the_ranged_attribute_snaps_the_sheath_on_a_sent() {
     const AUTO_ONLY: u32 = 19435;
     let mut app = app();
     app.world_mut()
-        .resource_mut::<crate::windows::action::Spells>()
+        .resource_mut::<crate::frames::action::Spells>()
         .catalog = SpellCatalog::from_displays(HashMap::from([
         (
             SPELL,
@@ -4933,7 +4933,7 @@ fn only_the_state_kit_play_hands_the_caster_to_its_beam() {
             (STATE_KIT, beam_kit(STATE_KIT, 6)),
         ]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             BEAM_SPELL,
             SpellDisplay {
@@ -4941,7 +4941,7 @@ fn only_the_state_kit_play_hands_the_caster_to_its_beam() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     let caster = app.world_mut().spawn_empty().id();
     let target = struck_unit(app.world_mut(), 1, &[(0, BEAM_SPELL, 1)]);
@@ -5011,7 +5011,7 @@ fn a_beam_waited_state_kit_replays_without_its_caster_guid() {
             },
         )]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             SPELL,
             SpellDisplay {
@@ -5019,7 +5019,7 @@ fn a_beam_waited_state_kit_replays_without_its_caster_guid() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     let caster = app.world_mut().spawn_empty().id();
     // `OBJECT_FIELD_TYPE` mask 0x9: object and unit, so the kit player sees a unit and waits.
@@ -5100,7 +5100,7 @@ fn aura_arm_app_with(state_kit: VisualKit) -> App {
         )]),
         HashMap::from([(state_kit.id, state_kit)]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             AURA_BEAM_SPELL,
             SpellDisplay {
@@ -5108,7 +5108,7 @@ fn aura_arm_app_with(state_kit: VisualKit) -> App {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, super::arm_aura_state_fx);
     app
@@ -5494,7 +5494,7 @@ fn a_missile_hit_plays_the_state_kit_only_on_a_living_holder_of_the_aura() {
                 },
             )]),
         )));
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays(HashMap::from([(
                 SPELL,
                 SpellDisplay {
@@ -5502,7 +5502,7 @@ fn a_missile_hit_plays_the_state_kit_only_on_a_living_holder_of_the_aura() {
                     ..Default::default()
                 },
             )])),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let caster = app.world_mut().spawn_empty().id();
         let target = struck_unit(app.world_mut(), health, auras);
@@ -5595,7 +5595,7 @@ fn a_queued_missile_of_the_spell_holds_back_the_aura_s_state_kit() {
             )]),
             HashMap::from([(STATE_KIT, beam_kit(STATE_KIT, 8))]),
         )));
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays(HashMap::from([(
                 SHOT,
                 SpellDisplay {
@@ -5603,7 +5603,7 @@ fn a_queued_missile_of_the_spell_holds_back_the_aura_s_state_kit() {
                     ..Default::default()
                 },
             )])),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let holder = aura_holder(&mut app, &[(0, SHOT, 0xF130_0000_0000_00A1)]);
         if queued {
@@ -5802,7 +5802,7 @@ fn a_beam_spells_flag_1_impact_kit_waits_for_the_beam_or_drops_at_the_timeout() 
             ),
         ]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([
             (
                 BEAM_SPELL,
@@ -5819,7 +5819,7 @@ fn a_beam_spells_flag_1_impact_kit_waits_for_the_beam_or_drops_at_the_timeout() 
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     // `OBJECT_FIELD_TYPE`'s mask: object and unit, or object and game object.
     let store = |mask: u32| {
@@ -6244,7 +6244,7 @@ fn a_beam_spells_flag_1_state_kit_arms_when_the_beam_reaches_its_unit() {
             ),
         ]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([
             (
                 BEAM_SPELL,
@@ -6261,7 +6261,7 @@ fn a_beam_spells_flag_1_state_kit_arms_when_the_beam_reaches_its_unit() {
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, super::arm_aura_state_fx);
     let armed = |app: &mut App| -> Vec<Entity> {
@@ -6305,7 +6305,7 @@ fn beam_tables(
     visual: u32,
     stages: VisualStages,
     kits: Vec<VisualKit>,
-) -> (SpellVisuals, crate::windows::action::Spells) {
+) -> (SpellVisuals, crate::frames::action::Spells) {
     use benilla_formats::{char_proc_type, CharProc};
     let cast_kit = VisualKit {
         id: stages.cast,
@@ -6329,7 +6329,7 @@ fn beam_tables(
         HashMap::from([(visual, stages)]),
         kits,
     ));
-    let spells = crate::windows::action::Spells {
+    let spells = crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             spell,
             SpellDisplay {
@@ -6337,7 +6337,7 @@ fn beam_tables(
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     };
     (visuals, spells)
 }
@@ -6680,7 +6680,7 @@ fn a_weapon_missile_row_keeps_the_weapons_out() {
             )]),
             HashMap::new(),
         );
-        let spells = crate::windows::action::Spells {
+        let spells = crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays(HashMap::from([(
                 1,
                 SpellDisplay {
@@ -6688,7 +6688,7 @@ fn a_weapon_missile_row_keeps_the_weapons_out() {
                     ..Default::default()
                 },
             )])),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         };
         super::kit_anim_play(&spells, &visuals, 1, &kit).keep_weapons()
     };
@@ -6759,7 +6759,7 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
             },
         )]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([
             (
                 SPELL,
@@ -6778,7 +6778,7 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(
         Update,
@@ -7125,7 +7125,7 @@ fn an_area_landing_plays_a_listed_unit_s_kits_under_the_hit_s_gate_with_no_wound
                 ),
             ]),
         )));
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays(HashMap::from([(
                 AREA_SPELL,
                 SpellDisplay {
@@ -7133,7 +7133,7 @@ fn an_area_landing_plays_a_listed_unit_s_kits_under_the_hit_s_gate_with_no_wound
                     ..Default::default()
                 },
             )])),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let caster = struck_unit(app.world_mut(), 1, &[]);
         let target = struck_unit(app.world_mut(), health, auras);
@@ -7217,7 +7217,7 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
             },
         ),
     ));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             SHOT,
             SpellDisplay {
@@ -7228,7 +7228,7 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.insert_resource(crate::units::vehicle::MoverGlobal(PET));
     app.init_resource::<crate::player::Player>();
@@ -7586,7 +7586,7 @@ fn a_looping_kit_sound_ends_with_its_own_effect() {
             .map(|s| (s, kit(s)))
             .into(),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(
             [MIND_FLAY, TICK, AURA, BOLT]
                 .map(|visual| {
@@ -7598,7 +7598,7 @@ fn a_looping_kit_sound_ends_with_its_own_effect() {
                 })
                 .into(),
         ),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     let caster = app
         .world_mut()
@@ -7936,7 +7936,7 @@ fn a_state_kits_play_says_where_it_re_picks() {
                     HashMap::from([(VISUAL, cast)]),
                     HashMap::from([(CAST_KIT, kit(CAST_KIT, CAST_ANIM))]),
                 );
-                let spells = crate::windows::action::Spells {
+                let spells = crate::frames::action::Spells {
                     catalog: SpellCatalog::from_displays(HashMap::from([(
                         SPELL,
                         SpellDisplay {
@@ -7944,7 +7944,7 @@ fn a_state_kits_play_says_where_it_re_picks() {
                             ..Default::default()
                         },
                     )])),
-                    ..crate::windows::action::Spells::empty_for_tests()
+                    ..crate::frames::action::Spells::empty_for_tests()
                 };
                 super::play_state_kit_anim(
                     entity,
@@ -8008,9 +8008,9 @@ fn channel_edge_rig() -> (App, Entity, [Entity; 2]) {
         displays.insert(spell, display);
     }
     app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(visuals, kits)));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(displays),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     let objects = [0; 2].map(|_| app.world_mut().spawn(channel_store(0, 0)).id());
     let mut index = benilla_session::net::GuidIndex::default();

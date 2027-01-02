@@ -85,7 +85,7 @@ fn clear_placement_preview(
 pub(super) fn drive_placement_preview(
     mut commands: Commands,
     targeting: Option<Res<SpellTargeting>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     templates: Option<Res<GameObjectTemplates>>,
     net: Option<Res<NetCommands>>,
     gameobjects: Option<ResMut<GameObjects>>,
@@ -282,7 +282,7 @@ mod tests {
         fn new() -> Self {
             let mut world = World::new();
             let (tx, asks) = crossbeam_channel::unbounded();
-            let mut spells = crate::windows::action::Spells::empty_for_tests();
+            let mut spells = crate::frames::action::Spells::empty_for_tests();
             let def = benilla_formats::SpellDisplay {
                 effects: [0x32, 0, 0],
                 effect_misc_value: [ENTRY as i32, 0, 0],

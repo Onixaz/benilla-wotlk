@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use benilla_ui::script::{widget_method_census, UiScript};
 
-use crate::host::local_state::test_env::ENV_LOCK;
+use crate::runtime::local_state::test_env::ENV_LOCK;
 
 /// `reference/3.3.5a-globals.tsv`'s names.
 fn reference_globals() -> HashSet<&'static str> {

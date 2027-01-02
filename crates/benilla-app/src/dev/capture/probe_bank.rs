@@ -18,8 +18,8 @@ use benilla_protocol::messages::{
 use benilla_protocol::EntityKind;
 use benilla_ui::script::UiScript;
 
+use crate::frames::bank::BankPrices;
 use crate::player::Player;
-use crate::windows::bank::BankPrices;
 use benilla_session::net::{ChatKind, ClientCommand, NetCommands, ObjectStore};
 
 /// Soleil Stonemantle's spawn (vmangos `creature` guid 12629, map 0).

@@ -29,7 +29,7 @@ pub(super) fn is_chain_entry(entry: &str) -> bool {
 
 /// The stock interface's table of contents, which the UI init hands to the `.toc` runner, once per
 /// UI build, `ReloadUI` included.
-pub(super) const TOC: &str = r"Interface\FrameXML\FrameXML.toc";
+pub(crate) const TOC: &str = r"Interface\FrameXML\FrameXML.toc";
 
 /// The stock key-binding commands, which the UI init loads after the [`TOC`] walk.
 pub(super) const BINDINGS: &str = r"Interface\FrameXML\Bindings.xml";
@@ -96,7 +96,7 @@ fn named_addon(name: &str, files: Vec<String>) -> Addon {
 
 /// One file's bytes off the player's patch chain, by internal path. Bytes, not a string: Lua
 /// takes a chunk as stored, and a cp1252 file is not valid UTF-8.
-pub(super) fn read(req: &str) -> Option<Vec<u8>> {
+pub(crate) fn read(req: &str) -> Option<Vec<u8>> {
     #[cfg(test)]
     if let Some(overlaid) = fixture::read(req) {
         return overlaid;
@@ -114,7 +114,7 @@ pub(super) fn read(req: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// A bare file name off the install's loose files ([`crate::host::loose_files`]), before the
+/// A bare file name off the install's loose files ([`crate::runtime::loose_files`]), before the
 /// archives: the login screen's agreements (`<SimpleHTML file="eula.html">`) are found loose in the
 /// locale's folder. Only a bare name looks on disk here; every chain path keeps reading the
 /// archives alone. A bare name never fails the open on disk: the only absolute one, `X:name`, holds
@@ -123,14 +123,14 @@ fn read_loose(req: &str) -> Option<Vec<u8>> {
     if req.contains(['\\', '/']) {
         return None;
     }
-    crate::host::loose_files::read(req)
+    crate::runtime::loose_files::read(req)
 }
 
 /// [`read`] for a file whose open takes a copy on disk at any path, as the default key set's does
-/// (`0x5643c9`, flag 1): the install's loose files ([`crate::host::loose_files`]) first, then the
+/// (`0x5643c9`, flag 1): the install's loose files ([`crate::runtime::loose_files`]) first, then the
 /// chain, unless the loose files fail the open.
 pub(super) fn read_loose_first(req: &str) -> Option<Vec<u8>> {
-    crate::host::loose_files::read_or_archives(req, || read(req))
+    crate::runtime::loose_files::read_or_archives(req, || read(req))
 }
 
 /// The player's patch chain, opened once per process and shared by every VM. Process-local, not
@@ -207,7 +207,7 @@ pub(crate) fn seat_class_names(script: &benilla_ui::script::UiScript) {
     let rows = ROWS.get_or_init(|| {
         let chain = chain()?;
         match benilla_formats::read_chr_classes(chain) {
-            Ok(table) => Some(crate::host::chr_classes::ui_class_names(&table)),
+            Ok(table) => Some(crate::runtime::chr_classes::ui_class_names(&table)),
             Err(e) => {
                 warn!("ui_script: ChrClasses.dbc unavailable: {e:#}");
                 None
@@ -222,7 +222,7 @@ pub(crate) fn seat_class_names(script: &benilla_ui::script::UiScript) {
 /// Files a test lays over the chain, per test thread: an entry with bytes reads as a chain file,
 /// one with `None` as a file the chain lacks, and any other path falls through to the chain.
 #[cfg(test)]
-pub(super) mod fixture {
+pub(crate) mod fixture {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
@@ -235,7 +235,7 @@ pub(super) mod fixture {
     }
 
     /// Lays `files` over the chain until the guard drops.
-    pub(in crate::ui_host::script) fn lay(files: &[(&str, Option<&[u8]>)]) -> Guard {
+    pub(crate) fn lay(files: &[(&str, Option<&[u8]>)]) -> Guard {
         OVERLAY.with(|o| {
             let mut o = o.borrow_mut();
             o.clear();
@@ -252,7 +252,7 @@ pub(super) mod fixture {
     }
 
     /// Clears the overlay on drop.
-    pub(in crate::ui_host::script) struct Guard;
+    pub(crate) struct Guard;
 
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -2059,7 +2059,7 @@ mod tests {
         // Names built at runtime, which a literal scan cannot see; each entry is a promise that
         // something fires it.
         const CONSTRUCTED: &[&str] = &[
-            // `windows/unit.rs` builds `UNIT_{}` and `UNIT_MAX{}` over `power_token`'s six
+            // `frames/unit.rs` builds `UNIT_{}` and `UNIT_MAX{}` over `power_token`'s six
             // resources.
             "UNIT_MANA",
             "UNIT_RAGE",
@@ -2178,7 +2178,7 @@ mod tests {
                 "ZONE_UNDER_ATTACK",
                 "ChatFrame.lua — the stock frame formats the line on this event; benilla writes \
                  `SMSG_ZONE_UNDER_ATTACK`'s line straight to the channel windows \
-                 (`windows::chat::broadcast`) and fires nothing",
+                 (`frames::chat::broadcast`) and fires nothing",
             ),
         ];
 
@@ -2229,7 +2229,7 @@ mod tests {
             }
         };
         // An indirect fire names a const or a function, whose literal may live in another file
-        // (`windows::chat::event::event_name`, for the fire in `windows::chat::frames`).
+        // (`frames::chat::event::event_name`, for the fire in `frames::chat::frames`).
         let mut indirect: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut texts: Vec<String> = Vec::new();
         let mut stack = vec![root];

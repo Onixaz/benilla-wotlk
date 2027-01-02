@@ -107,7 +107,7 @@ pub(super) struct InspectStores<'w, 's> {
     /// The live standings: `ring_reaction` takes the reputation branch before the template one.
     reputations: Res<'w, benilla_session::net::Reputations>,
     /// The group roster, the reaction's party rung.
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
     /// This frame's rendered plate verdict, not a re-derivation, so the card matches the screen.
     plates: Res<'w, crate::units::vplates::VPlates>,
     /// The two plate CVars, so a `plate ✗` can say whether the category gate refused it.
@@ -153,7 +153,7 @@ pub(super) fn inspect_ui(
     castings: Query<&crate::units::creature_anim::Casting>,
     drivers: Query<&crate::units::creature_anim::AnimDriver>,
     anim_data: Option<Res<crate::units::creature_anim::AnimData>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     names: Res<crate::units::names::NameCache>,
     net_commands: Res<benilla_session::net::NetCommands>,
     // Bundled for the arity ceiling: the copy-click button and the flag it yields to, a left
@@ -391,7 +391,7 @@ pub(super) fn inspect_ui(
             //    publishes a NULL mouseover; for a GENERIC(5) signpost it is the template's
             //    `data[1]` highlight column.
             //  · `hover ✓`, `shown ✗`: the publish lost to occlusion, a nearer unit or UI.
-            //  · `shown ✓` and no tooltip: the fault is in [`crate::windows::tooltip`].
+            //  · `shown ✓` and no tooltip: the fault is in [`crate::frames::tooltip`].
             // `tmpl —` is the ask-once template query not answered yet.
             let tmpl = go_guid.and_then(|g| go_templates.get(g));
             let hover_gate = crate::target::cursor_mode::mouseover_eligible(

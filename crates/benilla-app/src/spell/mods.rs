@@ -17,9 +17,9 @@ use bevy::prelude::*;
 
 use benilla_formats::{SpellDisplay, SpellRange};
 
-use crate::host::chr_classes::ChrClassTable;
 use crate::items::{Items, EQUIPMENT_SLOT_MAINHAND};
 use crate::net::Objects;
+use crate::runtime::chr_classes::ChrClassTable;
 use benilla_session::net::{ObjectStore, SelfPlayer};
 
 /// SpellModOps per row: the index stride.
@@ -314,8 +314,10 @@ impl benilla_formats::SpellMods for SpellModifiers {
 
 /// Entering the world clears the tables and class family (`0x8100e0`); there is no talent-change
 /// clear.
-pub(super) fn clear_on_world_enter(mut mods: ResMut<SpellModifiers>) {
-    mods.clear();
+pub(crate) fn clear_on_world_enter(world: &mut World) {
+    if let Some(mut mods) = world.get_resource_mut::<SpellModifiers>() {
+        mods.clear();
+    }
 }
 
 /// Keep the class family in step with the avatar (`0x8007a0`: byte 1, the class, of
@@ -343,8 +345,8 @@ pub(crate) fn track_cost_inputs(
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     objects: Objects,
     items: Option<Res<Items>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
-    tables: Option<Res<crate::windows::char::SheetTables>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
+    tables: Option<Res<crate::frames::char::SheetTables>>,
 ) {
     if let Some(tables) = tables.filter(|t| t.is_changed()) {
         let id = benilla_formats::GameTableId::NpcManaCostScaler;
@@ -390,7 +392,6 @@ pub(crate) fn track_cost_inputs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_session::char_select::ClientState;
 
     /// A mage spell (family 3) with the given bits set, against a mage player.
     fn mage(bits: &[u8]) -> SpellDisplay {
@@ -625,26 +626,19 @@ mod tests {
 
     #[test]
     fn world_enter_clears_both_tables_and_the_family() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
-            .insert_state(ClientState::Login)
-            .init_resource::<SpellModifiers>()
-            .add_systems(OnEnter(ClientState::InWorld), clear_on_world_enter);
-
+        let mut world = World::new();
+        world.init_resource::<SpellModifiers>();
         {
-            let mut mods = app.world_mut().resource_mut::<SpellModifiers>();
+            let mut mods = world.resource_mut::<SpellModifiers>();
             mods.set_class_family(3);
             mods.set(true, 5, OP_COST, -30);
             mods.set(false, 67, OP_COST, -50);
             assert_eq!(mods.apply(&mage(&[5]), OP_COST, 100), 70);
         }
 
-        app.world_mut()
-            .resource_mut::<NextState<ClientState>>()
-            .set(ClientState::InWorld);
-        app.update();
+        clear_on_world_enter(&mut world);
 
-        let mods = app.world().resource::<SpellModifiers>();
+        let mods = world.resource::<SpellModifiers>();
         assert_eq!(mods.class_family, 0);
         assert!(mods.flat.iter().chain(mods.pct.iter()).all(|&v| v == 0));
     }
@@ -687,7 +681,7 @@ mod tests {
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
         let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("load Spell.dbc");
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.cast_times =
             benilla_formats::load_spell_cast_times(&mut chain).expect("load SpellCastTimes.dbc");
         let frostbolt = catalog.get(116).expect("Frostbolt");

@@ -188,7 +188,7 @@ fn pick_guid(
     let guid = self_q
         .iter()
         .next()
-        .and_then(|store| crate::windows::items::slot_guid(&store.0, bag, slot0, &objects));
+        .and_then(|store| crate::frames::items::slot_guid(&store.0, bag, slot0, &objects));
     if guid.is_none() {
         debug!("ui_action: item pick on an empty slot (bag {bag} slot {slot}) — mode kept");
     }
@@ -199,13 +199,13 @@ fn pick_guid(
 fn item_leg(
     In(leg): In<PickLeg>,
     mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
-    refunds: Option<NonSend<crate::windows::socket::RefundRecords>>,
+    refunds: Option<NonSend<crate::frames::socket::RefundRecords>>,
     self_q: Query<&benilla_session::net::ObjectStore, With<SelfPlayer>>,
     enchants: Option<Res<crate::items::Enchants>>,
     mut parked: ResMut<EnchantConfirmItem>,
     windows: (
         Res<benilla_session::net::PlayedClock>,
-        Option<Res<crate::windows::trade::TradeSession>>,
+        Option<Res<crate::frames::trade::TradeSession>>,
     ),
     mut ladder: crate::spell::CastLadder,
 ) {
@@ -313,7 +313,7 @@ fn item_leg(
                         .as_deref()
                         .is_some_and(|r| r.open(item_guid, played_now)),
                     bound_tradeable: fields.is_some_and(|f| {
-                        crate::windows::socket::bound_tradeable(
+                        crate::frames::socket::bound_tradeable(
                             f,
                             self_q.iter().next().and_then(|s| s.0.object_guid()),
                             entry.and_then(|e| ladder.items.template_cached(e)),
@@ -337,7 +337,7 @@ fn item_leg(
                             spell_id,
                             commit,
                             None,
-                            crate::windows::action::CastFail::local(spell_id, reason),
+                            crate::frames::action::CastFail::local(spell_id, reason),
                         );
                     }
                     ItemBind::ConfirmBind => {
