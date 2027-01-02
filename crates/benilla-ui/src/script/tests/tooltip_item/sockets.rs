@@ -20,7 +20,12 @@ fn socketed() -> ItemTemplateView {
         stats: vec![(7, 54), (32, 43), (40, 9), (36, 0), (31, 20)],
         max_durability: 60,
         required_level: 80,
-        spell_triggers: vec![(1, 28686, "Increases spell power by 87.".into())],
+        spell_lines: vec![ItemSpellLine {
+            trigger: 1,
+            spell: 28686,
+            text: "Increases spell power by 87.".into(),
+            ..Default::default()
+        }],
         socket_colors: [2, 8, 0],
         socket_bonus: 3301,
         socket_bonus_name: Some("+6 Stamina".into()),

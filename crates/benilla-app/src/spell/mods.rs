@@ -245,6 +245,12 @@ impl SpellModifiers {
 
     /// The pet's pair: the adjustment's pet flag skips the weapon and ranged legs (`0x7fef97`).
     pub(crate) fn pet_cooldowns(&self, d: &SpellDisplay) -> (u32, u32) {
+        self.row_cooldowns(d)
+    }
+
+    /// The row's two recovery columns through op 11 alone, with neither leg of `0x7fef60`: the pet's
+    /// pair, and an item tooltip's (`0x62c101`-`0x62c135`, `0x62c69a`-`0x62c6ce`).
+    pub(crate) fn row_cooldowns(&self, d: &SpellDisplay) -> (u32, u32) {
         self.op_11_cooldowns(d, d.category_recovery_ms as i32)
     }
 

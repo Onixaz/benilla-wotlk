@@ -180,6 +180,12 @@ impl InventoryScope {
         currency: false,
         include_broken: false,
     };
+    /// `0x2C7`, what mask `0x80` becomes: [`Self::DEFAULT`] with broken items and items flagged
+    /// `0x10` too. The action bar's item count passes it (`0x5a8a9a`).
+    pub const HELD_ANY_STATE: Self = Self {
+        include_broken: true,
+        ..Self::DEFAULT
+    };
     /// `0x24F`: [`Self::DEFAULT`] plus the bank, what mask `8` becomes. The quest surfaces pass it:
     /// `GetQuestLogLeaderBoard`, the ADD_ITEM toast, the turn-in predicate and
     /// `GetAbandonQuestItems`.
@@ -416,6 +422,19 @@ pub fn item_count(
     total
 }
 
+/// The charges left on the carried copies of `entry`, at its template's first on-use block, 0 with
+/// none (`0x754d50`).
+pub fn item_type_charges(
+    store: &ObjectFields,
+    objects: &(impl ObjectLookup + ?Sized),
+    record: Option<&ItemInfo>,
+    entry: u32,
+) -> u32 {
+    record
+        .and_then(|t| t.spells.iter().find(|s| s.trigger == 0))
+        .map_or(0, |s| charges_left(store, objects, entry, s.index))
+}
+
 /// The charges left on the carried copies of `entry` (`0x754d50`, mask 0): each copy's on-use
 /// block `slot`'s charges, a spent count read as its magnitude.
 fn charges_left(
@@ -436,17 +455,39 @@ fn charges_left(
     total
 }
 
-/// How many casts the carried reagents make (`0x7ffa30`): the least of each reagent's carried
-/// count over its per-cast count, 0 for a spell with none.
+/// How many casts the carried reagents make (`0x7ffa30`), through [`reagent_casts`].
 fn reagent_uses(
     store: &ObjectFields,
     objects: &(impl ObjectLookup + ?Sized),
     reagents: &[(u32, u32)],
 ) -> u32 {
+    reagent_casts(reagents, |entry| {
+        count_of(store, objects, entry, InventoryScope::DEFAULT)
+    })
+}
+
+/// The reagent entry `-2` that 12340's reagent casts pass over (`0x7ffa75`). Stock Spell.dbc has
+/// it on 29 rows, Create Healthstone's beside its Soul Shard among them.
+pub const REAGENT_PASSED_OVER: u32 = (-2i32).cast_unsigned();
+
+/// Whether a reagent count is above 0 as 12340 reads it, signed (`0x7ffa81`, `0x5a8b75`,
+/// `0x7fd608`): a count of `-1` takes nothing.
+pub fn reagent_count_taken(count: u32) -> bool {
+    count.cast_signed() > 0
+}
+
+/// How many casts the reagents make (`0x7ffa30`), `held` giving each entry's count under mask 0:
+/// the least of held over needed for each reagent whose entry is neither 0 nor
+/// [`REAGENT_PASSED_OVER`] and whose count is above 0; 0 when none is taken. Shared by
+/// `GetActionCount`'s spell slots (`0x801770`), the bar's item count (`0x5a8a60`) and
+/// `GetItemCount` (`0x51c41f`).
+pub fn reagent_casts(reagents: &[(u32, u32)], held: impl Fn(u32) -> u32) -> u32 {
     reagents
         .iter()
-        .filter(|&&(entry, count)| entry != 0 && count > 0)
-        .map(|&(entry, count)| count_of(store, objects, entry, InventoryScope::DEFAULT) / count)
+        .filter(|&&(entry, count)| {
+            entry != REAGENT_PASSED_OVER && entry != 0 && reagent_count_taken(count)
+        })
+        .map(|&(entry, count)| held(entry) / count)
         .min()
         .unwrap_or(0)
 }

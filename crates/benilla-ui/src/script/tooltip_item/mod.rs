@@ -33,7 +33,7 @@ mod wait;
 #[cfg(test)]
 pub(super) use render::bind_key;
 pub(super) use render::Sell;
-use render::{render_view, BuilderFlags, Requester};
+use render::{render_view, BuilderFlags, ChargeSource, Requester};
 use wait::{note_item_miss, retrieving};
 pub(crate) use wait::{note_name_miss, wrap_setters, ItemRender, ItemWait};
 
@@ -206,17 +206,24 @@ pub(super) fn render_by_id(lua: &Lua, this: &Table, item_id: u32, sell: Sell) ->
     render_item(lua, this, item_id, flags, None)
 }
 
-/// An action slot's item (`0x631000`): the found copy's price, and `cooldown_ms` left of its
-/// cooldown, 0 for none.
+/// An action slot's item (`0x631000`): the found copy's price and charges, and `cooldown_ms` left of
+/// its cooldown, 0 for none. A `macro_item` (`0x630eb8`) counts the charges of every copy.
 pub(super) fn render_action_item(
     lua: &Lua,
     this: &Table,
     item_id: u32,
     cooldown_ms: u32,
+    macro_item: bool,
 ) -> mlua::Result<()> {
+    let (sell, copy) = carried_sell(lua, item_id);
     let flags = BuilderFlags {
-        sell: carried_sell(lua, item_id),
+        sell,
         cooldown_ms,
+        charges: match copy {
+            Some(_) if macro_item => ChargeSource::Carried(item_id),
+            Some(guid) => ChargeSource::Left(guid),
+            None => ChargeSource::Object,
+        },
         ..Default::default()
     };
     render_item(lua, this, item_id, flags, None)
@@ -330,7 +337,7 @@ fn render_reward(lua: &Lua, this: &Table, item_id: u32, count: u32) -> mlua::Res
 /// An action-bar item's money source: the copy `SetAction` (`0x631000`) finds through the
 /// reference's item-of-type lookup: a worn copy of equipment, else the first carried stack, else
 /// the template.
-fn carried_sell(lua: &Lua, item_id: u32) -> Sell {
+fn carried_sell(lua: &Lua, item_id: u32) -> (Sell, Option<u64>) {
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
@@ -341,11 +348,12 @@ fn carried_sell(lua: &Lua, item_id: u32) -> Sell {
                 .inv_slot("player", slot)
                 .filter(|s| s.item_id == item_id)
             {
-                return Sell::Object {
+                let sell = Sell::Object {
                     stack: s.count,
                     repair_cost: model.inv_repair_cost(slot),
                     worn: true,
                 };
+                return (sell, Some(s.guid));
             }
         }
     }
@@ -355,7 +363,7 @@ fn carried_sell(lua: &Lua, item_id: u32) -> Sell {
         };
         for slot in 1..=c.num_slots {
             if let Some(s) = c.slots.get(&slot).filter(|s| s.item_id == item_id) {
-                return Sell::Object {
+                let sell = Sell::Object {
                     stack: s.count.max(1),
                     repair_cost: crate::script::merchant::repair_cost(
                         &model,
@@ -363,10 +371,11 @@ fn carried_sell(lua: &Lua, item_id: u32) -> Sell {
                     ),
                     worn: false,
                 };
+                return (sell, Some(s.guid));
             }
         }
     }
-    Sell::ONE
+    (Sell::ONE, None)
 }
 
 fn set_quest_item_view(
@@ -616,6 +625,7 @@ fn set_item_link(
     let flags = BuilderFlags {
         sell: Sell::ONE,
         requester: Requester::Zero,
+        charges: ChargeSource::Hidden,
         ..Default::default()
     };
     match view_of(lua, id) {
@@ -1091,6 +1101,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     minimum_level: false,
                     requester: Requester::Object,
                     cooldown_ms,
+                    charges: ChargeSource::Object,
                 };
                 {
                     let mut model = crate::script::model_mut_of(lua);
@@ -1248,8 +1259,15 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                         max: None,
                     }
                 };
+                // Ours passes its object's first on-use charges, theirs the wire's (`0x62f380`).
+                let charges = if player_side {
+                    ChargeSource::FirstUse(item.guid)
+                } else {
+                    ChargeSource::Block(item.charges)
+                };
                 let flags = BuilderFlags {
                     sell,
+                    charges,
                     ..Default::default()
                 };
                 match view_of(lua, item.item_id) {
@@ -1369,6 +1387,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     max: None,
                 },
                 requester: Requester::Zero,
+                charges: ChargeSource::Block(s.charges.into()),
                 ..Default::default()
             };
             match view_of(lua, s.item_id) {
@@ -1713,6 +1732,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 return Ok(Value::Nil);
             };
             let (item_id, link, name, stack) = (a.item_id, a.link, a.name, a.count);
+            let charges = ChargeSource::Block(a.spell_charges);
             {
                 let mut model = crate::script::model_mut_of(lua);
                 clear_content(&mut model, h);
@@ -1724,6 +1744,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let flags = BuilderFlags {
                 sell: Sell::Block { stack, max: None },
                 requester: Requester::Zero,
+                charges,
                 ..Default::default()
             };
             match view_of(lua, item_id) {
@@ -1754,11 +1775,11 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 )));
             };
             let index = super::binding_abi::chop(index) as u32 as usize;
-            let (item_id, link, name) = {
+            let (item_id, link, name, charges) = {
                 let model = crate::script::model_mut_of(lua);
                 match super::auction::row_for_tooltip(&model, &kind, index) {
-                    Some(r) => (r.item_id, r.link, r.name),
-                    None => (0, None, None),
+                    Some(r) => (r.item_id, r.link, r.name, r.spell_charges),
+                    None => (0, None, None, 0),
                 }
             };
             if item_id == 0 {
@@ -1772,8 +1793,12 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             // A block source (p6=1) carrying the listing's roll: no placeholder.
             let inst = block_instance(name, link.as_deref());
             // A listing skips the sell price (`0x62fcf0`).
+            let flags = BuilderFlags {
+                charges: ChargeSource::Block(charges),
+                ..Default::default()
+            };
             match view_of(lua, item_id) {
-                Some(v) => render_view(lua, &this, &v, BuilderFlags::default(), Some(&inst))?,
+                Some(v) => render_view(lua, &this, &v, flags, Some(&inst))?,
                 None => retrieving(lua, &this)?,
             }
             show_or_hide_empty(lua, h);

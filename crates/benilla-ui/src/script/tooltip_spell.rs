@@ -261,13 +261,14 @@ fn set_action_item(
     slot: u32,
     item_id: u32,
     held: bool,
+    macro_item: bool,
 ) -> mlua::Result<bool> {
     let cooldown_ms = if held {
         action_cooldown_ms(lua, slot)
     } else {
         0
     };
-    super::tooltip_item::render_action_item(lua, this, item_id, cooldown_ms)?;
+    super::tooltip_item::render_action_item(lua, this, item_id, cooldown_ms, macro_item)?;
     Ok(cooldown_ms > 0)
 }
 
@@ -559,7 +560,7 @@ fn set_action_macro(lua: &Lua, this: &Table, slot: u32, index: u32) -> mlua::Res
             let model = crate::script::model_mut_of(lua);
             super::item_search::holds(&model, shown.item, false)
         };
-        return Ok(set_action_item(lua, this, slot, shown.item, held)? || shown.dynamic);
+        return Ok(set_action_item(lua, this, slot, shown.item, held, true)? || shown.dynamic);
     }
     if let Ok(spell_id @ 1..) = u32::try_from(shown.spell) {
         return Ok(set_action_spell(lua, this, slot, spell_id)? || shown.dynamic);
@@ -960,7 +961,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                             .is_some_and(|t| t.inventory_type != 0);
                         super::item_search::holds(&model, a.action, equippable)
                     };
-                    set_action_item(lua, &this, slot, a.action, held)?
+                    set_action_item(lua, &this, slot, a.action, held, false)?
                 }
                 0x40 => set_action_macro(lua, &this, slot, a.action)?,
                 // A pet-action slot (`0x631000`'s pet leg): the pet bar's spell at the slot's
