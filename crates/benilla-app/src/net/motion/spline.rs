@@ -928,8 +928,10 @@ pub(in crate::net) fn held_swim(flags: u32, flags2: u16) -> Option<bool> {
 /// word the reference reads (`0x730d96`), and its verdict moves the block
 /// ([`super::body::swim_decided`]): a stop starts a fall, which the next decisions follow until
 /// the unit is deep enough to swim again, at three quarters of its height. It is decided as its
-/// movement arrives ([`SwimOwed`]; twice for a new player) and then in each frame that moves it
-/// (`0x6f0bba`), in view or not; a still one is left where it is. Since the block moves on it,
+/// movement arrives ([`SwimOwed`]; twice for a new player) and then after each update that moves it
+/// (`0x6f0bba`), in view or not; a still one is left where it is. That verdict is a queued verb,
+/// which the next update runs ahead of its move (`0x6efed2`), so this runs before the bodies move,
+/// on where the last update left them. Since the block moves on it,
 /// that verdict waits for the unit's room, the ground there and its descriptors, which the
 /// reference reads before it applies a create's movement (`0x4d6d3b` before `0x4d6d63`).
 pub(in crate::net) fn mark_swimming_creatures(
@@ -972,7 +974,11 @@ pub(in crate::net) fn mark_swimming_creatures(
                 // the swim (`0x730d75`), and the dry branch runs the splash line whatever that
                 // refused. Here only that line is run; the swim stays off.
                 let swims = b.block.flags & benilla_movement::flags::SWIMMING != 0;
-                if let Some(dry) = dry.as_mut().filter(|_| b.listed && !swims) {
+                if swims || dry.is_none() {
+                    if b.walked {
+                        b.walked = false;
+                    }
+                } else if let Some(dry) = dry.as_mut().filter(|_| b.walked) {
                     let wow = bevy_to_wow(t.translation);
                     let claim = world.claim_at(benilla_world::world_point::Subject::Unit(e), wow);
                     if claim != benilla_world::liquid::LiquidClaim::Unknown
@@ -987,9 +993,10 @@ pub(in crate::net) fn mark_swimming_creatures(
                             h: collision.copied().unwrap_or_default().0,
                             create: false,
                         });
+                        b.walked = false;
                     }
                 }
-            } else if b.swim_owed != SwimOwed::None || b.listed {
+            } else if b.swim_owed != SwimOwed::None || b.walked {
                 let own = collision.copied().unwrap_or_default();
                 // The heights the decisions owed read, in order; one decision past them. A block
                 // the create left still is decided in the constructor first (`0x73fb44` ->
@@ -1002,7 +1009,7 @@ pub(in crate::net) fn mark_swimming_creatures(
                     _ => [Some(own), None],
                 };
                 if held {
-                    b.swim_owed = SwimOwed::None;
+                    (b.swim_owed, b.walked) = (SwimOwed::None, false);
                 } else if let Some(store) = store.as_ref() {
                     let wow = bevy_to_wow(t.translation);
                     let claim = world.claim_at(benilla_world::world_point::Subject::Unit(e), wow);
@@ -1042,9 +1049,7 @@ pub(in crate::net) fn mark_swimming_creatures(
                             }
                             SwimOwed::Create { .. } | SwimOwed::CreatePlayer { .. } => false,
                         };
-                        if b.swim_owed != SwimOwed::None {
-                            b.swim_owed = SwimOwed::None;
-                        }
+                        (b.swim_owed, b.walked) = (SwimOwed::None, false);
                         for (i, height) in heights.into_iter().flatten().enumerate() {
                             let was = b.block.flags & benilla_movement::flags::SWIMMING != 0;
                             let read = if i < constructed { None } else { depth };
@@ -2240,8 +2245,11 @@ mod server_moved_players {
         (app, unit, mark)
     }
 
-    /// Runs the mark and says whether the unit swims.
+    /// Runs the mark, a listed unit moved by the update before it, and says whether the unit swims.
     fn swims_after(app: &mut App, unit: Entity, mark: bevy::ecs::system::SystemId) -> bool {
+        if let Some(mut body) = app.world_mut().get_mut::<crate::net::UnitBody>(unit) {
+            body.walked |= body.listed;
+        }
         app.world_mut().run_system(mark).expect("run the swim mark");
         app.world().get::<CreatureSwimming>(unit).is_some()
     }
@@ -2345,6 +2353,31 @@ mod server_moved_players {
         let (mut app, unit, mark) = submerged(benilla_movement::flags::FORWARD, 0);
         assert!(swims_after(&mut app, unit, mark));
         assert!(due(&app, unit), "a mover's start");
+    }
+
+    /// The update's last move of a unit decides its swim too, though it took the unit off the movers
+    /// list (`0x6f0b78` before `0x6f0bba`); a unit listed since and not yet moved is not decided.
+    #[test]
+    fn the_last_step_of_a_walk_is_decided_and_a_walk_not_begun_is_not() {
+        let set = |app: &mut App, unit, listed, walked| {
+            let mut body = app
+                .world_mut()
+                .get_mut::<crate::net::UnitBody>(unit)
+                .expect("the unit has a body");
+            (body.listed, body.walked) = (listed, walked);
+        };
+        let run = |app: &mut App, unit, mark| {
+            app.world_mut().run_system(mark).expect("run the swim mark");
+            app.world().get::<CreatureSwimming>(unit).is_some()
+        };
+        let (mut app, unit, mark) = submerged(0, 0);
+        assert!(run(&mut app, unit, mark), "as it arrives");
+        lift(&mut app, unit, 10.0);
+        set(&mut app, unit, true, false);
+        assert!(run(&mut app, unit, mark), "listed, not moved");
+        set(&mut app, unit, false, true);
+        assert!(!run(&mut app, unit, mark), "its last step ashore");
+        assert!(!block(&app, unit).walked, "decided once");
     }
 
     /// The unit's feet `depth` yd under the test water's surface (3 yd over the rim).
@@ -2452,8 +2485,13 @@ mod server_moved_players {
         assert_eq!(word(&app, unit), SWIMMING);
     }
 
-    /// The dry decisions the mark handed to the splash in one run, emptied.
+    /// The dry decisions the mark handed to the splash in one run, emptied; a listed unit was moved
+    /// by the update before it.
     fn dried(app: &mut App, mark: bevy::ecs::system::SystemId) -> Vec<crate::player::DryDecision> {
+        let mut bodies = app.world_mut().query::<&mut crate::net::UnitBody>();
+        for mut body in bodies.iter_mut(app.world_mut()) {
+            body.walked |= body.listed;
+        }
         app.world_mut().run_system(mark).expect("run the swim mark");
         std::mem::take(
             &mut app
