@@ -13,7 +13,7 @@
 
 use benilla_protocol::messages::{ObjectType, OwnerFallback};
 
-use crate::windows::party::GroupState;
+use crate::frames::party::GroupState;
 use benilla_session::net::{ObjectStore, Reputations};
 
 use super::{ring_reaction, Factions, GroupMembers};

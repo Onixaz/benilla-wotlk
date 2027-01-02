@@ -3,7 +3,7 @@
 //! The reference registers the CVar `realmList` (`0x6b0d6b`) and runs
 //! `Data\<locale>\realmlist.wtf`, then the root's `realmlist.wtf`, as `SET` lines after
 //! `Config.wtf` (`0x6b0bf0`); a value they move is saved into `Config.wtf`, as
-//! [`crate::host::cvars`] does.
+//! [`crate::runtime::cvars`] does.
 //!
 //! `$WOW_HOST` wins for the session, is never written to the file, and is taken verbatim, not
 //! through [`normalize`].
@@ -15,7 +15,10 @@ use bevy::prelude::*;
 pub(crate) struct RealmlistPlugin;
 
 /// `realmList`'s change callback: a value that is not an address is ignored with a warning.
-pub(crate) fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut realmlist: ResMut<Realmlist>) {
+pub(crate) fn on_cvar(
+    ev: On<crate::runtime::cvars::CvarChanged>,
+    mut realmlist: ResMut<Realmlist>,
+) {
     if !ev.is(CVAR_REALMLIST) {
         return;
     }

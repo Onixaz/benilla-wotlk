@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use benilla_protocol::messages::{ObjectType, OwnerFallback};
 
 use super::cast_target::TargetRelations;
-use crate::windows::party::{raid_row_guids, GroupState};
+use crate::frames::party::{raid_row_guids, GroupState};
 use benilla_session::net::{ObjectStore, SelfGuid};
 
 /// `UNIT_FIELD_FLAGS & 0x8`, `UNIT_FLAG_PLAYER_CONTROLLED` (vmangos `UnitDefines.h:548`), which
@@ -743,7 +743,7 @@ mod tests {
         // (`0x6d900a`).
         {
             let mut group = world.resource_mut::<GroupState>();
-            group.group_type = crate::windows::party::GROUPTYPE_RAID;
+            group.group_type = crate::frames::party::GROUPTYPE_RAID;
             group.members = vec![entry(MEMBER, 0), entry(RAIDER, 1), entry(STRANGER, 0)];
             group.reseat_party();
         }

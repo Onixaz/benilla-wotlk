@@ -5,7 +5,7 @@ use benilla_formats::LockCatalog;
 use benilla_protocol::guid;
 use benilla_protocol::messages::ObjectFields;
 
-use crate::windows::party::GroupState;
+use crate::frames::party::GroupState;
 
 /// `UNIT_FIELD_FLAGS & 0x8`, without which the duel test is false (`0x71f5c0`).
 const UNIT_FLAG_PLAYER_CONTROLLED: u32 = 0x8;
@@ -63,7 +63,7 @@ impl TrapViewer<'_> {
         }
         self.self_guid == Some(guid)
             || group.party_slots().any(|m| m.guid == guid)
-            || crate::windows::party::raid_row_guids(group, self.self_guid).contains(&guid)
+            || crate::frames::party::raid_row_guids(group, self.self_guid).contains(&guid)
     }
 
     /// The duel test between two players (`0x71f5c0`): one arbiter, two different teams.

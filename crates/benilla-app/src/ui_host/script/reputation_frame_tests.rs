@@ -6,7 +6,7 @@ use benilla_ui::script::{
 };
 
 use super::test_ui::{centre_of, click, hover, unhover};
-use crate::windows::reputation::rep_view::RepView;
+use crate::frames::reputation::rep_view::RepView;
 
 /// A met faction bar: Friendly, 1000 into its 3000..9000 rank window.
 fn entry(faction_id: u32, rep_list_id: u32, parent_id: u32, name: &str) -> FactionEntry {
@@ -171,7 +171,7 @@ fn assert_clean(s: &mut UiScript) {
 #[test]
 fn the_reputation_page_opens_on_the_windows_third_tab() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, mut v) = shown_page("rep-tab", state());
@@ -196,7 +196,7 @@ fn the_reputation_page_opens_on_the_windows_third_tab() {
 #[test]
 fn every_row_names_its_faction_and_takes_its_tree_shape() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, mut v) = shown_page("rep-shape", state());
@@ -257,7 +257,7 @@ fn every_row_names_its_faction_and_takes_its_tree_shape() {
 #[test]
 fn a_header_folds_on_its_button_and_the_pane_repaints() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, mut v) = shown_page("rep-fold", state());
@@ -300,7 +300,7 @@ fn a_header_folds_on_its_button_and_the_pane_repaints() {
 #[test]
 fn a_bar_row_paints_its_standing_and_colour() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, mut v) = shown_page("rep-bar", state());
@@ -340,7 +340,7 @@ fn a_bar_row_paints_its_standing_and_colour() {
 #[test]
 fn the_scroll_offset_rebinds_the_fixed_row_slots() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut entries = vec![header(1118, 96, 0, "Classic")];
@@ -373,7 +373,7 @@ fn the_scroll_offset_rebinds_the_fixed_row_slots() {
 #[test]
 fn clicking_a_bar_opens_the_detail_popup_on_that_faction() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut st = state();
@@ -425,7 +425,7 @@ fn clicking_a_bar_opens_the_detail_popup_on_that_faction() {
 #[test]
 fn the_at_war_box_keeps_its_art_while_it_is_disabled() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut st = state();
@@ -469,7 +469,7 @@ fn the_at_war_box_keeps_its_art_while_it_is_disabled() {
 #[test]
 fn the_watch_bar_shows_the_watched_factions_progress_and_swaps_at_max_level() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, mut v) = loaded("rep-watch", state());
@@ -524,7 +524,7 @@ fn the_watch_bar_shows_the_watched_factions_progress_and_swaps_at_max_level() {
 #[test]
 fn the_show_as_experience_bar_box_sends_the_watch_and_the_server_brings_the_bar_up() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, mut v) = shown_page("rep-watchbox", state());

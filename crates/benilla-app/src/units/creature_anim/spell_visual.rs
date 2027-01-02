@@ -42,7 +42,7 @@ const LAUNCH_RESULT: u8 = 187;
 /// Whether a cast's end drops its held missile model and fizzles its missiles: a failure of a numbered cast whose
 /// `SpellMissile` row has flag 1, tested on the reason byte as sent (`0x7feeb0`).
 fn end_cast_clears_hold(
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     spell_id: u32,
     cast_count: u8,
     wire_reason: u8,
@@ -332,7 +332,7 @@ impl EffectListClear {
     /// (`0x744b54`).
     pub(crate) fn ends(
         self,
-        spells: Option<&crate::windows::action::Spells>,
+        spells: Option<&crate::frames::action::Spells>,
         spell_id: u32,
     ) -> bool {
         const SPELL_ATTR_EX3_DEATH_PERSISTENT: u32 = 0x10_0000;
@@ -359,14 +359,14 @@ impl EffectListClear {
 
     /// A catalog in which `id` alone persists through death, for the owners' tests.
     #[cfg(test)]
-    pub(crate) fn death_persistent_for_tests(id: u32) -> crate::windows::action::Spells {
+    pub(crate) fn death_persistent_for_tests(id: u32) -> crate::frames::action::Spells {
         let display = benilla_formats::SpellDisplay {
             attributes_ex3: 0x10_0000,
             ..Default::default()
         };
-        crate::windows::action::Spells {
+        crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays([(id, display)].into()),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         }
     }
 }
@@ -658,8 +658,8 @@ fn pick_visual(d: &benilla_formats::SpellDisplay, low_violence: bool) -> u32 {
 
 /// `violenceLevel`'s change callback (`0x7f39b0`) into [`LOW_VIOLENCE`], as the CVar moves.
 pub(super) fn track_violence_level(
-    ev: On<crate::host::cvars::CvarChanged>,
-    cvars: Option<Res<crate::host::cvars::Cvars>>,
+    ev: On<crate::runtime::cvars::CvarChanged>,
+    cvars: Option<Res<crate::runtime::cvars::Cvars>>,
 ) {
     if let Some(c) = cvars.filter(|_| ev.key() == "violencelevel") {
         LOW_VIOLENCE.store(is_low_violence(&c), std::sync::atomic::Ordering::Relaxed);
@@ -667,7 +667,7 @@ pub(super) fn track_violence_level(
 }
 
 /// Whether these CVars' `violenceLevel` is below 2.
-pub(crate) fn is_low_violence(cvars: &crate::host::cvars::Cvars) -> bool {
+pub(crate) fn is_low_violence(cvars: &crate::runtime::cvars::Cvars) -> bool {
     super::blood::violence_level(Some(cvars)) < 2
 }
 
@@ -675,7 +675,7 @@ pub(crate) fn is_low_violence(cvars: &crate::host::cvars::Cvars) -> bool {
 /// fills its row's zero slots, never state or channel, from the caster's ranged weapon visual; a
 /// basic shot has no row and takes it whole.
 fn resolve_stages(
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
     weapon_visual: impl FnOnce() -> Option<u32>,
@@ -694,7 +694,7 @@ fn resolve_stages(
 
 /// One stage's kit from `spell_id`'s visual chain.
 fn resolve_kit(
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
     stage: impl Fn(&VisualStages) -> u32,
@@ -711,7 +711,7 @@ fn resolve_kit(
 fn resolve_kit_traced(
     stage_name: &str,
     entity: Entity,
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
     stage: impl Fn(&VisualStages) -> u32,
@@ -750,7 +750,7 @@ fn resolve_kit_traced(
 
 /// A cast's strike sound, `SpellVisual` dword 14, the ranged weapon's filled in (`0x763600`).
 pub(crate) fn held_strike_sound(
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
     weapon_visual: impl FnOnce() -> Option<u32>,
@@ -762,7 +762,7 @@ pub(crate) fn held_strike_sound(
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct StrikeSounds<'w, 's> {
     casting: Query<'w, 's, &'static super::Casting>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     visuals: Option<Res<'w, SpellVisuals>>,
     weapon: WeaponVisualSrc<'w, 's>,
 }
@@ -826,7 +826,7 @@ pub(crate) fn kit_sound_by_model(visuals: &SpellVisualCatalog, kit_id: u32) -> b
 /// Whether a kit's one-shot sound may be a sound of our own unit (`0x6f9bad`-`0x6f9bc5`): one of the
 /// kit's effect models plays it, and the spell's first visual has no flag 0x10 (`0x7453a3`).
 pub(crate) fn kit_sound_can_be_own(
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
     kit_id: u32,
@@ -897,7 +897,7 @@ fn precast_missile_slot(visuals: &SpellVisualCatalog, stages: &VisualStages) -> 
 /// the anim leg that follows does (`0x73b181`).
 fn stow_for_weapon_effects(
     sheaths: &mut MessageWriter<super::SheathRequest>,
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     entity: Entity,
     spell_id: u32,
     kit: &VisualKit,
@@ -1090,7 +1090,7 @@ impl BeamKitWaits {
 
 /// Whether the spell's first visual draws a beam, the wait's gate (`0x72af76`).
 fn draws_beam(
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     spell: u32,
 ) -> bool {
@@ -1104,7 +1104,7 @@ fn draws_beam(
 /// Whether a unit's play of `kit` for `spell_id` waits for the spell's beam (`0x72af60`); an
 /// object's never does (`0x743570`).
 pub(crate) fn kit_waits_for_beam(
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
     kit: &VisualKit,
@@ -1152,7 +1152,7 @@ pub(super) struct KitEffectLanes<'w, 's> {
     /// Our own spells' modifiers, which our cast time takes (`0x6d696e`).
     mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     /// The cast-time test's spell rank: the skill lines and the worn weapons' templates.
-    skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
+    skill_lines: Option<Res<'w, crate::frames::spellbook::SkillLines>>,
     items: Option<Res<'w, Items>>,
 }
 
@@ -1194,7 +1194,7 @@ struct KitOut<'a, 'w1, 'w2, 'w3, 'w4, 'w5, 'w6, 'w7, 'w8, 'w9, 'w10, 'w11> {
     /// The stow a kit's weapon effects ask for ([`stow_for_weapon_effects`]).
     sheaths: &'a mut MessageWriter<'w9, super::SheathRequest>,
     /// The spell table, for the plays' attribute gates.
-    spells: &'a crate::windows::action::Spells,
+    spells: &'a crate::frames::action::Spells,
     /// The flash and procedural fade cases of the dispatcher.
     body: &'a mut MessageWriter<'w10, crate::spell::aura_visual::BodyProcPlay>,
     /// The anim-kit effect add a state or hold play writes (`0x73b30d`, `0x73b3fa`); `None` for a
@@ -1246,7 +1246,7 @@ pub(crate) enum KitKind {
 /// Whether the spell's own first `SpellVisual` row has flag 0x10 (`0x7453a3`), the effect flag
 /// 0x200000 that leaves an effect's sounds where they start.
 fn sound_stays(
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
 ) -> bool {
@@ -1258,7 +1258,7 @@ fn sound_stays(
 
 /// [`sound_stays`] for a sound whose spell may have no row (`0x74532d`), which follows.
 pub(crate) fn effect_sound_stays(
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
     visuals: Option<&SpellVisuals>,
     spell_id: u32,
 ) -> bool {
@@ -1271,7 +1271,7 @@ pub(crate) fn effect_sound_stays(
 /// the play type's bits, the raw-anim bit for kit flags `0x4` or `0x8` (`0x7453b5`), a mount aura's
 /// `0x800000` (`0x74542a`-`0x74544c`) and `0x6f802d`'s `0x800`.
 fn kit_effect_flags(
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
     kit: &VisualKit,
@@ -1319,7 +1319,7 @@ fn kit_effect_flags(
 /// The anim the spell's own first `SpellVisual` row's cast kit names (`0x745230`'s cast-kit read
 /// at `0x73b224`): a positive anim (`0x73b24c`), else `None`.
 fn cast_kit_anim(
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
 ) -> Option<u16> {
@@ -1367,7 +1367,7 @@ fn play_state_kit_anim(
     kit: &VisualKit,
     torso: Option<u16>,
     fade: u32,
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     recomputes: &mut MessageWriter<BaseAnimRecompute>,
     anim_effects: &mut MessageWriter<AnimKitEffectAdd>,
@@ -1464,7 +1464,7 @@ impl KitPlay {
 /// or by a missile model of -1 or -2 in the spell's own first `SpellVisual` row, never the
 /// low-violence pick nor the ranged weapon's merge (`0x74532f`, `0x73b1dc`).
 fn kit_anim_play(
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
     kit: &VisualKit,
@@ -1612,7 +1612,7 @@ pub(crate) struct UnitKitLanes<'w, 's> {
     sheaths: MessageWriter<'w, super::SheathRequest>,
     body: MessageWriter<'w, crate::spell::aura_visual::BodyProcPlay>,
     procs: MessageWriter<'w, AuraProc>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     torso: TorsoAnims<'w, 's>,
 }
 
@@ -1883,7 +1883,7 @@ fn area_kit_delay(from: Option<Vec3>, pos: Vec3, speed: f32) -> f32 {
 #[allow(clippy::too_many_arguments)] // a Bevy system's full input set
 pub(super) fn play_dest_loc_casts(
     mut casts: MessageReader<super::DestLocCast>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     visuals: Option<Res<SpellVisuals>>,
     mut sounds: MessageWriter<SpellKitSound>,
     mut shakes: MessageWriter<SpellKitShake>,
@@ -1926,7 +1926,7 @@ struct NoCasterOut<'a, 'w1, 'w2, 'w3, 'w4, 'w5> {
 /// once, then a missile or column 24; `player` is our own, where such a missile lands.
 fn play_no_caster_dest(
     c: &super::DestLocCast,
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     out: NoCasterOut,
     player: Option<Entity>,
@@ -2242,7 +2242,7 @@ fn play_object_caster_go(
     plays_impact_area: bool,
     game_object: bool,
     player: Option<Entity>,
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     out: &mut KitOut,
     (bursts, delayed, missiles): (
@@ -2426,7 +2426,7 @@ fn impact_kit<'a>(
 fn play_impact(
     entity: Entity,
     impact: ImpactPlay,
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     out: &mut KitOut,
     bursts: &mut MessageWriter<crate::units::entities::dest_fx::GroundBurst>,
@@ -2515,7 +2515,7 @@ fn clear_cast_state(
     held: bool,
     store: Option<&ObjectStore>,
     weapon: impl FnOnce() -> Option<u32>,
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     out: &mut KitOut,
     clears: &mut MessageWriter<KitEffectClear>,
@@ -2544,7 +2544,7 @@ fn clear_cast_state(
 /// ends it and picks again (`0x7fecd8`-`0x7fed79`).
 fn end_torso_precast(
     precasts: &mut MessageWriter<PrecastAnim>,
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     ev: &CastEvent,
 ) {
@@ -2564,7 +2564,7 @@ fn end_torso_precast(
 /// whose precast kit names a start or an anim (`0x7fec68`).
 fn repick_base(
     commands: &mut Commands,
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     ev: &CastEvent,
 ) {
@@ -2757,7 +2757,7 @@ fn end_cast_hold(
     pending: &mut EntityHashMap<Option<u32>>,
     entity: Entity,
     store: Option<&ObjectStore>,
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
 ) {
     let channel = store.map_or(0, |s| s.0.unit_channel_spell());
@@ -2917,7 +2917,7 @@ pub(super) fn route_cast_visuals(
     mut sheaths: MessageWriter<super::SheathRequest>,
     mut spawns: KitSpawnWriters<'_, '_>,
     visuals: Option<Res<SpellVisuals>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     mut weapon_src: WeaponVisualSrc,
     units: Query<CastUnit, Without<ItemObject>>,
     (holds, created, mut precasts_on): (
@@ -3957,7 +3957,7 @@ pub(crate) fn apply_anim_kit_effects(
     mut spell_clears: MessageReader<SpellEffectClear>,
     mut kit_clears: MessageReader<KitEffectClear>,
     mut list_clears: MessageReader<UnitEffectClear>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     mut effects: Query<&mut AnimKitEffects>,
 ) {
     let adds: Vec<AnimKitEffectAdd> = adds.read().copied().collect();
@@ -4006,7 +4006,7 @@ pub(crate) fn apply_anim_kit_effects(
 /// `0x71e930`): the kit's `AnimID` when at least 0, for a spell with a mount aura (78) in any
 /// effect slot (`SpellVisualID[0]`, never the low-violence pick).
 fn mount_anim_of(
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
     spell_id: u32,
 ) -> Option<u16> {
@@ -4063,7 +4063,7 @@ pub(crate) fn arm_aura_state_fx(
     changed: Query<Entity, Changed<UnitAuras>>,
     self_store: Query<(Entity, &ObjectStore), With<benilla_session::net::SelfPlayer>>,
     visuals: Option<Res<SpellVisuals>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     mut fx: MessageWriter<SpellKitFx>,
     mut procs: MessageWriter<AuraProc>,
     mut sounds: MessageWriter<SpellKitSound>,
@@ -4597,7 +4597,7 @@ pub(super) struct GoTrackSrc<'w> {
     reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     index: Option<Res<'w, benilla_session::net::GuidIndex>>,
     self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
 }
 
 /// Arm and reap a GameObject's loot sparkle (`0x711210`): the `"HARDCODED Loot Art"` row at `0x13`
@@ -4911,7 +4911,7 @@ pub(crate) struct MorphLatch(EntityHashMap<u32>);
 
 /// The latch-arm predicate: an effect slot with `Effect` 6 (APPLY_AURA) whose aura is 36
 /// (MOD_SHAPESHIFT) or 56 (TRANSFORM), slot-paired, with no other gate.
-fn is_morph_spell(spells: &crate::windows::action::Spells, spell_id: u32) -> bool {
+fn is_morph_spell(spells: &crate::frames::action::Spells, spell_id: u32) -> bool {
     const SPELL_EFFECT_APPLY_AURA: u32 = 6;
     const SPELL_AURA_MOD_SHAPESHIFT: u32 = 36;
     const SPELL_AURA_TRANSFORM: u32 = 56;
@@ -4930,7 +4930,7 @@ fn is_morph_spell(spells: &crate::windows::action::Spells, spell_id: u32) -> boo
 pub(super) fn arm_morph_latch(
     units: Query<(), With<ObjectStore>>,
     changed: Query<(Entity, &UnitAuras), Changed<UnitAuras>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     mut latch: ResMut<MorphLatch>,
     mut seen: Local<EntityHashMap<std::collections::BTreeMap<u8, u32>>>,
 ) {
@@ -4976,7 +4976,7 @@ pub(crate) struct StateDoneKit {
 pub(super) fn play_state_done_kits(
     mut ends: MessageReader<StateDoneKit>,
     visuals: Option<Res<SpellVisuals>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     mut play_seq: ResMut<super::PlaySeq>,
     mut oneshots: MessageWriter<EmoteAnim>,
     mut wounds: MessageWriter<WoundAnim>,
@@ -5042,7 +5042,7 @@ pub(super) fn play_state_done_kits(
 pub(super) fn replay_morph_kit(
     mut swaps: MessageReader<crate::units::entities::DisplaySwapped>,
     visuals: Option<Res<SpellVisuals>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     mut latch: ResMut<MorphLatch>,
     mut play_seq: ResMut<super::PlaySeq>,
     mut oneshots: MessageWriter<EmoteAnim>,

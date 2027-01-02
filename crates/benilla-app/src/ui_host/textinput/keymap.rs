@@ -8,7 +8,7 @@
 use benilla_ui::script::{EditAction, EditUnit};
 use bevy::input::keyboard::KeyCode;
 
-use crate::host::bindings::chord::KeyName;
+use crate::runtime::bindings::chord::KeyName;
 
 /// The modifier snapshot a chord is read against; `sup` is Cmd on macOS, the OS key elsewhere.
 #[derive(Clone, Copy, Default)]
@@ -217,7 +217,7 @@ mod tests {
 
     /// A key's name on a US layout.
     fn us(key: KeyCode) -> Option<KeyName> {
-        crate::host::bindings::chord::key_token(key, &Default::default())
+        crate::runtime::bindings::chord::key_token(key, &Default::default())
     }
 
     fn edit(c: Option<Chord>) -> EditAction {

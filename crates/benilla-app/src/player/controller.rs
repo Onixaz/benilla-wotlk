@@ -17,7 +17,7 @@ pub(super) const SPLINE_TIME_SKIP: u32 = 0x400;
 /// lent between its pieces ([`drive_update`]), the body after it, then the stream it owes.
 pub(super) fn control(world: &mut World) {
     // The idle reads the clock once as it starts (`0x6f1492`); the ride and the body run at it.
-    let idle_ms = crate::host::async_clock::now(world);
+    let idle_ms = crate::runtime::async_clock::now(world);
     let _ = world.run_system_cached_with(wire_in::body_update, idle_ms);
     wire_in::other_units_update(world);
     server_ride::drive_self_ride(world, idle_ms);
@@ -138,7 +138,7 @@ pub(super) fn apply_look_sync(
 /// camera this move left. The bit set that first holds a mouse bit engaged the look inside its
 /// call (`0x6047e0` at `0x5fa264`); motion while the cursor is not held, or with no mouse bit set,
 /// moves nothing.
-pub(crate) fn take_relative_move(world: &mut World, m: crate::host::async_clock::LookMove) {
+pub(crate) fn take_relative_move(world: &mut World, m: crate::runtime::async_clock::LookMove) {
     let Ok(Some(turned)) = world.run_system_cached_with(relative_move, m) else {
         return;
     };
@@ -158,7 +158,7 @@ pub(crate) fn take_relative_move(world: &mut World, m: crate::host::async_clock:
 pub(super) fn close_loot_for_pitch_set(world: &mut World, turned: Turned) {
     // No loot, nothing to close (`0x72eb44`).
     if world
-        .get_resource::<crate::windows::loot::LootState>()
+        .get_resource::<crate::frames::loot::LootState>()
         .is_none_or(|l| l.source().is_none())
     {
         return;
@@ -169,7 +169,7 @@ pub(super) fn close_loot_for_pitch_set(world: &mut World, turned: Turned) {
     {
         crate::ui_host::script_calls::in_call_step(
             world,
-            crate::windows::loot::close_on_move_start_now,
+            crate::frames::loot::close_on_move_start_now,
         );
     }
 }
@@ -201,13 +201,13 @@ pub(super) struct Turned {
 /// [`take_relative_move`]'s turn of the look.
 #[allow(clippy::too_many_arguments)] // one handler's inputs
 fn relative_move(
-    In(m): In<crate::host::async_clock::LookMove>,
+    In(m): In<crate::runtime::async_clock::LookMove>,
     player: Res<Player>,
     mut rig: ResMut<CameraControl>,
     mut cam: Query<&mut FlyCam, With<Camera>>,
     look_cfg: Res<camera::LookConfig>,
     options: Res<camera_dynamics::CameraOptions>,
-    binds: Res<crate::host::bindings::BindingsState>,
+    binds: Res<crate::runtime::bindings::BindingsState>,
     window: Single<&Window, With<PrimaryWindow>>,
     mode: Option<Res<crate::spell::auto_combat::CombatModeFlags>>,
     body: Query<&benilla_session::net::ObjectStore, With<Embodied>>,
@@ -499,7 +499,7 @@ fn control_body(
         Res<MoveSpeed>,
         Res<crate::ui_host::script::UiKeyboardCapture>,
         // Every rebindable input reads here; raw `keys` serve only free fly and its chord.
-        Res<crate::host::bindings::BindingsState>,
+        Res<crate::runtime::bindings::BindingsState>,
         // Tells a revoked body from a granted creature in the control handoff.
         Res<benilla_session::net::SelfGuid>,
         Res<scoped_view::ScopedView>,
@@ -677,7 +677,7 @@ fn control_body(
     );
 
     // Free fly is a dev tool on the dev chord: a bare `F` is the player's to bind.
-    if crate::run_mode::dev_chord(&keys, KeyCode::KeyF) {
+    if crate::runtime::run_mode::dev_chord(&keys, KeyCode::KeyF) {
         player.detached = !player.detached;
     }
 
@@ -1554,7 +1554,7 @@ pub(super) fn seat(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_host::script_calls::raise_step_tests::RaiseRig;
+    use crate::frames::lua_api::calls::raise_step_tests::RaiseRig;
     use benilla_session::net::ClientCommand;
 
     /// Each pitch stop the executor ran clears the stored target, then reports the angle before
@@ -1572,7 +1572,7 @@ mod tests {
             raw_facing: 0.0,
         });
         world.insert_resource(crate::units::vehicle::MoverGlobal(
-            crate::ui_host::script_calls::raise_step_tests::ME,
+            crate::frames::lua_api::calls::raise_step_tests::ME,
         ));
         let stops = |world: &mut World| {
             let mut asked = driven::Asked {
@@ -1654,7 +1654,7 @@ mod tests {
         .init_resource::<camera_zoom::VehicleSeatZoom>()
         .init_resource::<benilla_world::camera_step::WorldViewRect>()
         .init_resource::<crate::ui_host::script::UiKeyboardCapture>()
-        .init_resource::<crate::host::bindings::BindingsState>()
+        .init_resource::<crate::runtime::bindings::BindingsState>()
         .init_resource::<scoped_view::ScopedView>()
         .init_resource::<view_subject::ViewSubject>()
         .init_resource::<CameraSeat>()
@@ -1783,7 +1783,7 @@ mod tests {
         const SIDE: f32 = std::f32::consts::FRAC_PI_2;
         let (mut app, _rx) = world_with_a_lake(LAND, 2.0, 0.0);
         let world = app.world_mut();
-        world.init_resource::<crate::host::cvars::Cvars>();
+        world.init_resource::<crate::runtime::cvars::Cvars>();
         world.insert_resource(camera::FollowConfig {
             style: camera::FollowStyle::Always,
             tracking_style: camera::FollowStyle::Always,
@@ -2142,10 +2142,10 @@ mod tests {
             done: None,
         };
         for i in 0..n {
-            let now_ms = crate::host::async_clock::now(app.world());
+            let now_ms = crate::runtime::async_clock::now(app.world());
             before(i, now_ms, &mut app.world_mut().resource_mut::<Player>());
             frames(app, 1);
-            let now_ms = crate::host::async_clock::now(app.world());
+            let now_ms = crate::runtime::async_clock::now(app.world());
             let p = app.world().resource::<Player>();
             for msg in path_sent(rx) {
                 ride.sent.push((i, p.server_riding, msg));
@@ -2496,12 +2496,12 @@ mod tests {
         for i in 0..13 {
             if i == 1 {
                 // Behind the stop, which drops any start then waiting (`0x741557` -> `0x721c20`).
-                stored = crate::host::async_clock::now(app.world());
+                stored = crate::runtime::async_clock::now(app.world());
                 app.world_mut().resource_mut::<Player>().deferred_turn =
                     movement_net::DeferredStart::waiting(MoveKind::StartTurnLeft, stored);
             }
             frames(&mut app, 1);
-            let now_ms = crate::host::async_clock::now(app.world());
+            let now_ms = crate::runtime::async_clock::now(app.world());
             sent.extend(path_sent(&rx).into_iter().map(|m| (i, m)));
             let p = app.world().resource::<Player>();
             assert!(

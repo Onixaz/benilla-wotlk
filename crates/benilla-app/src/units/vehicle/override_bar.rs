@@ -8,7 +8,7 @@ use bevy::prelude::*;
 
 use benilla_formats::OverrideSpellsRec;
 
-use crate::windows::action::TempActionBar;
+use crate::frames::action::TempActionBar;
 use benilla_session::net::{ObjectStore, SelfPlayer};
 
 use super::VehicleTables;
@@ -47,7 +47,7 @@ pub(crate) fn update_override_bar(world: &mut World) {
         .filter(|r| has_spells(r))
         .map(override_slots);
     if let Some(words) = words {
-        crate::windows::action::bonus::write_temp_bar(world, words);
+        crate::frames::action::bonus::write_temp_bar(world, words);
     }
     if let Some(mut temp) = world.get_resource_mut::<TempActionBar>() {
         match words {

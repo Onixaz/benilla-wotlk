@@ -152,7 +152,7 @@ fn a_submitted_line_runs_where_it_is_submitted() {
 /// A dev instrument's `SlashCmdList` row (`/chattest`) prints its lines inside the row's call.
 #[test]
 fn a_dev_instruments_slash_row_prints_its_lines() {
-    if !crate::run_mode::dev_affordances() {
+    if !crate::runtime::run_mode::dev_affordances() {
         return;
     }
     let Some((mut rig, _rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {

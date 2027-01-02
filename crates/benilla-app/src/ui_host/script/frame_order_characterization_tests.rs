@@ -65,7 +65,7 @@ pub(super) fn key_code(rig: &mut Rig, code: KeyCode, down: bool) {
     if !rig.app.world().contains_resource::<RigKeys>() {
         rig.app.init_resource::<RigKeys>().add_systems(
             PreUpdate,
-            deliver_keys.after(crate::glue::loading_screen::input::CoverInput),
+            deliver_keys.after(crate::ui_host::loading_screen::input::CoverInput),
         );
     }
     rig.app
@@ -984,7 +984,7 @@ fn a_move_key_during_a_cast_sends_its_cancel_in_the_call_and_queues_its_start() 
 struct ControlAfk(Vec<u32>);
 
 fn capture_control_afk(
-    afk: Res<crate::windows::chat::away::AfkMirror>,
+    afk: Res<crate::frames::chat::away::AfkMirror>,
     mut seen: ResMut<ControlAfk>,
 ) {
     seen.0.push(afk.0);
@@ -1005,7 +1005,7 @@ fn an_afk_players_move_key_clears_the_afk_ahead_of_the_move_start() {
     );
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::chat::away::AfkMirror>()
+        .resource_mut::<crate::frames::chat::away::AfkMirror>()
         .0 = 2;
     rig.run(1);
     rx.try_iter().count();
@@ -1271,7 +1271,7 @@ fn the_auto_ranged_reason_keeps_the_line_silent_until_the_teardown() {
     let at = |rig: &mut Rig, ms: u32| {
         rig.app
             .world_mut()
-            .resource_mut::<crate::windows::action::LastFailure>()
+            .resource_mut::<crate::frames::action::LastFailure>()
             .set_clock_ms(ms);
     };
     let lines =
@@ -1316,7 +1316,7 @@ fn the_melee_enter_clears_the_auto_ranged_reason() {
     let at = |rig: &mut Rig, ms: u32| {
         rig.app
             .world_mut()
-            .resource_mut::<crate::windows::action::LastFailure>()
+            .resource_mut::<crate::frames::action::LastFailure>()
             .set_clock_ms(ms);
     };
     // Put the prey `yards` from us along the line it stands on.
@@ -1478,11 +1478,11 @@ fn a_cinematic_begins_after_the_frames_on_update() {
     // dropped the client's screen (`0x6e81d3`), so the UI paints.
     rig.app.add_systems(
         PostUpdate,
-        (|mut screen: ResMut<crate::glue::loading_screen::LoadingScreen>| {
-            *screen = crate::glue::loading_screen::LoadingScreen::test_loaded();
+        (|mut screen: ResMut<crate::ui_host::loading_screen::LoadingScreen>| {
+            *screen = crate::ui_host::loading_screen::LoadingScreen::test_loaded();
             screen.see_through();
         })
-        .after(crate::glue::loading_screen::LoadingCoverLayer)
+        .after(crate::ui_host::loading_screen::LoadingCoverLayer)
         .before(crate::game_world::cinematic::FadeLayer),
     );
     for _ in 0..600 {
@@ -1509,7 +1509,7 @@ fn a_cinematic_begins_after_the_frames_on_update() {
         c.in_progress(),
         c.is_waiting(),
         c.holds_loading_screen(),
-        w.resource::<crate::glue::loading_screen::LoadingScreen>().covering(),
+        w.resource::<crate::ui_host::loading_screen::LoadingScreen>().covering(),
         w.get_resource::<crate::ui_host::screen_fade::ScreenFade>().map(|f| f.is_black()),
     );
 }

@@ -437,7 +437,7 @@ pub(crate) struct CastTargeting<'w, 's> {
     /// The creature-type gate's template cache and form table; a harness without them resolves
     /// no type.
     names: Option<Res<'w, NameCache>>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     self_transform: Query<'w, 's, &'static Transform, With<SelfPlayer>>,
     transforms: Query<'w, 's, &'static Transform>,
     /// `Option`: the body exists only in world, and the cast-result handler must fetch this param
@@ -448,7 +448,7 @@ pub(crate) struct CastTargeting<'w, 's> {
     range_units: super::RangeUnits<'w, 's>,
     /// The player's and the pet's combo banks; a harness without them holds none.
     combo: Option<Res<'w, super::ComboPoints>>,
-    difficulty: crate::windows::party::SpellDifficulty<'w>,
+    difficulty: crate::frames::party::SpellDifficulty<'w>,
 }
 
 impl CastTargeting<'_, '_> {
@@ -629,9 +629,9 @@ impl CastTargeting<'_, '_> {
     /// Resolve a cast verb's target where its call takes effect, after the calls before it committed: the selection, the active player, or the unit a token names (`GUID_NOBODY` for nobody); `None` when the token resolver refuses it (`0x60b021`), where the verb casts nothing.
     pub(crate) fn aim(
         &self,
-        tokens: &crate::windows::unit::UnitTokens,
+        tokens: &crate::frames::unit::UnitTokens,
         at: &CastAt,
-        vm: crate::windows::unit::VmUnits<'_>,
+        vm: crate::frames::unit::VmUnits<'_>,
     ) -> Option<Aim> {
         Some(match at {
             CastAt::Selection => Aim::Selection,
@@ -793,7 +793,7 @@ impl Default for SecureAbilityToggle {
 /// `autoSelfCast`'s, `autoDismount`'s, `autoDismountFlying`'s, `autoStand`'s, `autoUnshift`'s and
 /// `secureAbilityToggle`'s change callbacks: flags.
 pub(crate) fn on_cvar(
-    ev: On<crate::host::cvars::CvarChanged>,
+    ev: On<crate::runtime::cvars::CvarChanged>,
     mut auto: ResMut<AutoSelfCast>,
     mut dismount: ResMut<AutoDismount>,
     mut posture: ResMut<AutoPosture>,
@@ -1824,7 +1824,7 @@ mod tests {
             .0
             .extend([(OWNER, owner), (PET, pet)]);
         let answers = |world: &mut World, mask: u32| {
-            let spells = crate::windows::action::Spells {
+            let spells = crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(
                     [(
                         2620u32,
@@ -1838,7 +1838,7 @@ mod tests {
                     .into_iter()
                     .collect(),
                 ),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             };
             world
                 .run_system_once(move |targeting: CastTargeting| {
@@ -1901,9 +1901,9 @@ pub(crate) struct RangeFactsView<'w, 's> {
     factions: Option<Res<'w, Factions>>,
     reputations: Option<Res<'w, Reputations>>,
     /// The group the party and raid tables read at the call.
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
     names: Option<Res<'w, NameCache>>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     self_transform: Query<'w, 's, &'static Transform, (With<SelfPlayer>, With<ObjectStore>)>,
     transforms: Query<'w, 's, &'static Transform, With<ObjectStore>>,
     range_units: super::RangeUnits<'w, 's>,
