@@ -115,7 +115,7 @@ impl Plugin for StretchPlugin {
             bevy::app::PreUpdate,
             press_keys
                 .after(bevy::input::InputSystems)
-                .after(crate::glue::loading_screen::CoverInput),
+                .after(crate::ui_host::loading_screen::CoverInput),
         );
     }
 }

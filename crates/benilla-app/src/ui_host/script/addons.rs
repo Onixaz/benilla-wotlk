@@ -344,11 +344,11 @@ fn under_addons(req: &str) -> Option<&str> {
 /// A `Dir` addon's base before its folder name ([`Addon::prefix`]), `/`-separated as `join_ref` is.
 const ADDONS_PREFIX: &str = "Interface/AddOns/";
 
-/// The addon folder ([`crate::host::local_state::addons_dir`]): `<benilla-config>/AddOns/`, or a
+/// The addon folder ([`crate::runtime::local_state::addons_dir`]): `<benilla-config>/AddOns/`, or a
 /// drop-in `Wow.exe`'s `Interface\AddOns\`, as the reference reads; `None` under `$WOW_CAPTURE`.
 /// Addon textures and fonts resolve onto it too.
 pub(crate) fn root() -> Option<PathBuf> {
-    crate::host::local_state::addons_dir()
+    crate::runtime::local_state::addons_dir()
 }
 
 /// The 23 `Blizzard_*` addons a 3.3.5a chain carries (`Interface\AddOns\Blizzard_*\*.toc`, all
@@ -575,7 +575,7 @@ fn render_enable_state(states: &[(String, bool)]) -> String {
 /// Where this character's enable state lives, or `None` with no identity yet / no install.
 pub(crate) fn enable_state_path(identity: Option<&(String, String)>) -> Option<PathBuf> {
     let (realm, character) = identity?;
-    crate::host::local_state::addons_state_path(realm, character)
+    crate::runtime::local_state::addons_state_path(realm, character)
 }
 
 // ── The enable store: the reference's `ADDONSTATELIST` ──
@@ -605,7 +605,7 @@ impl EnableStore {
                 let id = (realm.to_string(), character.clone());
                 let hash = match read(enable_state_path(Some(&id))) {
                     Some(rows) => EnableHash::from_rows(rows),
-                    None => match read(crate::host::local_state::addons_state_account_path()) {
+                    None => match read(crate::runtime::local_state::addons_state_account_path()) {
                         Some(rows) => EnableHash::from_account_rows(rows),
                         None => EnableHash::default(),
                     },
@@ -680,20 +680,20 @@ pub(crate) fn write_enable_state(identity: Option<&(String, String)>, rows: &[(S
         return; // no character picked, or no state folder
     };
     let created = !path.exists();
-    match crate::host::local_state::write_atomic(&path, &render_enable_state(rows)) {
+    match crate::runtime::local_state::write_atomic(&path, &render_enable_state(rows)) {
         Ok(()) => info!("addons: wrote {} ({} rows)", path.display(), rows.len()),
         Err(e) => warn!("addons: cannot write {}: {e}", path.display()),
     }
     // A file the writer creates drops the loose-file index; one it rewrites does not (`0x5f7750`,
     // `0x5f782a`).
     if created {
-        crate::host::loose_files::drop_index();
+        crate::runtime::loose_files::drop_index();
     }
 }
 
 /// Write the current character's enable hash at shutdown, the reference's last step (after the
 /// saved-variables files), only when a verb changed it this session.
-pub(super) fn save_enable_state(script: &UiScript, identity: Option<&(String, String)>) {
+pub(crate) fn save_enable_state(script: &UiScript, identity: Option<&(String, String)>) {
     if let Some(rows) = script.take_addon_enable_rows() {
         write_enable_state(identity, &rows);
     }
@@ -705,11 +705,11 @@ pub(super) fn save_enable_state(script: &UiScript, identity: Option<&(String, St
 /// declares none, the per-character one from the realm-less folder too (`0xa1d7e8`). An addon that
 /// never loaded keeps its files. A name with a byte outside `[0-9A-Za-z_]` below `0x80` is not
 /// written (`0x5f57e1`).
-pub(super) fn save_addon_variables(script: &mut UiScript, identity: Option<&(String, String)>) {
-    let account = crate::host::local_state::addon_saved_account_dir();
+pub(crate) fn save_addon_variables(script: &mut UiScript, identity: Option<&(String, String)>) {
+    let account = crate::runtime::local_state::addon_saved_account_dir();
     let character =
-        identity.and_then(|(r, c)| crate::host::local_state::addon_saved_character_dir(r, c));
-    let legacy = identity.and_then(|(_, c)| crate::host::local_state::addon_saved_legacy_dir(c));
+        identity.and_then(|(r, c)| crate::runtime::local_state::addon_saved_character_dir(r, c));
+    let legacy = identity.and_then(|(_, c)| crate::runtime::local_state::addon_saved_legacy_dir(c));
     for dir in [&account, &character].into_iter().flatten() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -755,7 +755,7 @@ pub(super) fn save_addon_variables(script: &mut UiScript, identity: Option<&(Str
                 .collect();
             let body = script.saved_variables_bytes_for(&names);
             changed |= !path.exists();
-            match crate::host::local_state::write_saved_file(&path, &body) {
+            match crate::runtime::local_state::write_saved_file(&path, &body) {
                 Ok(()) => info!("ui_script: wrote {}", path.display()),
                 Err(e) => warn!("ui_script: cannot write {}: {e}", path.display()),
             }
@@ -764,14 +764,14 @@ pub(super) fn save_addon_variables(script: &mut UiScript, identity: Option<&(Str
     // A file created or deleted drops the loose-file index; one rewritten does not (`0x5f5921`,
     // `0x5f5889`, `0x5f5a3f`, `0x5f5a8d`, `0x5f5ab9`).
     if changed {
-        crate::host::loose_files::drop_index();
+        crate::runtime::loose_files::drop_index();
     }
 }
 
 /// Seat the glue VM's AddOn registry: every discovered addon, the realm's per-character lists the
 /// AddOns screen answers from (no character is logged in), and the array the server's
 /// `SMSG_ADDON_INFO` builds, when it has answered. Nothing loads.
-pub(super) fn register_for_glue(
+pub(crate) fn register_for_glue(
     script: &mut UiScript,
     realm: &str,
     roster: &[String],
@@ -789,7 +789,7 @@ pub(super) fn register_for_glue(
 }
 
 /// `SaveAddOns` on the glue (`0x4dcac0`): each dirty node's whole file, from its rows.
-pub(super) fn save_glue_addons(realm: &str, lists: &[benilla_ui::script::GlueAddonList]) {
+pub(crate) fn save_glue_addons(realm: &str, lists: &[benilla_ui::script::GlueAddonList]) {
     for list in lists {
         write_enable_state(
             Some(&(realm.to_string(), list.character.clone())),
@@ -946,10 +946,10 @@ impl AddonWalk {
         script.register_addons(
             self.infos.take().unwrap_or_default(),
             root(),
-            crate::host::local_state::addon_saved_account_dir(),
+            crate::runtime::local_state::addon_saved_account_dir(),
             self.identity
                 .as_ref()
-                .and_then(|(r, c)| crate::host::local_state::addon_saved_character_dir(r, c)),
+                .and_then(|(r, c)| crate::runtime::local_state::addon_saved_character_dir(r, c)),
         );
         // The verbs write through the character's own hash, so logout saves only what they changed.
         script.set_addon_enable_hash(
@@ -1393,10 +1393,10 @@ mod tests {
     #[test]
     fn the_archive_pass_registers_first_and_wins_a_duplicate() {
         let _data = benilla_formats::wow_data_or_skip!();
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("scanorder");
         let chain = chain_addons();
         if chain.is_empty() {
@@ -2039,7 +2039,7 @@ mod tests {
     /// `PLAYER_LOGIN` comes after, on a fresh login from the player's create, on a `/reload`.
     #[test]
     fn the_ui_init_events_fire_in_the_reference_order() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp =
@@ -2060,8 +2060,8 @@ mod tests {
         .unwrap();
 
         // Hermetic: the state folder is the tempdir, so discovery finds only this addon.
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let _h = crate::host::local_state::test_env::EnvGuard::set(
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _h = crate::runtime::local_state::test_env::EnvGuard::set(
             "BENILLA_HOME",
             home.to_str().unwrap(),
         );
@@ -2071,7 +2071,7 @@ mod tests {
         script.run("EventLog = {}").unwrap();
         let failures = load_bare(&mut script, None, &[], true);
         assert!(failures.is_empty(), "load errors: {failures:?}");
-        crate::ui_host::script::finish_ui_load(&mut script);
+        crate::frames::lifecycle::finish_ui_load(&mut script);
 
         assert_eq!(
             event_log(&script),
@@ -2089,14 +2089,14 @@ mod tests {
     // ────────────────────────── the AddOn API and enable state ──────────────────────────
 
     /// An AddOns root under a temp `benilla-config`, `BENILLA_HOME` on it while the guard lives.
-    fn hermetic_root(tag: &str) -> (PathBuf, crate::host::local_state::test_env::EnvGuard) {
+    fn hermetic_root(tag: &str) -> (PathBuf, crate::runtime::local_state::test_env::EnvGuard) {
         // The pid keeps two test binaries running at once from wiping each other's tree.
         let tmp =
             std::env::temp_dir().join(format!("benilla-addon-api-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let home = tmp.join("benilla-config");
         std::fs::create_dir_all(home.join("Interface/AddOns")).unwrap();
-        let guard = crate::host::local_state::test_env::EnvGuard::set(
+        let guard = crate::runtime::local_state::test_env::EnvGuard::set(
             "BENILLA_HOME",
             home.to_str().unwrap(),
         );
@@ -2108,7 +2108,7 @@ mod tests {
     /// out-of-date ones and still holds the incompatible one.
     #[test]
     fn the_version_gate_holds_the_walk_and_force_load_opens_it() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (home, _guard) = hermetic_root("version-gate");
@@ -2201,7 +2201,7 @@ mod tests {
     /// cp1252 literal keeps its byte length.
     #[test]
     fn an_addon_whose_files_are_not_utf8_still_loads() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (home, _guard) = hermetic_root("encoding");
@@ -2255,7 +2255,7 @@ mod tests {
     /// in the hash, and the writer writes the hash.
     #[test]
     fn the_addons_screen_write_keeps_the_rows_the_file_had() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (home, _guard) = hermetic_root("screenwrite");
@@ -2300,10 +2300,10 @@ mod tests {
     /// at slot 4.
     #[test]
     fn get_addon_info_returns_the_manifests_own_title_and_notes() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("info");
         write_addon(
             &home,
@@ -2378,10 +2378,10 @@ mod tests {
     /// An addon the enable file does not mention loads, so a dropped-in folder just works.
     #[test]
     fn a_disabled_addon_does_not_load_and_an_unlisted_one_does() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("disable");
         write_addon(
             &home,
@@ -2436,10 +2436,10 @@ mod tests {
     /// `LoadAddOn` is synchronous: `UIParentLoadAddOn` uses the addon's frames on the next line.
     #[test]
     fn a_load_on_demand_addon_loads_only_when_asked() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("lod");
         write_addon(
             &home,
@@ -2520,10 +2520,10 @@ mod tests {
     /// includer's banner.
     #[test]
     fn a_load_addon_appends_its_misses_as_one_block() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("lod-log");
         write_addon(
             &home,
@@ -2564,10 +2564,10 @@ mod tests {
     /// without the walk's `mark_addon_loaded` stamp, `LoadAddOn` would run the dependency again.
     #[test]
     fn a_load_on_demand_addon_loads_on_top_of_an_already_loaded_dependency() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("lod-dep");
         write_addon(
             &home,
@@ -2616,10 +2616,10 @@ mod tests {
     /// reference logs `Couldn't open %s` and carries on.
     #[test]
     fn a_missing_manifest_file_does_not_fail_a_demand_load() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("lod-missing-file");
         write_addon(
             &home,
@@ -2670,10 +2670,10 @@ mod tests {
     /// `getglobal("ADDON_"..reason)` for the label, so an invented token renders as nil.
     #[test]
     fn load_addon_answers_with_the_references_reason_tokens() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("reasons");
         write_addon(&home, "Plain", "## Interface: 30300\n", &[]);
         write_addon(
@@ -2715,10 +2715,10 @@ mod tests {
     /// the roster disagrees about it, so the newcomer gets its `## DefaultState`.
     #[test]
     fn a_character_with_no_file_inherits_the_rosters_unanimous_disable() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("inherit");
         write_addon(
             &home,
@@ -2772,10 +2772,10 @@ mod tests {
     /// and a reseat from the files reads the same.
     #[test]
     fn the_glue_screen_reads_a_per_character_untick_at_once_and_after_a_reseat() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("glue-untick");
         write_addon(&home, "Alpha", "## Interface: 30300\n", &[]);
         let roster: Vec<String> = ["Ann", "Bob", "Cid"].map(String::from).to_vec();
@@ -2817,10 +2817,10 @@ mod tests {
     /// list, and leaves another version of it alone.
     #[test]
     fn an_addon_the_reply_bans_does_not_load_and_says_so() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("banned");
         for (name, toc) in [
             ("Cheat", "## Version: 1.0\n## URL: here\n"),
@@ -2889,10 +2889,10 @@ mod tests {
     /// with a node and no row, is the control.
     #[test]
     fn an_unknown_character_takes_the_manifest_default_not_the_aggregate() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("unknown-char");
         // `OptIn` ships `DefaultState: disabled`, so the epilogue's two outcomes differ.
         write_addon(&home, "Shunned", "## Interface: 30300\n", &[]);
@@ -2931,10 +2931,10 @@ mod tests {
 
     #[test]
     fn the_enable_state_round_trips_through_the_file() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("roundtrip");
         write_addon(&home, "Keep", "## Interface: 30300\n", &[]);
         write_addon(
@@ -2975,17 +2975,17 @@ mod tests {
     /// hash clean).
     #[test]
     fn a_session_that_toggles_nothing_writes_nothing() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("untouched");
         write_addon(&home, "Keep", "## Interface: 30300\n", &[]);
         write_addon(&home, "Off", "## Interface: 30300\n", &[]);
         let fresh = ("Realm".to_string(), "Fresh".to_string());
         let mut script = UiScript::new().unwrap();
         let _ = load_bare(&mut script, Some(&fresh), &[], true);
-        crate::ui_host::script::shutdown_ui_state(&mut script, Some(&fresh));
+        crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&fresh));
         assert!(
             !enable_state_path(Some(&fresh)).unwrap().exists(),
             "a login and logout with no toggle creates no AddOns file"
@@ -3006,7 +3006,7 @@ mod tests {
             let mut script = UiScript::new().unwrap();
             let _ = load_bare(&mut script, Some(&id), &[], true);
             script.run(lua).unwrap();
-            crate::ui_host::script::shutdown_ui_state(&mut script, Some(&id));
+            crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&id));
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
                 before,
@@ -3021,10 +3021,10 @@ mod tests {
     /// and a character created afterwards both follow Bob.
     #[test]
     fn a_character_that_never_chose_follows_the_realms_other_characters() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("follow");
         write_addon(
             &home,
@@ -3040,7 +3040,7 @@ mod tests {
             let _ = load_bare(&mut script, Some(&id), roster, true);
             let ran = script.eval::<bool>("return SharedRan == true").unwrap();
             script.run(lua).unwrap();
-            crate::ui_host::script::shutdown_ui_state(&mut script, Some(&id));
+            crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&id));
             ran
         };
         assert!(session("Alice", &roster, ""), "enabled by default");
@@ -3063,10 +3063,10 @@ mod tests {
     /// set, overwritten, then read by the handler.
     #[test]
     fn an_addons_saved_variables_survive_the_session() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("saved");
         write_addon(
             &home,
@@ -3101,7 +3101,7 @@ mod tests {
         script
             .run("KeeperDB.count = 7 KeeperDB.note = 'hi' KeeperChar = 'mine'")
             .unwrap();
-        crate::ui_host::script::shutdown_ui_state(&mut script, Some(&id));
+        crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&id));
 
         // ── session two: a fresh VM reads them back ──
         let mut next = UiScript::new().unwrap();
@@ -3136,10 +3136,10 @@ mod tests {
     /// Asserted as bytes, not by reloading; the hash part's lines in any order.
     #[test]
     fn the_saved_file_bytes_match_the_recorded_grammar() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("grammar");
         write_addon(
             &home,
@@ -3154,7 +3154,7 @@ mod tests {
         script
             .run("GramDB = { ['on'] = true, ['n'] = 2, ['s'] = 'a\\\"b', ['t'] = { 1 } } GramChar = 5")
             .unwrap();
-        crate::ui_host::script::shutdown_ui_state(&mut script, Some(&id));
+        crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&id));
 
         let account =
             std::fs::read_to_string(home.join("WTF/Account/TESTACCT/SavedVariables/Gram.lua"))
@@ -3185,25 +3185,28 @@ mod tests {
     /// (`0x5f5921`, `0x5f5a3f`, `0x5f5ab9`).
     #[test]
     fn a_file_added_or_deleted_drops_the_loose_file_index() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("loose-drop");
-        let _g = crate::host::loose_files::lay(Vec::new());
+        let _g = crate::runtime::loose_files::lay(Vec::new());
         let built = || {
-            let _ = crate::host::loose_files::read("x");
-            crate::host::loose_files::is_built()
+            let _ = crate::runtime::loose_files::read("x");
+            crate::runtime::loose_files::is_built()
         };
         let id = ("Realm".to_string(), "Char".to_string());
 
         assert!(built());
         write_enable_state(Some(&id), &[("Kept".to_string(), false)]);
-        assert!(!crate::host::loose_files::is_built(), "a new AddOns.txt");
+        assert!(!crate::runtime::loose_files::is_built(), "a new AddOns.txt");
         assert!(built());
         // Rewritten with Kept enabled, so that it loads below and has saved variables to write.
         write_enable_state(Some(&id), &[("Kept".to_string(), true)]);
-        assert!(crate::host::loose_files::is_built(), "AddOns.txt rewritten");
+        assert!(
+            crate::runtime::loose_files::is_built(),
+            "AddOns.txt rewritten"
+        );
 
         write_addon(
             &home,
@@ -3216,13 +3219,13 @@ mod tests {
         let _ = load_bare(&mut script, Some(&id), &[], true);
         save_addon_variables(&mut script, Some(&id));
         assert!(
-            !crate::host::loose_files::is_built(),
+            !crate::runtime::loose_files::is_built(),
             "a new saved-variables file"
         );
         assert!(built());
         save_addon_variables(&mut script, Some(&id));
         assert!(
-            crate::host::loose_files::is_built(),
+            crate::runtime::loose_files::is_built(),
             "the saved variables rewritten"
         );
         let stale = home.join("WTF/Account/TESTACCT/SavedVariables/Plain.lua");
@@ -3230,7 +3233,7 @@ mod tests {
         save_addon_variables(&mut script, Some(&id));
         assert!(!stale.exists());
         assert!(
-            !crate::host::loose_files::is_built(),
+            !crate::runtime::loose_files::is_built(),
             "a saved-variables file deleted"
         );
         let _ = std::fs::remove_dir_all(home.parent().unwrap());
@@ -3239,10 +3242,10 @@ mod tests {
     /// `PLAYER_LOGOUT` fires before the writes, so a value its handler sets reaches the file.
     #[test]
     fn player_logout_fires_before_the_write() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("logout");
         write_addon(
             &home,
@@ -3263,7 +3266,7 @@ mod tests {
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
         let _ = load_bare(&mut script, Some(&id), &[], true);
-        crate::ui_host::script::shutdown_ui_state(&mut script, Some(&id));
+        crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&id));
 
         let written =
             std::fs::read_to_string(home.join("WTF/Account/TESTACCT/SavedVariables/Last.lua"))
@@ -3280,10 +3283,10 @@ mod tests {
     /// per-character one too (`0x5f5a55`); an addon that did not load keeps its files.
     #[test]
     fn a_loaded_addon_declaring_nothing_loses_its_old_files() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("undeclared");
         write_addon(&home, "Bare", "## Interface: 30300\n", &[]);
         write_addon(
@@ -3306,7 +3309,7 @@ mod tests {
         let id = ("Realm".to_string(), "Char".to_string());
         let mut script = UiScript::new().unwrap();
         let _ = load_bare(&mut script, Some(&id), &[], true);
-        crate::ui_host::script::shutdown_ui_state(&mut script, Some(&id));
+        crate::frames::lifecycle::shutdown_ui_state(&mut script, Some(&id));
 
         for f in &stale {
             assert!(!f.exists(), "{} deleted", f.display());
@@ -3322,10 +3325,10 @@ mod tests {
     /// next shutdown, toggled or not (`0x5f9382`); the account-wide file is never written.
     #[test]
     fn the_account_wide_enable_file_seeds_a_character_without_one() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("account-wide");
         write_addon(
             &home,
@@ -3371,10 +3374,10 @@ mod tests {
     /// written: a row survives an uninstall, and a name keeps its spelling.
     #[test]
     fn the_logout_write_keeps_rows_it_did_not_put_there() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("logout-merge");
         write_addon(
             &home,
@@ -3383,7 +3386,7 @@ mod tests {
             &[("main.lua", "MyAddonRan = true")],
         );
         let id = ("Realm".to_string(), "Char".to_string());
-        let p = crate::host::local_state::addons_state_path("Realm", "Char").unwrap();
+        let p = crate::runtime::local_state::addons_state_path("Realm", "Char").unwrap();
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, "Uninstalled: disabled\r\nmyaddon: enabled\r\n").unwrap();
 
@@ -3423,10 +3426,10 @@ mod tests {
     /// files run.
     #[test]
     fn a_load_on_demand_dependency_cycle_loads_both_sides() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("lod-cycle");
         write_addon(
             &home,
@@ -3504,10 +3507,10 @@ mod tests {
     /// zero varargs.
     #[test]
     fn addon_lua_files_receive_name_and_shared_private_table_on_startup_and_demand() {
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _c = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _c = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
         let (home, _h) = hermetic_root("addon-varargs");
 
         write_addon(

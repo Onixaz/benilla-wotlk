@@ -16,8 +16,8 @@ use benilla_protocol::messages::{auction_action, auction_error, auction_sort};
 use benilla_protocol::EntityKind;
 use benilla_ui::script::{UiScript, LIST, OWNER};
 
+use crate::frames::auction::AuctionOpen;
 use crate::player::Player;
-use crate::windows::auction::AuctionOpen;
 use benilla_session::net::{ChatKind, ClientCommand, NetCommands, ObjectStore};
 
 /// Auctioneer Fitch's spawn (map 0, Stormwind Trade District), the `.go xyz` target; the unit
@@ -208,7 +208,7 @@ fn auction_probe(world: &mut World) {
         now: f64::from(super::probes::probe_secs(world)),
         auction: world.resource::<AuctionOpen>().clone(),
         interact: world
-            .get_resource::<crate::windows::session::InteractTarget>()
+            .get_resource::<crate::frames::session::InteractTarget>()
             .and_then(|t| t.0),
         units: super::probes::seen(world),
         pos: world.resource::<Player>().pos,

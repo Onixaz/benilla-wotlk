@@ -1,10 +1,11 @@
 //! The enchant and socket lines of an item object or a link block (`0x6277f0`): the twelve
 //! enchant slots in order, an empty socket where a slot 2..=4 the item has holds no gem, then the
-//! socket bonus, green when every gem fits its socket.
+//! socket bonus, green when every gem fits its socket. A use enchant prints no line here: its
+//! "Use:" line follows the template's spell lines (`0x62c5f3`).
 
 use mlua::{Lua, Table};
 
-use crate::script::tooltip::{add_texture, append_line};
+use crate::script::tooltip::{add_texture, append_line, two_unit_text};
 use crate::script::ItemTemplateView;
 use crate::strings::{fill, Arg};
 
@@ -219,7 +220,7 @@ pub(super) fn socket_lines(
     v: &ItemTemplateView,
     inst: &ItemInstance,
     get: &dyn Fn(&str) -> Option<String>,
-) -> mlua::Result<()> {
+) -> mlua::Result<Option<crate::script::EnchantView>> {
     // The worn gems a condition counts, the inspected wearer's for their item, and the player's
     // level and skills the requirements read.
     let (counts, req) = {
@@ -258,6 +259,8 @@ pub(super) fn socket_lines(
         .map_or(0, |e| e.prismatic_sockets as usize);
     let sockets = v.socket_colors.iter().filter(|&&c| c != 0).count() + prismatic;
     let mut all_match = true;
+    // The use enchant the walk keeps for later, the last in slot order (`0x629776`-`0x6297e1`).
+    let mut use_enchant = None;
     let preview = inst.socket_preview.as_ref();
     for slot in 0..ENCHANT_SLOTS {
         let socket = slot.checked_sub(2).filter(|&s| s <= 2).map(usize::from);
@@ -341,6 +344,10 @@ pub(super) fn socket_lines(
                 all_match = false;
             }
         }
+        if e.use_line {
+            use_enchant = Some(e.clone());
+            continue;
+        }
         // A temporary enchant's countdown replaces its name, in the same line and colour; the
         // time is `SMSG_ITEM_ENCHANT_TIME_UPDATE`'s.
         let mut text = match e.remaining_ms {
@@ -366,7 +373,7 @@ pub(super) fn socket_lines(
             let color = match (s_ok && l_ok, e.negative) {
                 (false, _) => RED,
                 (true, false) => GREEN,
-                (true, true) => ENCHANT_RED,
+                (true, true) => PURE_RED,
             };
             append_line(lua, this, (text, color), None, false)?;
             continue;
@@ -419,6 +426,55 @@ pub(super) fn socket_lines(
     if let (Some(bonus), Some(t)) = (&v.socket_bonus_name, get("ITEM_SOCKET_BONUS")) {
         let color = if all_match { GREEN } else { GRAY };
         append_line(lua, this, (fill(&t, &[Arg::S(bonus)]), color), None, false)?;
+    }
+    Ok(use_enchant)
+}
+
+/// A use enchant's "Use:" line with its spell's cooldown and its charges, green or red while its
+/// skill or level is short, then the red `ENCHANT_ITEM_*` lines (`0x62c5f3`-`0x62c94b`).
+pub(super) fn use_enchant_lines(
+    lua: &Lua,
+    this: &Table,
+    e: &crate::script::EnchantView,
+    req: &impl crate::script::ReqFields,
+    get: &dyn Fn(&str) -> Option<String>,
+) -> mlua::Result<()> {
+    let spell =
+        crate::script::read_live(|l| l.item_use_line(e.use_spell, &|k: &str| get(k))).flatten();
+    let (Some(spell), Some(prefix)) = (spell, get("ITEM_SPELL_TRIGGER_ONUSE")) else {
+        return Ok(());
+    };
+    let mut text = format!("{prefix} {}", spell.text);
+    if spell.cooldown_ms > 0 {
+        if let Some(cd) = two_unit_text(spell.cooldown_ms, "ITEM_COOLDOWN_TOTAL", get) {
+            text = format!("{text} {cd}");
+        }
+    }
+    // The signed low half of the charges (`0x6297b2`); 0 and -1 add nothing (`0x62c774`).
+    let charges = e.charges as u16 as i16;
+    if !matches!(charges, 0 | -1) {
+        if let Some(charges) = charges_phrase(u32::from(charges.unsigned_abs()), get) {
+            text.push_str(&format!(" ({charges})"));
+        }
+    }
+    let r = e.requirement.as_ref();
+    let skill_ok = r.is_none_or(|r| {
+        r.skill == 0 || req.skill(r.skill).is_some_and(|have| have >= r.skill_rank)
+    });
+    let level_ok = r.is_none_or(|r| r.min_level <= req.level());
+    let color = if skill_ok && level_ok { GREEN } else { RED };
+    append_line(lua, this, (text, color), None, true)?;
+    let Some(r) = r else {
+        return Ok(());
+    };
+    if !skill_ok && r.skill != 0 {
+        requirement_line(lua, this, r, "ENCHANT_ITEM", get)?;
+    }
+    if !level_ok {
+        if let Some(t) = get("ENCHANT_ITEM_REQ_LEVEL") {
+            let line = fill(&t, &[Arg::D(i64::from(r.min_level))]);
+            append_line(lua, this, (line, RED), None, false)?;
+        }
     }
     Ok(())
 }

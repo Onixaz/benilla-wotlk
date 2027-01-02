@@ -34,7 +34,7 @@ fn route_spell_kit_sounds(
     mut events: MessageReader<SpellKitSound>,
     mut list_clears: MessageReader<UnitEffectClear>,
     mut kit_clears: MessageReader<KitEffectClear>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     visuals: Option<Res<SpellVisuals>>,
     transforms: Query<&Transform, Without<Camera3d>>,
     movers: Query<Entity, With<ActiveMover>>,
@@ -110,7 +110,7 @@ fn end_flight_loops(out: &mut SoundOutput, c: &KitEffectClear) {
 fn end_unit_loops(
     out: &mut SoundOutput,
     c: &UnitEffectClear,
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
 ) {
     stop_spell_loops(out, c.entity, |l| {
         l.hold != LoopHold::Area && c.mode.ends(spells, l.spell_id)
@@ -1188,7 +1188,7 @@ mod tests {
     fn our_own_advanced_kit_sound_has_no_position() {
         let mut rig = advanced_rig(advanced::USAGE_ONCE);
         rig.world
-            .insert_resource(crate::windows::action::Spells::empty_for_tests());
+            .insert_resource(crate::frames::action::Spells::empty_for_tests());
         rig.world.insert_resource(visuals(Some(10)));
         let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
         let once = SpellKitSound::Play {
@@ -1220,7 +1220,7 @@ mod tests {
         for (visuals, listed) in [(visuals(Some(10)), 0), (visuals(None), 1)] {
             let mut rig = advanced_rig(advanced::USAGE_LOOP);
             rig.world
-                .insert_resource(crate::windows::action::Spells::empty_for_tests());
+                .insert_resource(crate::frames::action::Spells::empty_for_tests());
             rig.world.insert_resource(visuals);
             rig.world.resource_mut::<SoundConfig>().music_suppressed = true;
             let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
@@ -1433,11 +1433,11 @@ mod tests {
             visual,
             ..Default::default()
         };
-        world.insert_resource(crate::windows::action::Spells {
+        world.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [FREE, IN_PLACE].map(|id| (id, display(id))).into(),
             ),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         world.init_resource::<Messages<SpellKitSound>>();
         world.init_resource::<Messages<UnitEffectClear>>();

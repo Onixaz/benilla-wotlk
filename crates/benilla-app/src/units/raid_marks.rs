@@ -21,10 +21,10 @@
 
 use bevy::prelude::*;
 
+use crate::frames::party::GroupState;
 use crate::units::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::units::nameplates::{height_scale, Nameplates};
 use crate::units::vplates::VPlates;
-use crate::windows::party::GroupState;
 use benilla_session::net::GuidIndex;
 use benilla_world::view::WorldCamera;
 

@@ -62,7 +62,7 @@ pub(crate) fn from_env() -> Option<ProbePitch> {
 pub(crate) fn drive_probe_pitch(
     probe: Res<ProbePitch>,
     time: ProbeClock,
-    clock: crate::host::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
     mut player: ResMut<Player>,
     self_player: Query<(), With<benilla_session::net::SelfPlayer>>,
     mut announced: Local<Option<f32>>,

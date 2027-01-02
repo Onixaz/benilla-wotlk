@@ -36,7 +36,7 @@ fn on_time_sync_req(
     self_guid: Res<SelfGuid>,
     index: Res<GuidIndex>,
     commands: Res<NetCommands>,
-    clock: crate::host::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
     player: Option<ResMut<Player>>,
     mut arrivals: ResMut<benilla_session::net::ForcedMoveArrivals>,
 ) {
@@ -82,7 +82,7 @@ fn on_set_collision_height(
     In(ev): In<SessionEvent>,
     player: Option<ResMut<Player>>,
     mut arrivals: ResMut<benilla_session::net::ForcedMoveArrivals>,
-    clock: crate::host::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
     mut commands: Commands,
 ) {
     let SessionEvent::MoveSetCollisionHeight {

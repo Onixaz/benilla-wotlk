@@ -32,9 +32,9 @@ fn app() -> (App, Receiver<ClientCommand>) {
         .init_resource::<ServerWallClock>()
         .init_resource::<GuidIndex>()
         .init_resource::<benilla_session::net::PlayedClock>()
-        .init_resource::<crate::windows::pet::PetBar>()
-        .init_resource::<crate::windows::pet::possess::PossessSpell>()
-        .init_resource::<crate::windows::pet::possess::WorldEntryPetStep>()
+        .init_resource::<crate::frames::pet::PetBar>()
+        .init_resource::<crate::frames::pet::possess::PossessSpell>()
+        .init_resource::<crate::frames::pet::possess::WorldEntryPetStep>()
         .init_resource::<crate::ui_host::script::live::UiEvents>()
         .add_message::<EnteredWorldMessage>()
         .add_systems(Update, super::tag_self_player);
@@ -161,19 +161,19 @@ fn a_create_before_the_ui_asks_its_pets_bar_once() {
     use benilla_protocol::field::FIELD_UNIT_SUMMON;
     let (mut app, rx) = app();
     app.world_mut()
-        .resource_mut::<crate::windows::pet::PetBar>()
+        .resource_mut::<crate::frames::pet::PetBar>()
         .spells
         .pet_guid = 0x2A;
     log_in(&mut app);
     create_with(&mut app, &[(FIELD_UNIT_SUMMON, 0x2A)]);
     assert!(!app
         .world()
-        .resource::<crate::windows::pet::PetBar>()
+        .resource::<crate::frames::pet::PetBar>()
         .has_bar());
     let mut want = the_sends();
     want.push("RequestPetInfo".into());
     assert_eq!(sent(&rx), want);
-    crate::windows::pet::possess::world_entry_step(app.world_mut());
+    crate::frames::pet::possess::world_entry_step(app.world_mut());
     assert_eq!(sent(&rx), Vec::<String>::new(), "spent at the create");
     app.update();
     assert_eq!(sent(&rx), Vec::<String>::new());
@@ -196,7 +196,7 @@ fn the_entrys_pet_step_asks_after_its_clear() {
     use benilla_protocol::field::FIELD_UNIT_SUMMON;
     let (mut app, rx) = app();
     app.world_mut()
-        .resource_mut::<crate::windows::pet::PetBar>()
+        .resource_mut::<crate::frames::pet::PetBar>()
         .spells
         .pet_guid = 0x2A;
     let me = app
@@ -211,11 +211,11 @@ fn the_entrys_pet_step_asks_after_its_clear() {
         ))
         .id();
     app.world_mut().resource_mut::<GuidIndex>().0.insert(ME, me);
-    crate::windows::pet::possess::world_entry_step(app.world_mut());
+    crate::frames::pet::possess::world_entry_step(app.world_mut());
     assert_eq!(sent(&rx), vec!["RequestPetInfo".to_string()]);
     assert!(!app
         .world()
-        .resource::<crate::windows::pet::PetBar>()
+        .resource::<crate::frames::pet::PetBar>()
         .has_bar());
 }
 
@@ -230,10 +230,10 @@ fn a_create_with_the_ui_up_sends_the_entrys_parts_in_their_order() {
     app.insert_resource(State::new(
         benilla_session::char_select::ClientState::InWorld,
     ))
-    .init_resource::<crate::windows::mail::MailPending>()
-    .init_resource::<crate::windows::battlefield::Battlefield>()
-    .init_resource::<crate::windows::battlefield::StatusRequestOwed>()
-    .init_resource::<crate::windows::battlefield::BattlefieldQueue>();
+    .init_resource::<crate::frames::mail::MailPending>()
+    .init_resource::<crate::frames::battlefield::Battlefield>()
+    .init_resource::<crate::frames::battlefield::StatusRequestOwed>()
+    .init_resource::<crate::frames::battlefield::BattlefieldQueue>();
     log_in(&mut app);
     create_with(&mut app, &[(FIELD_UNIT_SUMMON, 0x2A)]);
     let sends = sent(&rx);

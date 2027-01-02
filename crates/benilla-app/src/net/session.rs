@@ -331,15 +331,15 @@ pub(crate) fn control_flag_half(
             {
                 crate::net::handlers::step(
                     world,
-                    crate::windows::transfer::cancel_player_spells,
+                    crate::frames::transfer::cancel_player_spells,
                     (),
                 );
             }
         });
         ui.fire("PLAYER_CONTROL_LOST", Vec::new());
     }
-    ui.world(crate::windows::action::usable_cache::step(
-        crate::windows::action::usable_cache::Pass::Full,
+    ui.world(crate::frames::action::usable_cache::step(
+        crate::frames::action::usable_cache::Pass::Full,
     ));
 }
 
@@ -426,28 +426,28 @@ pub(crate) fn run_new_world_load(world: &mut World) {
 /// The new world's load (`0x403b70`), on a port and a changed-map login verify alike: the targeting stop (`0x403b9d`), the barber shop's close (`0x403ba2`), then the object manager's teardown (`0x403ba7`), whose destroy of our player leaves the UI's world, ahead of the despawns, its rebuild for the new map (`0x403bf9`), the close of every roll (`0x403c03`), then the LFG slot check (`0x403c08`); only the ack waits on the port (`0x403c9c`).
 fn load_new_world(world: &mut World, ev: SessionEvent) {
     // The session's in-game clear, which cancels a logout still pending (`0x403b82` -> `0x6b1840`).
-    crate::windows::logout::set_in_game(world, false);
+    crate::frames::logout::set_in_game(world, false);
     crate::ui_host::script::live::fire_handler_events(world);
     crate::spell::targeting::stop_targeting_in_world(world);
-    crate::windows::barber::world_left(world);
+    crate::frames::barber::world_left(world);
     // The close's `BARBER_SHOP_CLOSE` at its step, ahead of the destroy's regen (`0x403ba2` before `0x403ba7`).
     crate::ui_host::script::live::fire_handler_events(world);
-    crate::windows::unit::destroy_active_player(world);
+    crate::frames::unit::destroy_active_player(world);
     // The screen effect, the weather and its kit clear (`0x403bb7`, `0x403be2`, `0x403be9`).
     crate::sound::clear_for_new_world(world);
     benilla_world::weather::WeatherState::reset_in_world(world);
     if let SessionEvent::Worldport { map_id, .. } = ev {
         // The rebuild (`0x403bf9` -> `0x4d7750`): the UI's map latched and written, then the object manager's (`0x4d77d2`).
-        crate::windows::instance::load_map(world, map_id);
+        crate::frames::instance::load_map(world, map_id);
         world.get_resource_or_init::<LoadedMap>().0 = Some(map_id);
     }
     crate::ui_host::script::live::fire_handler_events(world);
     if let Err(e) = world.run_system_cached_with(unload_world, ev) {
         error!("net: the worldport's load did not run: {e}");
     }
-    crate::windows::loot_roll::close_all_rolls(world);
+    crate::frames::loot_roll::close_all_rolls(world);
     crate::ui_host::script::live::fire_handler_events(world);
-    crate::windows::lfg::check_clear_lfg_slot(world);
+    crate::frames::lfg::check_clear_lfg_slot(world);
 }
 
 /// The teardown's object side: every streamed object purged, the destination handed on.
@@ -455,7 +455,7 @@ fn unload_world(
     In(ev): In<SessionEvent>,
     mut e: Edges,
     mut b: Bridge,
-    mut group: ResMut<crate::windows::party::GroupState>,
+    mut group: ResMut<crate::frames::party::GroupState>,
 ) {
     if let SessionEvent::Worldport {
         map_id,
@@ -466,7 +466,7 @@ fn unload_world(
     {
         // Every streamed roster member is about to be purged; the reference deactivates each.
         // A party slot's disable queues `PARTY_MEMBER_DISABLE` (`0x52c82c`).
-        if crate::windows::party::net::roster_deactivated(
+        if crate::frames::party::net::roster_deactivated(
             &mut group, &b.index, &b.stores, &b.auras, &b.net,
         ) {
             b.commands.queue(|world: &mut World| {
@@ -490,7 +490,7 @@ fn unload_world(
 fn on_transfer(
     In(ev): In<SessionEvent>,
     mut e: Edges,
-    mut cover: crate::glue::loading_screen::TransferRaise,
+    mut cover: crate::ui_host::loading_screen::TransferRaise,
 ) {
     match ev {
         SessionEvent::TransferPending {
@@ -540,7 +540,7 @@ fn on_clock(In(ev): In<SessionEvent>, mut b: Bridge) {
 /// `SMSG_SET_FORCED_REACTIONS` (`0x5d15d0`): the list replaced, then every reaction re-read
 /// (`0x71f8f0`), which the reaction readers do off this resource's change, our own update's
 /// questgiver sweep (`0x71f94b`) with our player held (`0x5d15d0`). The reputation pane's handlers
-/// are `crate::windows::reputation`'s.
+/// are `crate::frames::reputation`'s.
 fn on_reputations(
     In(ev): In<SessionEvent>,
     mut b: Bridge,
@@ -680,14 +680,14 @@ fn connected(
 /// while set (`0x6b2183`-`0x6b218e`, before `0x6b21b0`).
 fn on_logout_head(In(ev): In<SessionEvent>, world: &mut World) {
     if let SessionEvent::LoggedOut = ev {
-        crate::windows::logout::leave_game_head(world);
+        crate::frames::logout::leave_game_head(world);
     }
 }
 
 /// `SMSG_LOGOUT_COMPLETE`'s tail, after the game's destroy (`0x6b21bf`, `0x6b21cb`).
 fn on_logout_tail(In(ev): In<SessionEvent>, world: &mut World) {
     if let SessionEvent::LoggedOut = ev {
-        crate::windows::logout::logout_complete_tail(world);
+        crate::frames::logout::logout_complete_tail(world);
     }
 }
 
@@ -695,7 +695,7 @@ fn on_logout_tail(In(ev): In<SessionEvent>, world: &mut World) {
 fn on_login_refused(In(ev): In<SessionEvent>, world: &mut World) {
     if let SessionEvent::CharacterLoginFailed { result } = ev {
         warn!("net: character login refused (result {result:#04x})");
-        crate::windows::logout::leave_game_head(world);
+        crate::frames::logout::leave_game_head(world);
         crate::game_destroy::destroy_game(world, GameEnd::LoginRefused(result));
         leave_link(world);
     }
@@ -844,7 +844,7 @@ fn transfer_pending(
     info
 }
 
-/// `SMSG_TRANSFER_ABORTED`: clears the latch; [`crate::windows::transfer`] shows the refusal.
+/// `SMSG_TRANSFER_ABORTED`: clears the latch; [`crate::frames::transfer`] shows the refusal.
 fn transfer_aborted(map: u32, reason: u8, pending: &mut PendingTransfer) {
     warn!("net: transfer to map {map} aborted (reason {reason})");
     pending.0 = None;
@@ -880,8 +880,8 @@ fn worldport(
     // (`0x7351c8`).
     commands.queue(move |world: &mut World| {
         for guid in disabled {
-            crate::windows::threat::unit_disabled(world, guid);
-            crate::windows::totem::unit_disabled(world, guid);
+            crate::frames::threat::unit_disabled(world, guid);
+            crate::frames::totem::unit_disabled(world, guid);
             crate::units::vehicle::mover_disabled(world, guid);
             crate::units::vehicle::unlist(world, guid);
             crate::game_world::outdoor_pvp::object_disabled(world, guid);
@@ -1324,10 +1324,10 @@ mod teardown_tests {
     /// An unattended run's lost link keeps the avatar for the reconnect, and its reason.
     #[test]
     fn a_reconnectable_loss_keeps_the_avatar_and_its_reason() {
-        let _lock = crate::host::local_state::test_env::ENV_LOCK
+        let _lock = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _decl = crate::host::local_state::test_env::EnvGuard::set("WOW_UNATTENDED", "1");
+        let _decl = crate::runtime::local_state::test_env::EnvGuard::set("WOW_UNATTENDED", "1");
         let (guid, reason, avatar) = teardown(benilla_protocol::SessionEnd::Lost);
         assert_eq!(guid, Some(7));
         assert!(reason.is_some());

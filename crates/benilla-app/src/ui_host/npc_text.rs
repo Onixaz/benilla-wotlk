@@ -74,11 +74,11 @@ impl Subject {
             Found::Player { traits, .. } => traits.map(|t| (t.0, t.1))?,
         };
         // The reference reads the rows at the client's locale column; we read
-        // [`crate::windows::unit`]'s.
+        // [`crate::frames::unit`]'s.
         let row = if matches!(token, 'R' | 'r') {
-            crate::windows::unit::race_names(race)
+            crate::runtime::locale_names::race_names(race)
         } else {
-            crate::windows::unit::class_names(class)
+            crate::runtime::locale_names::class_names(class)
         };
         let (word, _) = row?;
         Some(if token.is_ascii_lowercase() {
