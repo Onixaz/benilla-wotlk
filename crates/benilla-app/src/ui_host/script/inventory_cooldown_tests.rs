@@ -194,6 +194,19 @@ impl Rig {
             .insert(ObjectStore(player_fields(ME, slot, item)));
     }
 
+    /// The pending-bind tables that a move or an equip step reads, for the tests that place items.
+    pub(super) fn ready_moves(&mut self) {
+        self.app
+            .init_resource::<crate::frames::bind_confirm::PendingEquips>()
+            .init_resource::<crate::frames::bind_confirm::PendingBindOnUse>();
+    }
+
+    /// A banker set, as the bank window's open sets it (`0xbeb9a0`).
+    pub(super) fn open_bank(&mut self) {
+        self.app
+            .insert_non_send_resource(crate::frames::bank::BankOpen { banker: Some(0x30) });
+    }
+
     fn target(&mut self, guid: u64) {
         let entity = self
             .app

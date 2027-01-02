@@ -1405,8 +1405,8 @@ mod tests {
         );
     }
 
-    /// Each input alone moves the costs read at the call; a bank item is priced but left out of the
-    /// total (`0x585990`).
+    /// Each input alone moves the costs read at the call; a bank item is left out of the total
+    /// (`0x585990`).
     #[test]
     fn each_input_alone_moves_the_costs_read_at_the_call() {
         use benilla_protocol::field::{FIELD_PLAYER_INV_SLOT_HEAD, FIELD_UNIT_FLAGS};
@@ -1431,14 +1431,13 @@ mod tests {
             let mut store = app.world_mut().get_mut::<ObjectStore>(e).unwrap();
             store.0.merge(ObjectFields::from_pairs(pairs));
         };
-        // (worn, backpack, bank, `GetRepairAllCost`) after one frame.
+        // (worn, backpack, `GetRepairAllCost`) after one frame.
         let frame = |app: &mut App| {
             crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
-                s.eval::<(i64, i64, i64, i64)>(
+                s.eval::<(i64, i64, i64)>(
                     r#"local _, _, worn = TT:SetInventoryItem("player", 16)
                        local _, carried = TT:SetBagItem(0, 1)
-                       local _, banked = TT:SetBagItem(-1, 1)
-                       return worn, carried, banked, (GetRepairAllCost())"#,
+                       return worn, carried, (GetRepairAllCost())"#,
                 )
                 .unwrap()
             })
@@ -1455,43 +1454,31 @@ mod tests {
         let moved =
             |from: u16, to: u16| [(from, 0), (from + 1, 0), (to, SWORD as u32), (to + 1, hi)];
 
-        assert_eq!(frame(&mut app), (0, 0, 0, 0), "no tables, no prices");
+        assert_eq!(frame(&mut app), (0, 0, 0), "no tables, no prices");
         // 1 copper a point: 40 points cost 40.
         app.insert_resource(tables);
-        assert_eq!(frame(&mut app), (40, 0, 0, 40), "the tables arrive");
+        assert_eq!(frame(&mut app), (40, 0, 40), "the tables arrive");
         let sword = entity(&app, SWORD);
         write(&mut app, sword, &[(ITEM_DURABILITY, 55)]);
-        assert_eq!(
-            frame(&mut app),
-            (20, 0, 0, 20),
-            "a repair's write: 20 points"
-        );
+        assert_eq!(frame(&mut app), (20, 0, 20), "a repair's write: 20 points");
         write(&mut app, me, &moved(main_hand, bank_1));
-        assert_eq!(
-            frame(&mut app),
-            (0, 0, 20, 0),
-            "banked: priced, not in the total"
-        );
+        assert_eq!(frame(&mut app), (0, 0, 0), "banked: not in the total");
         write(&mut app, me, &moved(bank_1, backpack_1));
-        assert_eq!(frame(&mut app), (0, 20, 0, 20), "the sword in the backpack");
+        assert_eq!(frame(&mut app), (0, 20, 20), "the sword in the backpack");
         write(&mut app, vendor, &[(FIELD_UNIT_FLAGS, 0)]);
         assert_eq!(
             frame(&mut app),
-            (0, 20, 0, 20),
+            (0, 20, 20),
             "the vendor's flags moved: the same price"
         );
         app.world_mut().resource_mut::<MerchantOpen>().clear();
-        assert_eq!(
-            frame(&mut app),
-            (0, 20, 0, 0),
-            "the repairer gone: no total"
-        );
+        assert_eq!(frame(&mut app), (0, 20, 0), "the repairer gone: no total");
         app.world_mut()
             .resource_mut::<Items>()
             .insert_template(SWORD_ENTRY, None);
         assert_eq!(
             frame(&mut app),
-            (0, 0, 0, 0),
+            (0, 0, 0),
             "an unknown template prices nothing"
         );
     }
