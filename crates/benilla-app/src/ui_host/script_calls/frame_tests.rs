@@ -5090,11 +5090,23 @@ fn an_end_refund_yes_against_its_next_line() {
 /// refused above it (`0x80d6d1`) and asks nothing.
 #[test]
 fn an_imbue_on_a_tradeable_weapon_against_its_next_line() {
-    imbue_asks(0x8, true);
-    imbue_asks(0x4_0008, false);
+    imbue_asks(0x8, 0x101, 0, true);
+    imbue_asks(0x4_0008, 0x101, 0, false);
 }
 
-fn imbue_asks(unit_flags: u32, asks: bool) {
+/// A binding enchant does not end the window the imbue asks about (`0x80caac` calls `0x708b40`),
+/// and it binds an item that has no bound flag (`0x708520`).
+#[test]
+fn an_imbue_on_a_weapon_bound_by_an_enchant_in_its_window_asks() {
+    imbue_asks(0x8, 0x101, BINDING, true);
+    imbue_asks(0x8, 0x100, BINDING, true);
+    imbue_asks(0x8, 0x100, 0, false);
+}
+
+/// A synthetic `SpellItemEnchantment` row that binds.
+const BINDING: u32 = 11;
+
+fn imbue_asks(unit_flags: u32, item_flags: u32, enchant: u32, asks: bool) {
     const WEAPON_GUID: u64 = 0x4000_0000_0000_0099;
     let mut rig = rig_or_skip!(&[Step::Tick]);
     let world = rig.app.world_mut();
@@ -5103,8 +5115,9 @@ fn imbue_asks(unit_flags: u32, asks: bool) {
             Guid(WEAPON_GUID),
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_OBJECT_ENTRY, WATER),
-                // Bound (`0x1`) and still tradeable (`0x100`), ours, made now.
-                (benilla_protocol::field::FIELD_ITEM_FLAGS, 0x101),
+                // Bound (`0x1`), still tradeable (`0x100`), ours, made now.
+                (benilla_protocol::field::FIELD_ITEM_FLAGS, item_flags),
+                (benilla_protocol::field::FIELD_ITEM_ENCHANTMENT_1_1, enchant),
                 (benilla_protocol::field::FIELD_ITEM_OWNER, ME as u32),
                 (benilla_protocol::field::FIELD_ITEM_OWNER + 1, 0),
             ])),
@@ -5126,6 +5139,14 @@ fn imbue_asks(unit_flags: u32, asks: bool) {
             (main_hand, WEAPON_GUID as u32),
             (main_hand + 1, (WEAPON_GUID >> 32) as u32),
         ])));
+    world.insert_resource(crate::items::Enchants(
+        benilla_formats::EnchantCatalog::from_rows(
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::from([(BINDING, 0x1)]),
+        ),
+        Default::default(),
+    ));
     // Bolt as Rockbiter's shape: the item word and the main-hand attribute (`Attributes & 0x200`).
     world.insert_resource(crate::windows::action::Spells {
         catalog: SpellCatalog::from_displays(
@@ -5168,7 +5189,8 @@ fn imbue_asks(unit_flags: u32, asks: bool) {
         (
             asks.then(|| "spellenchant".into()),
             asks.then_some((BOLT, WEAPON_GUID)),
-            false
+            // Unasked and not stunned, the cast goes out.
+            !asks && unit_flags == 0x8
         )
     );
 }

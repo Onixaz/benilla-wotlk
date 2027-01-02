@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 
 use benilla_protocol::field::item_enchant_field;
-use benilla_protocol::messages::{ObjectFields, PurchaseCost, RefundRecord};
+use benilla_protocol::messages::{ItemInfo, ObjectFields, PurchaseCost, RefundRecord};
 use benilla_protocol::{SessionEvent, SessionEventKind as K};
 use benilla_ui::script::{RefundView, UiScript};
 use benilla_ui::strings::Arg;
@@ -78,16 +78,29 @@ fn window_open(stamp: u32, played_now: i64) -> bool {
     i64::from(stamp) - played_now + 7200 > 0
 }
 
-/// Bound but still tradeable (`0x709550`, `0x708b40`): bound by its flag, the player's own, flagged
-/// `0x100`, with no binding enchant, and its trade window open.
-pub(crate) fn bound_tradeable(
+/// Bound but still tradeable as the tooltip and a weapon imbue ask it (`0x708520` and not
+/// `0x708b40`): a binding enchant does not end the window.
+pub(crate) fn window_tradeable(
     fields: &ObjectFields,
     me: Option<u64>,
+    template: Option<&ItemInfo>,
     enchants: Option<&crate::items::Enchants>,
     played_now: i64,
 ) -> bool {
-    fields.item_flags().is_some_and(|f| f & 1 != 0)
-        && trade_stamp(fields, me, enchants).is_some_and(|s| window_open(s, played_now))
+    trade_stamp(fields, me, template, enchants).is_some_and(|s| window_open(s, played_now))
+}
+
+/// Bound but still tradeable as a spell's item click asks it (`0x708520` and not `0x709550`): a
+/// binding enchant ends the window (`0x70955e`).
+pub(crate) fn bound_tradeable(
+    fields: &ObjectFields,
+    me: Option<u64>,
+    template: Option<&ItemInfo>,
+    enchants: Option<&crate::items::Enchants>,
+    played_now: i64,
+) -> bool {
+    !crate::items::binding_enchant(fields, template, enchants)
+        && window_tradeable(fields, me, template, enchants, played_now)
 }
 
 /// A weapon imbue held at the trade-window confirm (`0x80cafe`): the spell and the bound item it
@@ -248,22 +261,18 @@ pub(crate) fn send_refund(world: &mut World, item: u64) {
     }
 }
 
-/// A bound item's trade-window stamp (`0x708b40`): the player's own, flagged `0x100`, with no
-/// binding enchant.
+/// A bound item's trade-window stamp: bound by its flag or a binding enchant (`0x708520`), the
+/// player's own and flagged `0x100` (`0x708b66`-`0x708ba3`).
 pub(crate) fn trade_stamp(
     fields: &ObjectFields,
     me: Option<u64>,
+    template: Option<&ItemInfo>,
     enchants: Option<&crate::items::Enchants>,
 ) -> Option<u32> {
     let flags = fields.item_flags()?;
-    if flags & ITEM_FIELD_FLAG_BOP_TRADEABLE == 0 || fields.item_owner() != me {
-        return None;
-    }
-    let enchant_binds = (0..12u8).any(|slot| {
-        crate::items::live_enchant(fields, slot, enchants)
-            .is_some_and(|id| crate::items::binds(id, enchants))
-    });
-    (!enchant_binds).then(|| fields.item_create_played_time().unwrap_or(0))
+    let bound = flags & 1 != 0 || crate::items::binding_enchant(fields, template, enchants);
+    (bound && flags & ITEM_FIELD_FLAG_BOP_TRADEABLE != 0 && fields.item_owner() == me)
+        .then(|| fields.item_create_played_time().unwrap_or(0))
 }
 
 fn view_of(r: &RefundRecord) -> RefundView {
@@ -397,6 +406,7 @@ fn refund_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::items::Enchants;
 
     /// A refund's lines over a VM holding the enUS templates.
     fn lines(script: &UiScript, money: u32) -> Vec<String> {
@@ -436,5 +446,193 @@ mod tests {
         );
         assert_eq!(lines(&script, 0x8000_0000), ["Refunded:"]);
         assert_eq!(lines(&script, u32::MAX), ["Refunded:"]);
+    }
+
+    const ME: u64 = 1;
+    const ITEM: u64 = 2;
+    const ENTRY: u32 = 3;
+    /// A synthetic `SpellItemEnchantment` row that binds.
+    const BINDING: u32 = 11;
+    /// The played clock's seconds, and a create stamp inside the window.
+    const NOW: i64 = 10_000;
+    const FRESH: u32 = 10_000;
+
+    fn enchants() -> Enchants {
+        Enchants(
+            benilla_formats::EnchantCatalog::from_rows(
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::from([(BINDING, 0x1)]),
+            ),
+            Default::default(),
+        )
+    }
+
+    /// `owner`'s item with these flags and slot 0 enchant, made at played second `made`.
+    fn item(flags: u32, enchant: u32, owner: u64, made: u32) -> ObjectFields {
+        use benilla_protocol::field as f;
+        ObjectFields::from_pairs(&[
+            (f::FIELD_OBJECT_ENTRY, ENTRY),
+            (f::FIELD_ITEM_FLAGS, flags),
+            (f::FIELD_ITEM_ENCHANTMENT_1_1, enchant),
+            (f::FIELD_ITEM_OWNER, owner as u32),
+            (f::FIELD_ITEM_OWNER + 1, 0),
+            (f::FIELD_ITEM_CREATE_PLAYED_TIME, made),
+        ])
+    }
+
+    fn template(flags: u32) -> ItemInfo {
+        let mut t = crate::items::test_template("Gear");
+        t.flags = flags;
+        t
+    }
+
+    /// `(0x708520 && !0x708b40, 0x708520 && !0x709550)`.
+    fn tradeable(fields: &ObjectFields, template_flags: u32) -> (bool, bool) {
+        let (t, cat) = (template(template_flags), enchants());
+        let (me, t, cat) = (Some(ME), Some(&t), Some(&cat));
+        (
+            window_tradeable(fields, me, t, cat, NOW),
+            bound_tradeable(fields, me, t, cat, NOW),
+        )
+    }
+
+    #[test]
+    fn a_binding_enchant_ends_the_window_for_the_item_click_alone() {
+        assert_eq!(
+            tradeable(&item(0x101, BINDING, ME, FRESH), 0),
+            (true, false)
+        );
+        assert_eq!(
+            tradeable(&item(0x100, BINDING, ME, FRESH), 0),
+            (true, false)
+        );
+        assert_eq!(tradeable(&item(0x101, 0, ME, FRESH), 0), (true, true));
+        assert_eq!(tradeable(&item(0x100, 0, ME, FRESH), 0), (false, false));
+    }
+
+    /// `0x7073f7`-`0x7073fe`: the scan answers no for a template flagged `0x2000`, so its enchant
+    /// neither binds the item nor ends a window.
+    #[test]
+    fn the_binding_enchant_scan_skips_a_template_flagged_0x2000() {
+        let (t, cat) = (template(0x2000), enchants());
+        let fields = item(0x101, BINDING, ME, FRESH);
+        assert!(!crate::items::binding_enchant(
+            &fields,
+            Some(&t),
+            Some(&cat)
+        ));
+        assert!(crate::items::binding_enchant(&fields, None, Some(&cat)));
+        assert_eq!(tradeable(&fields, 0x2000), (true, true));
+        assert_eq!(
+            tradeable(&item(0x100, BINDING, ME, FRESH), 0x2000),
+            (false, false)
+        );
+    }
+
+    /// The tooltip's line and `GetSocketItemBoundTradeable()` for a worn item, over the live view.
+    fn asked(fields: ObjectFields) -> (Vec<String>, bool) {
+        let mut app = App::new();
+        app.init_resource::<Items>()
+            .init_resource::<GuidIndex>()
+            .insert_resource(enchants())
+            .insert_resource(benilla_session::net::SelfGuid(Some(ME)))
+            .insert_resource(benilla_session::net::PlayedClock(Some((
+                NOW as u32,
+                std::time::Instant::now(),
+            ))));
+        let world = app.world_mut();
+        let me = world
+            .spawn((
+                benilla_session::net::Guid(ME),
+                ObjectStore(ObjectFields::default()),
+                benilla_session::net::SelfPlayer,
+            ))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(ME, me);
+        let already_bound = crate::items::already_bound(&fields, Some(&enchants()));
+        crate::items::test_spawn_item(world, ITEM, fields, false);
+        // The socket window opens only on an item with a socket.
+        let mut socketed = template(0);
+        socketed.socket_colors = [2, 0, 0];
+        world
+            .resource_mut::<Items>()
+            .insert_template(ENTRY, Some(socketed));
+
+        let mut script = UiScript::new().unwrap();
+        script.set_item_template(
+            ENTRY,
+            benilla_ui::script::ItemTemplateView {
+                name: "Gear".into(),
+                ..Default::default()
+            },
+        );
+        let mut slots = benilla_ui::script::InventorySlots::default();
+        slots[1] = Some(benilla_ui::script::InvSlotView {
+            item_id: ENTRY,
+            guid: ITEM,
+            count: 1,
+            already_bound,
+            ..Default::default()
+        });
+        script.set_inventory_slots(slots);
+        script
+            .run(
+                r#"BIND_TRADE_TIME_REMAINING = "trade %s"
+                   INT_SPELL_DURATION_HOURS = "%d hours"
+                   INT_SPELL_DURATION_MIN = "%d min"
+                   INT_SPELL_DURATION_SEC = "%d sec""#,
+            )
+            .unwrap();
+        app.insert_non_send_resource(script);
+        let (lines, socket) = crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
+            s.eval::<(String, Option<i64>)>(
+                r#"local tt = CreateFrame("GameTooltip", "TT")
+                   tt:SetOwner(CreateFrame("Frame"), "ANCHOR_NONE")
+                   tt:SetInventoryItem("player", 1)
+                   local lines = {}
+                   for i = 1, tt:NumLines() do lines[i] = getglobal("TTTextLeft" .. i):GetText() end
+                   SocketInventoryItem(1)
+                   return table.concat(lines, "\n"), GetSocketItemBoundTradeable()"#,
+            )
+            .unwrap()
+        })
+        .expect("the VM");
+        (lines.lines().map(String::from).collect(), socket.is_some())
+    }
+
+    /// `GetSocketItemBoundTradeable()` (`0x5c4970`) asks `0x709550`, so the enchant ends it.
+    #[test]
+    fn the_socket_window_still_counts_a_binding_enchant() {
+        assert!(asked(item(0x101, 0, ME, FRESH)).1);
+        assert!(!asked(item(0x101, BINDING, ME, FRESH)).1);
+        assert!(!asked(item(0x100, BINDING, ME, FRESH)).1);
+    }
+
+    fn trade_line(lines: &[String]) -> bool {
+        lines.iter().any(|l| l.starts_with("trade "))
+    }
+
+    /// `0x62d5a1`-`0x62d5b7`: the line shows for an item a binding enchant bound in its window.
+    #[test]
+    fn the_tooltip_shows_the_window_of_an_item_bound_by_an_enchant() {
+        for flags in [0x100, 0x101] {
+            let (lines, _) = asked(item(flags, BINDING, ME, FRESH));
+            assert!(trade_line(&lines), "{flags:#x}: {lines:?}");
+        }
+    }
+
+    /// No line once the window is over, on another player's item, or on a soulbound one without
+    /// the `0x100` flag.
+    #[test]
+    fn the_tooltip_has_no_window_line_outside_the_window() {
+        for fields in [
+            item(0x101, BINDING, ME, FRESH - 7200),
+            item(0x101, BINDING, 9, FRESH),
+            item(0x1, BINDING, ME, FRESH),
+        ] {
+            let (lines, _) = asked(fields);
+            assert!(!lines.is_empty() && !trade_line(&lines), "{lines:?}");
+        }
     }
 }

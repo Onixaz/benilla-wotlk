@@ -4127,10 +4127,13 @@ impl LiveState for LiveView<'_, '_> {
             .and_then(|&e| self.stores.get(e).ok())
             .map(|s| &s.0);
         let me = self.active_player();
-        Some(
-            fields
-                .and_then(|f| crate::windows::socket::trade_stamp(f, me, self.enchants.as_deref())),
-        )
+        Some(fields.and_then(|f| {
+            let template = f
+                .object_entry()
+                .zip(self.items.as_deref())
+                .and_then(|(entry, items)| items.template_cached(entry));
+            crate::windows::socket::trade_stamp(f, me, template, self.enchants.as_deref())
+        }))
     }
 
     fn ask_refund_record(&mut self, item: u64) {
