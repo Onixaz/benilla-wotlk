@@ -51,21 +51,105 @@ fn set_tex_coord_changes_extracted_uv() {
         "the affine form carries corners in screen winding, got {:?}",
         tex.content
     );
-    // A no-arg reset returns to the full texture.
-    s.run("t:SetTexCoord()").unwrap();
-    s.resolve();
-    let tex = s
-        .extract()
-        .into_iter()
-        .find(|q| matches!(&q.content, QuadContent::Texture { path: Some(p), .. } if p.contains("Foo")))
+}
+
+/// `0x48e170`: a bad count or a coordinate past ±10000 raises before anything is stored.
+#[test]
+fn set_tex_coord_refuses_a_bad_count_or_range_and_keeps_the_old_coords() {
+    let s = script();
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "TcrF")
+        Named = f:CreateTexture("TcrTex")
+        Anon = f:CreateTexture()
+
+        OLD4 = { 0.25, 0.75, 0.125, 0.875 }
+        function kept()
+            local got = { Named:GetTexCoord() }
+            local want = { 0.25, 0.125, 0.25, 0.875, 0.75, 0.125, 0.75, 0.875 }
+            for i = 1, 8 do
+                if got[i] ~= want[i] then return false end
+            end
+            return true
+        end
+        function refused(want, ...)
+            Named:SetTexCoord(unpack(OLD4))
+            local ok, err = pcall(Named.SetTexCoord, Named, ...)
+            assert(not ok, "accepted a call of " .. select('#', ...))
+            assert(string.find(tostring(err), want, 1, true), tostring(err))
+            assert(kept(), "a refusal changed the coords")
+        end
+        "#,
+    )
+    .unwrap();
+
+    // Both bounds pass, in every position of both forms.
+    s.run(
+        r#"
+        for _, n in ipairs({ 4, 8 }) do
+            for i = 1, n do
+                for _, v in ipairs({ 10000, -10000 }) do
+                    local a = { 0, 0, 0, 0, 0, 0, 0, 0 }
+                    a[i] = v
+                    Named:SetTexCoord(unpack(a, 1, n))
+                end
+            end
+        end
+        "#,
+    )
+    .unwrap();
+
+    s.run(
+        r#"
+        for _, n in ipairs({ 4, 8 }) do
+            for i = 1, n do
+                for _, v in ipairs({ 10001, -10001, math.huge, -math.huge, 0 / 0 }) do
+                    local a = { 0, 0, 0, 0, 0, 0, 0, 0 }
+                    a[i] = v
+                    refused("TexCoord out of range", unpack(a, 1, n))
+                end
+            end
+        end
+        "#,
+    )
+    .unwrap();
+
+    let usage = "Usage: TcrTex:SetTexCoord(minX, maxX, minY, maxY) or SetTexCoord(ULx, ULy, \
+                 LLx, LLy, URx, URy, LRx, LRy)";
+    s.run(&format!(
+        r#"
+        local usage = "{usage}"
+        refused(usage)
+        refused(usage, 0, 1, 0)
+        refused(usage, 0, 1, 0, 1, 0)
+        refused(usage, 0, 1, 0, 1, 0, 1, 0, 1, 0)
+        local ok, err = pcall(Anon.SetTexCoord, Anon)
+        assert(not ok and string.find(tostring(err), "Usage: <unnamed>:SetTexCoord(", 1, true))
+        "#
+    ))
+    .unwrap();
+
+    // Just past the bound: the 8-form and the 4-form's last argument compare the double, the
+    // 4-form's first three the float it rounds to.
+    s.run(
+        r#"
+        for i = 1, 8 do
+            local a = { 0, 0, 0, 0, 0, 0, 0, 0 }
+            a[i] = 10000.0001
+            refused("TexCoord out of range", unpack(a))
+        end
+        refused("TexCoord out of range", 0, 0, 0, 10000.0001)
+        Named:SetTexCoord(10000.0001, 10000.0001, 10000.0001, 0)
+        "#,
+    )
+    .unwrap();
+
+    // Each argument is a `lua_tonumber`: a numeric string counts, nil and a table are 0.
+    let got: (f32, f32, f32, f32, f32, f32) = s
+        .eval(r#"Named:SetTexCoord("0.5", {}, nil, nil); return Named:GetTexCoord()"#)
+        .map(|v: (f32, f32, f32, f32, f32, f32, f32, f32)| (v.0, v.1, v.2, v.3, v.4, v.5))
         .unwrap();
-    assert!(matches!(
-        &tex.content,
-        QuadContent::Texture {
-            tex_coords: None,
-            ..
-        }
-    ));
+    assert_eq!(got, (0.5, 0.0, 0.5, 0.0, 0.0, 0.0));
 }
 
 #[test]

@@ -330,3 +330,29 @@ fn the_damage_text_font_is_read_from_the_lua_global() {
         "the addon's face, not Friz"
     );
 }
+
+/// On the install's enUS `GlobalStrings.lua` the words over a unit, the General tab's name and the
+/// backpack's are the English ones.
+#[test]
+fn the_enus_globals_name_the_miss_words_the_general_tab_and_the_backpack() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let s = UiScript::new().unwrap();
+    load_xml(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+    let words: Vec<_> = (1..=11)
+        .map(|code| crate::units::combat_text::miss_word(code, Some(&s)).map(|(w, _)| w))
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "Miss", "Resist", "Dodge", "Parry", "Block", "Evade", "Immune", "Immune", "Deflect",
+            "Absorb", "Reflect",
+        ]
+        .map(|w| Some(w.to_string()))
+    );
+    for (key, text) in [
+        ("GENERAL_SPELLS", "General"),
+        ("BACKPACK_TOOLTIP", "Backpack"),
+    ] {
+        assert_eq!(s.engine_text(key), text);
+    }
+}

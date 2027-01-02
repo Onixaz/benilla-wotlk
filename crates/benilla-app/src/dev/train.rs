@@ -85,7 +85,7 @@ pub(crate) fn train_systems(app: &mut App) {
         press_keys
             .after(bevy::input::InputSystems)
             // After the loading cover empties every button plane, so the press survives.
-            .after(crate::glue::loading_screen::CoverInput),
+            .after(crate::ui_host::loading_screen::CoverInput),
     );
 }
 
@@ -298,7 +298,7 @@ pub(crate) fn key_by_name(name: &str) -> Option<KeyCode> {
         "2" => KeyCode::Digit2,
         "3" => KeyCode::Digit3,
         "4" => KeyCode::Digit4,
-        // Free-fly is the dev chord (`Ctrl`+`Shift`) + `F` (`player.rs`); a held `Ctrl` is its ×5
+        // Free-fly is the dev chord (`Ctrl`+`Shift`) + `F` (`player/mod.rs`); a held `Ctrl` is its ×5
         // speed boost (`camera.rs`).
         "F" => KeyCode::KeyF,
         // TOGGLERUN's default.

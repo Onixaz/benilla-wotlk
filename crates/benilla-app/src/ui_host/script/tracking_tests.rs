@@ -6,7 +6,7 @@ use benilla_ui::script::{ScriptCall, TrackingSpell, UiScript};
 const HUNTER: u8 = 3;
 
 fn setup() -> (std::sync::MutexGuard<'static, ()>, UiScript) {
-    let lock = crate::host::local_state::test_env::ENV_LOCK
+    let lock = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, failures) = super::layer_tests::production_load_with("tracking", false, "", |_| {});

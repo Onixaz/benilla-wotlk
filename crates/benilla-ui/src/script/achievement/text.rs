@@ -5,7 +5,6 @@
 use mlua::Lua;
 
 use super::{flag, AchievementCriteriaRow, AchievementDb, AchievementRow, CriteriaState, WowDate};
-use crate::strings::{fill, global, Arg};
 
 /// What the money and per-day arms read off the VM: the string table, `colorblindMode` and the
 /// clock.
@@ -16,41 +15,18 @@ pub(super) struct TextCtx<'a> {
 }
 
 impl TextCtx<'_> {
-    /// Copper as gold, silver and copper, largest first and the empty units left out; textured,
-    /// or as `1g 2s` symbols in colorblind mode (`0x5b0ea0`).
-    fn money(&self, amount: i64) -> String {
+    /// The money text of `amount` into a buffer of `size` bytes (`0x5b0ea0`): the coin symbol
+    /// text joined by a space in colorblind mode (`0x7e7ee0`), else the coin texture text at
+    /// height 0 (`0x7e7e10`), each template through the engine's string lookup. The amount is
+    /// its low 32 bits, read signed.
+    fn money(&self, amount: i64, size: usize) -> String {
         let amount = amount as i32;
-        let keys = if self.colorblind {
-            [
-                "COPPER_AMOUNT_SYMBOL",
-                "SILVER_AMOUNT_SYMBOL",
-                "GOLD_AMOUNT_SYMBOL",
-            ]
+        let template = |key: &str| crate::script::get_text::global_text(self.lua, key);
+        if self.colorblind {
+            crate::strings::coin_symbol_text(amount, " ", size, &template)
         } else {
-            [
-                "COPPER_AMOUNT_TEXTURE",
-                "SILVER_AMOUNT_TEXTURE",
-                "GOLD_AMOUNT_TEXTURE",
-            ]
-        };
-        let unit = |i: usize, v: i32| {
-            let tmpl = global(self.lua, keys[i]).unwrap_or_default();
-            if self.colorblind {
-                format!("{v}{tmpl}")
-            } else {
-                fill(&tmpl, &[Arg::D(v.into()), Arg::D(0), Arg::D(0)])
-            }
-        };
-        if amount == 0 {
-            return unit(0, 0);
+            crate::strings::coin_texture_text(amount, 0, size, &template)
         }
-        let parts = [amount % 100, amount % 10000 / 100, amount / 10000];
-        (0..3)
-            .rev()
-            .filter(|&i| parts[i] != 0)
-            .map(|i| unit(i, parts[i]))
-            .collect::<Vec<_>>()
-            .join(" ")
     }
 
     /// Whole days since a criterion's first update, `(now - timer2) / 86400` (`0x5b0ea0`).
@@ -75,6 +51,13 @@ pub(super) struct Output<'a> {
     pub(super) required: u32,
 }
 
+/// The text's buffer, 3000 bytes at each of the build's three callers (`0x5b586e`, `0x5b5bf8`,
+/// `0x5b60c2`).
+const TEXT_SIZE: usize = 0xbb8;
+
+/// The required amount's buffer, 128 bytes (`0x5b130c`, `0x5b132c`).
+const TOTAL_SIZE: usize = 0x80;
+
 /// The output string build (`0x5b0ea0`): the shown text and the number it shows.
 pub(super) fn build_output(ctx: &TextCtx, db: &AchievementDb, o: &Output) -> (String, i64) {
     let dashes = |o: &Output| {
@@ -96,7 +79,7 @@ pub(super) fn build_output(ctx: &TextCtx, db: &AchievementDb, o: &Output) -> (St
             }
         }
         text = if o.criteria_flags & 0x20 != 0 {
-            ctx.money(r)
+            ctx.money(r, TEXT_SIZE)
         } else if per_day != 0.0 {
             format!("{per_day:.2}")
         } else if r != 0 {
@@ -145,7 +128,7 @@ pub(super) fn build_output(ctx: &TextCtx, db: &AchievementDb, o: &Output) -> (St
                 (d.year() + 2000) as i16
             )
         } else if rec.is_some_and(|c| c.flags & 0x20 != 0) {
-            ctx.money(r)
+            ctx.money(r, TEXT_SIZE)
         } else if o.flags & flag::STATISTIC == 0 {
             r.to_string()
         } else if per_day != 0.0 {
@@ -161,14 +144,14 @@ pub(super) fn build_output(ctx: &TextCtx, db: &AchievementDb, o: &Output) -> (St
         text = if r == 0 {
             dashes(o)
         } else if o.criteria_flags & 0x20 != 0 {
-            ctx.money(r)
+            ctx.money(r, TEXT_SIZE)
         } else {
             r.to_string()
         };
         result = r;
     } else {
         text = if o.criteria_flags & 0x21 == 0x21 {
-            ctx.money(0)
+            ctx.money(0, TEXT_SIZE)
         } else {
             dashes(o)
         };
@@ -181,11 +164,13 @@ pub(super) fn build_output(ctx: &TextCtx, db: &AchievementDb, o: &Output) -> (St
             c.quantity
         };
         let total = if o.criteria_flags & 0x20 != 0 {
-            ctx.money(total.into())
+            ctx.money(total.into(), TOTAL_SIZE)
         } else {
             total.to_string()
         };
-        text = format!("{text} / {total}");
+        // Printed over the text into the same buffer (`0x5b1373`).
+        let joined = format!("{text} / {total}");
+        text = crate::strings::clip_bytes(&joined, TEXT_SIZE - 1).to_owned();
     }
     (text, result)
 }

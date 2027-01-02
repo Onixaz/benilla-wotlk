@@ -1336,15 +1336,17 @@ mod tests {
                 &format!("GetCombatRating({i}) GetCombatRatingBonus({i})"),
             );
         }
+        // 12340's texts (`0xa1f780` with 25; a non-number the usage, `0xa22ff4`, `0xa23018`).
         for i in ["0.5", "-1", "-0.5", "0 / 0", "26", "2 ^ 31", "'x'"] {
-            assert!(
-                err(&s, &format!("GetCombatRating({i})")).contains("rating index"),
-                "GetCombatRating({i})"
-            );
-            assert!(
-                err(&s, &format!("GetCombatRatingBonus({i})")).contains("rating index"),
-                "GetCombatRatingBonus({i})"
-            );
+            for verb in ["GetCombatRating", "GetCombatRatingBonus"] {
+                let want = if i == "'x'" {
+                    format!("Usage: {verb}(ratingIndex)")
+                } else {
+                    "ratingIndex is in the range 1 .. 25".to_string()
+                };
+                let got = err(&s, &format!("{verb}({i})"));
+                assert!(got.contains(&want), "{verb}({i}): {got}");
+            }
         }
         // 0-based 14..=16 answer the constant, every other -1: 14.6 is index 13, 17.5 index 16.
         let cap = |s: &crate::script::UiScript, i: &str| {

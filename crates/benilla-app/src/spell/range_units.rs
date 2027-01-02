@@ -75,7 +75,7 @@ pub(crate) struct RangeUnits<'w, 's> {
     factions: Option<Res<'w, Factions>>,
     reputations: Option<Res<'w, Reputations>>,
     /// The group, for the reaction's party rung; a harness without it has no group.
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
     /// The creature templates the assist check's last leg reads.
     names: Option<Res<'w, crate::units::names::NameCache>>,
 }

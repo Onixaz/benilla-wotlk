@@ -11,14 +11,14 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::entries::{self, FlagInputs, NewEntry};
+use crate::frames::action::Spells;
+use crate::frames::party::GroupState;
+use crate::frames::unit::CombatText;
 use crate::target::ring::Factions;
 use crate::units::combat_text::{
     damage_color, miss_word, CombatTextSpawn, DamageSource, DamageTextGates, COLOR_PET_MELEE_ORANGE,
 };
 use crate::units::names::NameCache;
-use crate::windows::action::Spells;
-use crate::windows::party::GroupState;
-use crate::windows::unit::CombatText;
 use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid};
 
 /// `Attributes & 0x180`: the spell is neither displayed nor logged.
@@ -97,9 +97,9 @@ pub(crate) struct LogCtx<'w, 's> {
     objects: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
     names: Res<'w, NameCache>,
     net: Res<'w, NetCommands>,
-    mechanics: Option<Res<'w, crate::windows::action::SpellMechanics>>,
+    mechanics: Option<Res<'w, crate::frames::action::SpellMechanics>>,
     // The cast-time test's spell rank: the skill lines and the worn weapons' templates.
-    skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
+    skill_lines: Option<Res<'w, crate::frames::spellbook::SkillLines>>,
     items: Option<Res<'w, crate::items::Items>>,
 }
 
@@ -165,7 +165,7 @@ impl LogCtx<'_, '_> {
     }
 
     /// The caster's own cast-time getter gives more than 0
-    /// ([`crate::windows::action::Spells::has_cast_time`]).
+    /// ([`crate::frames::action::Spells::has_cast_time`]).
     fn has_cast_time(&self, caster: u64, d: &SpellDisplay) -> bool {
         let store = self.store(caster);
         let own = self.me() == Some(caster);
@@ -313,7 +313,7 @@ impl Log<'_, '_> {
 
     /// The `UNIT_COMBAT` signal (`0x5132c0`), at this step.
     fn unit_combat(&mut self, guid: u64, action: &'static str, amount: i32, school: u32, f: u32) {
-        crate::windows::unit::signal_unit_combat(
+        crate::frames::unit::signal_unit_combat(
             &mut self.out.chat,
             guid,
             action,
@@ -362,10 +362,10 @@ impl Log<'_, '_> {
         let Some((anchor, color)) = self.world_color(target, source, melee, periodic) else {
             return;
         };
-        if let Some((word, category)) = miss_word(code) {
+        if let Some((word, category)) = miss_word(code, self.ctx.script.as_deref()) {
             self.out.text.write(CombatTextSpawn {
                 anchor,
-                text: word.to_string(),
+                text: word,
                 category,
                 color,
             });

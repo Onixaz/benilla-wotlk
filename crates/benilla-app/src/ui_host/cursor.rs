@@ -81,6 +81,8 @@ fn decode_payload_cursor_rgba(
 /// Every stem [`crate::target::WorldCursor::stem`] can name, preloaded at startup.
 const CURSOR_STEMS: &[&str] = &[
     "Point",
+    // A GameObject whose cursor name is Point, refused (`0x70ce75`).
+    "UnablePoint",
     "Attack",
     "UnableAttack",
     "Speak",
@@ -107,8 +109,9 @@ const CURSOR_STEMS: &[&str] = &[
     "UnableSkinHorde",
     "SkinAlliance",
     "UnableSkinAlliance",
-    "Repair", // the repair-mode base, never grayed: the shipped UnableRepair is unreachable
-    // The data-driven GameObject cursors; PickLock is never grayed.
+    "Repair", // the repair-mode base, grayed only where a template names it
+    "UnableRepair",
+    // The data-driven GameObject cursors; PickLock is grayed only where a template names it (`0x70ce75`).
     "Mail",
     "UnableMail",
     "Mine",
@@ -116,6 +119,7 @@ const CURSOR_STEMS: &[&str] = &[
     "GatherHerbs",
     "UnableGatherHerbs",
     "PickLock",
+    "UnablePickLock",
     // The spell-targeting pair: Cast(2) and UnableCast(22).
     "Cast",
     "UnableCast",
@@ -268,7 +272,7 @@ pub(crate) fn write_world_cursor(world: &mut World) {
         .expect("the world frame's cursor write runs");
     // Under the cover the park holds the arrow, so a write there is no change of mode.
     let covered = world
-        .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+        .get_resource::<crate::ui_host::loading_screen::LoadingScreen>()
         .is_some_and(|s| s.covering());
     if !covered && shown(world) != before {
         crate::ui_host::script::safe_world::raise(world, "CURSOR_UPDATE", Vec::new());
@@ -316,7 +320,7 @@ fn write_world_cursor_cell(
 /// calls (#1929).
 fn park_displayed_cursor(world: &mut World) {
     let covering = world
-        .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+        .get_resource::<crate::ui_host::loading_screen::LoadingScreen>()
         .is_some_and(|s| s.covering());
     if !covering && world.contains_non_send::<benilla_ui::script::UiScript>() {
         return;
@@ -334,6 +338,11 @@ fn park_displayed_cursor(world: &mut World) {
     other::refresh_cursor_art(world, arrow, None);
 }
 
+/// The cursor's writes in the world frame's layer update, which the object track (`0x4fa329`)
+/// follows.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct WorldCursorSet;
+
 pub(crate) struct CursorPlugin;
 
 impl Plugin for CursorPlugin {
@@ -345,8 +354,8 @@ impl Plugin for CursorPlugin {
             .add_systems(
                 crate::game_loop::WorldFrameWork,
                 write_world_cursor
-                    .after(crate::target::WorldPick)
-                    .before(crate::windows::tooltip::MouseoverTrackSet),
+                    .in_set(WorldCursorSet)
+                    .after(crate::target::WorldPick),
             );
         #[cfg(target_os = "macos")]
         app.add_systems(Startup, macos::setup.after(AssetSet::Open))
@@ -374,9 +383,9 @@ impl Plugin for CursorPlugin {
             .add_systems(
                 crate::game_loop::WorldFrameWork,
                 other::drive
+                    .in_set(WorldCursorSet)
                     .after(write_world_cursor)
-                    .before(crate::windows::tooltip::MouseoverTrackSet)
-                    .run_if(resource_exists::<crate::host::video::VideoConfig>),
+                    .run_if(resource_exists::<crate::runtime::video::VideoConfig>),
             )
             .add_systems(
                 Update,
@@ -389,7 +398,7 @@ impl Plugin for CursorPlugin {
                 other::place_software_cursor
                     .in_set(crate::ui_host::screen_layer::LayerPaints)
                     .in_set(crate::game_loop::RenderStep::Layers)
-                    .run_if(resource_exists::<crate::host::video::VideoConfig>)
+                    .run_if(resource_exists::<crate::runtime::video::VideoConfig>)
                     .after(crate::game_world::cinematic::FadeLayer),
             );
     }
@@ -490,7 +499,7 @@ mod other {
         icon: Option<String>,
     ) {
         let Some(hw_cursor) = world
-            .get_resource::<crate::host::video::VideoConfig>()
+            .get_resource::<crate::runtime::video::VideoConfig>()
             .map(|v| v.hw_cursor)
         else {
             return;
@@ -536,7 +545,7 @@ mod other {
             }
         };
         let covered = world
-            .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+            .get_resource::<crate::ui_host::loading_screen::LoadingScreen>()
             .is_some_and(|s| s.covering());
         let icon = if covered { None } else { icon };
         // A hardware/software flip re-sends whatever is showing.
@@ -691,14 +700,14 @@ mod other {
     /// Show the held payload's icon when it resolves, else the displayed mode (then its base stem,
     /// then Point), with the art `0x6162c0` builds (`0x4fa314` in the world frame's update).
     pub(super) fn drive(world: &mut World) {
-        if !world.contains_resource::<crate::host::video::VideoConfig>() {
+        if !world.contains_resource::<crate::runtime::video::VideoConfig>() {
             return;
         }
         let cursor = world
             .get_resource::<super::DisplayedCursor>()
             .map_or_default(|d| d.0);
         let covered = world
-            .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+            .get_resource::<crate::ui_host::loading_screen::LoadingScreen>()
             .is_some_and(|s| s.covering());
         let icon = world
             .get_non_send_resource::<benilla_ui::script::UiScript>()
@@ -731,9 +740,9 @@ mod other {
     /// (`0x687a90`), shown only with `gxCursor` off, the pointer inside the window and the OS
     /// cursor not hidden by mouselook.
     pub(super) fn place_software_cursor(
-        video: Res<crate::host::video::VideoConfig>,
+        video: Res<crate::runtime::video::VideoConfig>,
         cursor: Option<Res<SoftwareCursor>>,
-        covered: Option<Res<crate::glue::loading_screen::input::CoveredPointer>>,
+        covered: Option<Res<crate::ui_host::loading_screen::input::CoveredPointer>>,
         window: Option<Single<(&Window, &bevy::window::CursorOptions), With<PrimaryWindow>>>,
         mut quads: ResMut<crate::ui_host::pass::UiQuads>,
     ) {
@@ -830,10 +839,10 @@ mod macos {
         script: Option<NonSend<benilla_ui::script::UiScript>>,
         mut world_assets: Option<ResMut<WorldAssets>>,
         mode: Res<super::DisplayedCursor>,
-        screen: Res<crate::glue::loading_screen::LoadingScreen>,
+        screen: Res<crate::ui_host::loading_screen::LoadingScreen>,
         rig: Res<CameraControl>,
         cinematic: Option<Res<crate::game_world::cinematic::Cinematic>>,
-        movie: Option<Res<crate::windows::movie::MoviePlaying>>,
+        movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
         mut focus: MessageReader<bevy::window::WindowFocused>,
         // The `Local`s below remember OS state, which outlives the VM, so none is a
         // [`crate::ui_host::script::VmMemo`].
@@ -1019,9 +1028,9 @@ mod tests {
         app.insert_non_send_resource(script);
         app.init_resource::<CursorRestore>();
         app.insert_resource(if covered {
-            crate::glue::loading_screen::LoadingScreen::test_covering()
+            crate::ui_host::loading_screen::LoadingScreen::test_covering()
         } else {
-            crate::glue::loading_screen::LoadingScreen::default()
+            crate::ui_host::loading_screen::LoadingScreen::default()
         });
         app.insert_resource(world);
         app.insert_resource(crate::ui_host::script::PointerOverUi(over_ui));
@@ -1117,13 +1126,13 @@ mod tests {
         app.init_resource::<bevy::diagnostic::FrameCount>();
         app.init_resource::<crate::ui_host::pass::UiQuads>();
         app.add_schedule(Schedule::new(crate::game_loop::WorldFrameWork));
-        app.insert_resource(crate::host::video::VideoConfig {
+        app.insert_resource(crate::runtime::video::VideoConfig {
             hw_cursor: false,
             ..default()
         });
         app.insert_resource(attack);
         app.insert_resource(crate::ui_host::script::PointerOverUi(false));
-        app.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+        app.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         app.add_plugins(CursorPlugin);
         app.update();
@@ -1168,11 +1177,11 @@ mod tests {
         app.init_asset::<Image>();
         app.init_resource::<bevy::diagnostic::FrameCount>();
         app.init_resource::<crate::ui_host::pass::UiQuads>();
-        app.insert_resource(crate::host::video::VideoConfig {
+        app.insert_resource(crate::runtime::video::VideoConfig {
             hw_cursor: false,
             ..default()
         });
-        app.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+        app.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         let point = app
             .world_mut()
@@ -1350,10 +1359,10 @@ mod tests {
         let script = benilla_ui::script::UiScript::new().unwrap();
         let mut app = cursor_app();
         app.insert_resource(names);
-        app.insert_resource(crate::windows::pet_stats::PetFamilyTables { families, foods });
-        app.insert_resource(crate::windows::stable::StableOpen::default());
+        app.insert_resource(crate::frames::pet_stats::PetFamilyTables { families, foods });
+        app.insert_resource(crate::frames::stable::StableOpen::default());
         app.world_mut()
-            .resource_mut::<crate::windows::stable::StableOpen>()
+            .resource_mut::<crate::frames::stable::StableOpen>()
             .open(
                 0x42,
                 4,
@@ -1536,6 +1545,13 @@ mod tests {
                 assert!(!named_stem(&DisplayedCursor(WorldCursor { kind, unable })));
             }
         }
+        // A GameObject's template may name any cursor of the table, lit or refused (`0x70ce68`).
+        for (name, kind) in crate::target::CURSOR_TABLE {
+            for unable in [false, true] {
+                let stem = WorldCursor { kind, unable }.stem();
+                assert!(CURSOR_STEMS.contains(&stem.as_str()), "{name}: {stem}");
+            }
+        }
         let directions = WorldCursor {
             kind: CursorKind::Named("Directions"),
             unable: true,
@@ -1636,7 +1652,7 @@ mod tests {
         app.init_resource::<DisplayedCursor>();
         app.init_resource::<CursorRestore>();
         app.init_resource::<crate::spell::SpellTargeting>();
-        app.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+        app.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
         app.insert_resource(crate::ui_host::script::PointerOverUi(false));
         app.insert_resource(WorldCursor::default());
         fn run(app: &mut App, lua: &str) {
@@ -1737,7 +1753,7 @@ mod tests {
             }),
         );
         app.insert_non_send_resource(script);
-        app.insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+        app.insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
         app.insert_resource(CAST_GREY);
         app.insert_resource(crate::ui_host::script::PointerOverUi(true));
         app.insert_resource(DisplayedCursor(CAST_GREY));

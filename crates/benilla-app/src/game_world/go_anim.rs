@@ -389,7 +389,7 @@ fn open_lock_state(
     In((spell_id, go, item)): In<(u32, u64, Option<u64>)>,
     index: Res<GuidIndex>,
     stores: Query<&ObjectStore>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     templates: Option<Res<crate::game_world::go_templates::GameObjectTemplates>>,
     locks: Option<Res<crate::game_world::go_templates::Locks>>,
 ) -> Option<u32> {
@@ -1521,9 +1521,9 @@ mod tests {
             }),
             ..Default::default()
         };
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays([(PICK_LOCK, pick)].into_iter().collect()),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let mut slots = [LockSlot::default(); benilla_formats::MAX_LOCK_SLOTS];
         slots[0] = LockSlot {

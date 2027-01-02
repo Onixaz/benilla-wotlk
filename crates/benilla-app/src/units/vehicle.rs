@@ -247,7 +247,7 @@ impl Plugin for VehiclePlugin {
                     // (`0x6eaa50`, read by the key turn clamp `0x6f0f70` and the free-look sync
                     // `0x6023d0` through `0x71c1e0`) and its fixed rendered facing (`0x73dab0`),
                     // which the movement idle's gait and the camera read later in the frame.
-                    refresh_vehicle_rig.in_set(crate::windows::unit::UnitFeed),
+                    refresh_vehicle_rig.in_set(crate::frames::unit::UnitFeed),
                     // After the aim's power is read, and the frame's move, pose and casts.
                     // The trajectory update (`0x6fe7e0` at `0x4fabb2`) is the world update's: it
                     // reads the release keys the last frame's render fired (`0x81c9c0` at
@@ -287,8 +287,8 @@ impl Plugin for VehiclePlugin {
             .add_systems(
                 crate::game_loop::WorldFrameWork,
                 report_vehicle_aim_angle
-                    .after(crate::windows::tooltip::MouseoverTrackSet)
-                    .before(crate::windows::session::update_interact_target),
+                    .after(crate::frames::tooltip::MouseoverTrackSet)
+                    .before(crate::frames::session::update_interact_target),
             )
             // The aim preview's strip and decal, after the frame's stream clear.
             .add_systems(
@@ -538,12 +538,12 @@ pub(crate) struct VehicleLive<'w, 's> {
     index: Option<Res<'w, GuidIndex>>,
     self_guid: Option<Res<'w, SelfGuid>>,
     mover: Option<Res<'w, MoverGlobal>>,
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
     names: Option<Res<'w, crate::units::names::NameCache>>,
     tables: Option<Res<'w, VehicleTables>>,
     aim: Option<ResMut<'w, aim::VehicleAim>>,
     player: Option<Res<'w, crate::player::Player>>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
 }
 
 impl VehicleLive<'_, '_> {
@@ -770,7 +770,7 @@ pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
     if sets_mover_pitch(world, request) {
         crate::player::mover_sync::set_ends_auto_move(world);
         // Then the loot, ahead of the pitch's event (`0x72eb53`).
-        crate::windows::loot::close_on_move_start_now(world);
+        crate::frames::loot::close_on_move_start_now(world);
     }
     let Ok((angles, leave)) = world.run_system_cached_with(request_step, (request, at)) else {
         return;
@@ -779,7 +779,7 @@ pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
         if to.is_none() && !dismisses_vehicle(world) {
             return;
         }
-        let at = crate::host::async_clock::frame_now(world);
+        let at = crate::runtime::async_clock::frame_now(world);
         stop_seat(world, at);
         crate::player::mover_sync::queue_leave(world, to, at);
     }
@@ -811,7 +811,7 @@ fn sets_mover_pitch(world: &World, request: VehicleRequest) -> bool {
 /// than the vehicle takes the dismiss order, and one we cannot use none (`0x5d46fa`).
 fn dismisses_vehicle(world: &mut World) -> bool {
     use benilla_ui::script::{PetMenuOutcome, ScriptValue, PET_DISMISS_MS};
-    match world.run_system_cached(crate::windows::pet::dismiss_step) {
+    match world.run_system_cached(crate::frames::pet::dismiss_step) {
         Ok(PetMenuOutcome::VehicleExit) => true,
         Ok(PetMenuOutcome::DismissStart) => {
             world
@@ -845,7 +845,7 @@ const ATTR_EX7_STOPS_AT_CAST: u32 = 0x80;
 /// move stop at the frame's time (`0x6ecde0`), which the movement update sends after the packet.
 pub(crate) fn stop_for_cast(world: &mut World, caster: Option<u64>, spell_id: u32) {
     let stops = world
-        .get_resource::<crate::windows::action::Spells>()
+        .get_resource::<crate::frames::action::Spells>()
         .and_then(|s| s.catalog.get(spell_id))
         .is_some_and(|d| d.attributes_ex7 & ATTR_EX7_STOPS_AT_CAST != 0);
     let mover = world.get_resource::<MoverGlobal>().map_or(0, |m| m.0);
@@ -853,7 +853,7 @@ pub(crate) fn stop_for_cast(world: &mut World, caster: Option<u64>, spell_id: u3
     if !stops || mover == 0 || caster != Some(mover) {
         return;
     }
-    let at = crate::host::async_clock::frame_now(world);
+    let at = crate::runtime::async_clock::frame_now(world);
     stop_seat(world, at);
     crate::player::mover_sync::queue_stop(world, at);
 }
@@ -1436,7 +1436,7 @@ mod tests {
         ));
         w.entity_mut(cart).insert(benilla_session::net::Guid(CART));
         const FAR: u64 = 0x21;
-        let mut group = crate::windows::party::GroupState::default();
+        let mut group = crate::frames::party::GroupState::default();
         group.stats.insert(
             FAR,
             benilla_protocol::messages::PartyMemberStatsInfo {
@@ -1482,7 +1482,7 @@ mod tests {
     /// later system.
     #[test]
     fn a_pitching_movers_angle_fires_inside_its_step() {
-        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(
             &["VEHICLE_ANGLE_UPDATE"],
             "select('#', ...)",
         );
@@ -1522,7 +1522,7 @@ mod tests {
         const PLAIN: u32 = 100;
         let run = |seated: bool, mover: u64, caster: Option<u64>, spell: u32| {
             let (mut w, me, _) = world();
-            let mut spells = crate::windows::action::Spells::empty_for_tests();
+            let mut spells = crate::frames::action::Spells::empty_for_tests();
             spells.catalog = benilla_formats::SpellCatalog::from_displays(
                 [(STOPS, 0x80), (PLAIN, 0)]
                     .map(|(id, attributes_ex7)| {
@@ -1575,7 +1575,7 @@ mod tests {
             let (tx, _rx) = crossbeam_channel::unbounded();
             world.insert_resource(benilla_session::net::NetCommands(tx));
             world.init_resource::<crate::items::Items>();
-            world.init_resource::<crate::windows::loot::LootState>();
+            world.init_resource::<crate::frames::loot::LootState>();
             world.init_resource::<GuidIndex>();
             world.init_resource::<VehicleTables>();
             world.init_resource::<aim::VehicleAim>();
@@ -1584,13 +1584,13 @@ mod tests {
             player.set_move_flags2(flags2);
             world.insert_resource(player);
             world
-                .resource_mut::<crate::windows::loot::LootState>()
+                .resource_mut::<crate::frames::loot::LootState>()
                 .open_for_test(CART, 1, 0, Vec::new());
 
             run_request(&mut world, VehicleRequest::AimChange(0.1));
 
             let open = world
-                .resource::<crate::windows::loot::LootState>()
+                .resource::<crate::frames::loot::LootState>()
                 .source()
                 .is_some();
             assert_eq!(!open, closes, "flags2 {flags2:#x}");

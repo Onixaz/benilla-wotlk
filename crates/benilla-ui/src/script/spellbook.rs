@@ -694,7 +694,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 None => Value::Nil,
             };
             Ok(MultiValue::from_vec(vec![
-                Value::String(lua.create_string(&tab.name)?),
+                // The tab with no skill line has no name of its own (`0x53bee9`-`0x53bf02`); one
+                // whose line is not in the table has no icon either, and both are nil (`0x53bf69`).
+                match (tab.name.as_str(), &tab.texture) {
+                    ("", None) => Value::Nil,
+                    ("", Some(_)) => {
+                        let general = super::get_text::global_text(lua, "GENERAL_SPELLS");
+                        Value::String(lua.create_string(&general)?)
+                    }
+                    (name, _) => Value::String(lua.create_string(name)?),
+                },
                 texture,
                 Value::Integer(i64::from(tab.offset)),
                 Value::Integer(i64::from(tab.num_spells)),
@@ -894,9 +903,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 live_spell_cooldown(lua, spell_id)
             };
             let (start, duration, enable) = match cooldown {
-                Some((start_ms, duration_ms, enabled)) => {
-                    let (start, duration) =
-                        (start_ms as f64 / 1000.0, f64::from(duration_ms) / 1000.0);
+                Some(read) => {
+                    let (start, duration, enabled) = super::clock::ms_triple(read);
                     if start + duration > now || !enabled {
                         (start, duration, i64::from(enabled))
                     } else {

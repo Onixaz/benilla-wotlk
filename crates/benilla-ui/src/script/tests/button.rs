@@ -424,9 +424,11 @@ fn disabled_button_swallows_clicks_checkbutton_toggles_before_onclick() {
     s.run("Toggler:Disable()").unwrap();
     s.mouse_button(50.0, 50.0, "LeftButton", true);
     s.mouse_button(50.0, 50.0, "LeftButton", false);
+    assert!(!s.eval::<bool>("return Toggler:GetChecked()").unwrap());
+    // `Click()` is the click itself, which flips before it tests the state.
     s.run("Toggler:Click()").unwrap();
     assert_eq!(s.eval::<i64>("return clicks").unwrap(), 2);
-    assert!(!s.eval::<bool>("return Toggler:GetChecked()").unwrap());
+    assert!(s.eval::<bool>("return Toggler:GetChecked()").unwrap());
 
     s.run("Toggler:SetChecked(1)").unwrap();
     assert!(s.eval::<bool>("return Toggler:GetChecked()").unwrap());
@@ -1630,4 +1632,149 @@ fn a_settled_button_keeps_visual_epoch_on_no_change_writes_and_reads() {
         epoch_disabled,
         "repeat Disable on a disabled button must keep visual_epoch put"
     );
+}
+
+#[test]
+fn click_passes_down_to_its_three_scripts_and_defaults_it_false() {
+    let s = script();
+    s.run(
+        r#"
+        seen = ""
+        local b = CreateFrame("Button", "Downer")
+        for _, name in ipairs({ "PreClick", "OnClick", "PostClick" }) do
+            b:SetScript(name, function(_, button, down)
+                seen = seen .. button .. "=" .. tostring(down) .. ";"
+            end)
+        end
+    "#,
+    )
+    .unwrap();
+    s.run(r#"Downer:Click("LeftButton", true)"#).unwrap();
+    assert_eq!(
+        s.eval::<String>("return seen").unwrap(),
+        "LeftButton=true;".repeat(3)
+    );
+    // A button that is no string is "LeftButton" (`0x978260`).
+    s.run("seen = '' Downer:Click(true)").unwrap();
+    assert_eq!(
+        s.eval::<String>("return seen").unwrap(),
+        "LeftButton=false;".repeat(3)
+    );
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
+#[test]
+fn a_buttons_click_never_runs_inside_itself() {
+    let s = script();
+    s.run(
+        r#"
+        a_runs, b_runs = 0, 0
+        local a = CreateFrame("Button", "SelfA")
+        local b = CreateFrame("Button", "SelfB")
+        -- Bounded, so a client that re-enters fails here instead of hanging.
+        a:SetScript("OnClick", function(self)
+            a_runs = a_runs + 1
+            if a_runs < 4 then self:Click() SelfB:Click() end
+        end)
+        b:SetScript("OnClick", function()
+            b_runs = b_runs + 1
+            if b_runs < 4 then SelfA:Click() end
+        end)
+        SelfA:Click()
+    "#,
+    )
+    .unwrap();
+    assert_eq!(s.eval::<i64>("return a_runs").unwrap(), 1);
+    assert_eq!(s.eval::<i64>("return b_runs").unwrap(), 1);
+    // The mark is gone afterwards.
+    s.run("SelfB:Click()").unwrap();
+    assert_eq!(s.eval::<i64>("return a_runs").unwrap(), 2);
+    assert_eq!(s.eval::<i64>("return b_runs").unwrap(), 2);
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
+#[test]
+fn a_nested_checkbutton_click_still_flips_the_check() {
+    let s = script();
+    s.run(
+        r#"
+        runs = 0
+        local cb = CreateFrame("CheckButton", "Nester")
+        cb:SetScript("OnClick", function(self)
+            runs = runs + 1
+            outer = self:GetChecked()
+            self:Click()
+            inner = self:GetChecked()
+        end)
+        Nester:Click()
+    "#,
+    )
+    .unwrap();
+    assert_eq!(s.eval::<i64>("return runs").unwrap(), 1);
+    assert!(s
+        .eval::<bool>("return outer == 1 and inner == nil")
+        .unwrap());
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
+#[test]
+fn a_click_whose_handler_raised_leaves_the_button_clickable() {
+    let s = script();
+    s.run(
+        r#"
+        runs = 0
+        local b = CreateFrame("Button", "Raiser")
+        b:SetScript("OnClick", function() runs = runs + 1 error("boom") end)
+        Raiser:Click()
+        Raiser:Click()
+    "#,
+    )
+    .unwrap();
+    assert_eq!(s.eval::<i64>("return runs").unwrap(), 2);
+}
+
+#[test]
+fn a_click_inside_a_double_click_does_nothing() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        clicks, doubles = 0, 0
+        local b = CreateFrame("Button", "Doubler")
+        b:SetPoint("BOTTOMLEFT", 0, 0); b:SetWidth(100); b:SetHeight(100)
+        b:SetScript("OnClick", function() clicks = clicks + 1 end)
+        b:SetScript("OnDoubleClick", function(self) doubles = doubles + 1 self:Click() end)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    let click = |s: &mut UiScript| {
+        s.mouse_button(50.0, 50.0, "LeftButton", true);
+        s.mouse_button(50.0, 50.0, "LeftButton", false);
+    };
+    click(&mut s);
+    click(&mut s);
+    // The first release clicked; the `Click()` inside `OnDoubleClick` ran nothing.
+    assert_eq!(s.eval::<i64>("return doubles").unwrap(), 1);
+    assert_eq!(s.eval::<i64>("return clicks").unwrap(), 1);
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
+}
+
+#[test]
+fn a_checkbutton_disabled_by_its_own_press_keeps_its_check() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(
+        r#"
+        local cb = CreateFrame("CheckButton", "Presser")
+        cb:SetPoint("BOTTOMLEFT", 0, 0); cb:SetWidth(100); cb:SetHeight(100)
+        cb:RegisterForClicks("LeftButtonDown")
+        cb:SetScript("OnMouseDown", function(self) self:Disable() end)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    s.mouse_button(50.0, 50.0, "LeftButton", true);
+    assert!(!s.eval::<bool>("return Presser:GetChecked()").unwrap());
+    assert!(s.errors().is_empty(), "{:?}", s.errors());
 }

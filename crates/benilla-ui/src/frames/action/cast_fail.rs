@@ -9,8 +9,7 @@
 //!    drain.
 //!
 //! The combat log reads a second buffer the overrides never touch ([`CastFailLine::arg_text`]).
-//! `0x30`'s arm fills nothing in the reference. `0x0a`'s item-target line
-//! (`ERR_INVALID_ITEM_TARGET`) is not built.
+//! `0x30`'s arm fills nothing in the reference.
 
 use crate::frames::action::errors::Caster;
 use benilla_formats::{
@@ -501,15 +500,31 @@ pub fn cast_fail_text(
                 });
             }
             0x09 => return get_display("ERR_GENERIC_NO_TARGET"),
+            // 12340's 12 (`0x80803f`): the spell's `Targets` picks the row, item before glyph
+            // slot; neither keeps the passthrough.
+            0x0A => {
+                let targets = spell.map_or(0, |d| d.targets);
+                if targets & 0x10 != 0 {
+                    return get_display("ERR_INVALID_ITEM_TARGET"); // 0x14f
+                }
+                if targets & 0x2_0000 != 0 {
+                    return get_display("ERR_INVALID_GLYPH_SLOT"); // 0x27c
+                }
+            }
             0x17 => return None, // DONT_REPORT jumps past the error display
             0x18 => return get_display("ERR_SPELL_FAILED_EQUIPPED_ITEM"),
+            // 12340's 45 (`0x807fae`).
             0x28 => {
-                return get_display(if is_potion(spell) {
+                return get_display(if is_food(spell) {
+                    "ERR_FOOD_COOLDOWN"
+                } else if is_potion(spell) {
                     "ERR_POTION_COOLDOWN"
                 } else {
                     "ERR_ITEM_COOLDOWN"
                 });
             }
+            // 12340's 52 (`0x80802b`): the row is `%s`, filled with the reason's own text.
+            0x2F => return get_display("ERR_NOAMMO_S").map(|l| l.fill(&first_layer)),
             0x3C => {
                 let key = if is_food(spell) {
                     "ERR_FOOD_COOLDOWN"
@@ -526,6 +541,12 @@ pub fn cast_fail_text(
             0x4D => return no_power(),
             0x59 => return get_display("ERR_SPELL_OUT_OF_RANGE"),
             0x8E => return get_display("ERR_PLAY_TIME_EXCEEDED"),
+            // 12340's 3, 170, 174, 178 and 184: no `SPELL_FAILED_*` string, only the row's.
+            0x93 => return get_display("ERR_SPELL_FAILED_ALREADY_AT_FULL_MANA"), // `0x808075`
+            0xB0 => return get_display("ERR_BAD_ON_USE_ENCHANT"),                // `0x808093`
+            0xB4 => return get_display("ERR_TOO_MANY_SOCKETS"),                  // `0x80809d`
+            0xB8 => return get_display("ERR_GENERIC_NO_VALID_TARGETS"),          // `0x808017`
+            0xBE => return get_display("ERR_MAX_SOCKETS"),                       // `0x8080a7`
             // `0x808528`, only when the `_PET` read found nothing.
             CUSTOM_ERROR if pet_text.is_none() => return custom_error(args.arg, &get_text),
             _ => {}
@@ -1170,6 +1191,142 @@ mod tests {
             attributes,
             ..Default::default()
         }
+    }
+
+    /// The player's line for a 12340 wire reason, with none of the `SPELL_FAILED_*` strings
+    /// 12340 lacks (3, 170, 174, 178, 184).
+    fn player_line(wire: u8, spell: Option<&SpellDisplay>) -> Option<CastFailLine> {
+        let m = HashMap::from([
+            ("SPELL_FAILED_BAD_TARGETS", "Invalid target"),
+            ("SPELL_FAILED_ITEM_NOT_READY", "Item is not ready yet"),
+            (
+                "SPELL_FAILED_NEED_AMMO",
+                "Ammo needs to be in the paper doll ammo slot",
+            ),
+            ("ERR_SPELL_FAILED_ALREADY_AT_FULL_MANA", "full mana"),
+            ("ERR_INVALID_ITEM_TARGET", "bad item"),
+            ("ERR_INVALID_GLYPH_SLOT", "bad glyph slot"),
+            ("ERR_ITEM_COOLDOWN", "item cooldown"),
+            ("ERR_POTION_COOLDOWN", "potion cooldown"),
+            ("ERR_FOOD_COOLDOWN", "too full"),
+            ("ERR_NOAMMO_S", "%s"),
+            ("ERR_BAD_ON_USE_ENCHANT", "bad on-use enchant"),
+            ("ERR_TOO_MANY_SOCKETS", "too many sockets"),
+            ("ERR_GENERIC_NO_VALID_TARGETS", "no valid targets"),
+            ("ERR_MAX_SOCKETS", "max sockets"),
+        ]);
+        let reason = benilla_protocol::messages::wotlk_cast_fail_shared(wire);
+        let line = cast_fail_text(
+            Caster::Player,
+            reason,
+            spell,
+            FailArgs::default(),
+            &getter(&m),
+        );
+        line
+    }
+
+    /// The line's row key and text.
+    fn player_row(wire: u8, spell: Option<&SpellDisplay>) -> (&'static str, String) {
+        let line = player_line(wire, spell).expect("a line");
+        (line.key, line.text)
+    }
+
+    fn targeting(targets: u32) -> SpellDisplay {
+        SpellDisplay {
+            targets,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn full_mana_shows_its_own_row() {
+        assert_eq!(
+            player_row(3, None),
+            ("ERR_SPELL_FAILED_ALREADY_AT_FULL_MANA", "full mana".into())
+        );
+        assert_eq!(player_line(3, None).unwrap().logged(), "full mana");
+    }
+
+    #[test]
+    fn a_bad_item_target_shows_the_item_row() {
+        // The item bit wins over the glyph bit.
+        for targets in [0x10, 0x2_0010] {
+            assert_eq!(
+                player_row(12, Some(&targeting(targets))),
+                ("ERR_INVALID_ITEM_TARGET", "bad item".into())
+            );
+        }
+        assert_eq!(
+            player_row(12, Some(&targeting(0x2))),
+            (PASSTHROUGH, "Invalid target".into())
+        );
+        assert_eq!(player_row(12, None), (PASSTHROUGH, "Invalid target".into()));
+    }
+
+    #[test]
+    fn a_bad_glyph_target_shows_the_glyph_row() {
+        assert_eq!(
+            player_row(12, Some(&targeting(0x2_0000))),
+            ("ERR_INVALID_GLYPH_SLOT", "bad glyph slot".into())
+        );
+    }
+
+    #[test]
+    fn food_on_cooldown_shows_the_food_row() {
+        for (category, key) in [
+            (0, "ERR_ITEM_COOLDOWN"),
+            (4, "ERR_POTION_COOLDOWN"),
+            (9, "ERR_POTION_COOLDOWN"),
+            (10, "ERR_FOOD_COOLDOWN"),
+            (11, "ERR_FOOD_COOLDOWN"),
+        ] {
+            let d = spell(0, category, 0);
+            assert_eq!(player_row(45, Some(&d)).0, key, "category {category}");
+        }
+    }
+
+    #[test]
+    fn no_ammo_shows_the_voiced_row_with_the_reasons_text() {
+        assert_eq!(
+            player_row(52, None),
+            (
+                "ERR_NOAMMO_S",
+                "Ammo needs to be in the paper doll ammo slot".into()
+            )
+        );
+    }
+
+    #[test]
+    fn a_bad_on_use_enchant_shows_its_own_row() {
+        assert_eq!(
+            player_row(170, None),
+            ("ERR_BAD_ON_USE_ENCHANT", "bad on-use enchant".into())
+        );
+    }
+
+    #[test]
+    fn too_many_sockets_shows_its_own_row() {
+        assert_eq!(
+            player_row(174, None),
+            ("ERR_TOO_MANY_SOCKETS", "too many sockets".into())
+        );
+    }
+
+    #[test]
+    fn no_valid_targets_shows_its_own_row() {
+        assert_eq!(
+            player_row(178, None),
+            ("ERR_GENERIC_NO_VALID_TARGETS", "no valid targets".into())
+        );
+    }
+
+    #[test]
+    fn max_sockets_shows_its_own_row() {
+        assert_eq!(
+            player_row(184, None),
+            ("ERR_MAX_SOCKETS", "max sockets".into())
+        );
     }
 
     /// The table's anchors.

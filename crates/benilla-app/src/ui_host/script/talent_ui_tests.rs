@@ -5,8 +5,8 @@
 
 use benilla_ui::script::{ScriptValue, TalentInfo, UiScript};
 
-use crate::windows::talent::tests::{body, catalogs, valid_over, TalentTestView};
-use crate::windows::talent::{pet_pages, player_pages};
+use crate::frames::talent::tests::{body, catalogs, valid_over, TalentTestView};
+use crate::frames::talent::{pet_pages, player_pages};
 
 const DWARF: u8 = 3;
 const HUNTER: u8 = 3;
@@ -50,7 +50,7 @@ fn hunter_view() -> (TalentTestView, u32) {
 #[test]
 fn the_stock_talent_window_opens_on_the_state_and_learns_a_rank() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -112,7 +112,7 @@ fn the_stock_talent_window_opens_on_the_state_and_learns_a_rank() {
 fn the_stock_talent_tree_scrolls_by_wheel_and_arrow() {
     use super::keybindings_tests::{centre, click};
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -163,7 +163,7 @@ fn the_stock_talent_tree_scrolls_by_wheel_and_arrow() {
 #[test]
 fn the_pet_spec_tab_shows_the_pets_tree_and_learns_for_the_pet() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -224,7 +224,7 @@ fn the_pet_spec_tab_shows_the_pets_tree_and_learns_for_the_pet() {
 #[test]
 fn the_stock_inspect_talent_tab_shows_the_inspected_players_trees() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =

@@ -247,9 +247,9 @@ impl CooldownInfo {
 }
 
 /// One cooldown list, the client's spell history: the player's is this resource, the pet's is
-/// [`crate::windows::pet::PetBar::cooldowns`], which the pet bar, the pet book and the pet's
+/// [`crate::frames::pet::PetBar::cooldowns`], which the pet bar, the pet book and the pet's
 /// `SMSG_SPELL_GO` leg read and write. Each site that writes a list signals it
-/// ([`crate::windows::action::signals`]).
+/// ([`crate::frames::action::signals`]).
 #[derive(Resource, Default, Clone)]
 pub(crate) struct Cooldowns {
     records: Vec<Record>,

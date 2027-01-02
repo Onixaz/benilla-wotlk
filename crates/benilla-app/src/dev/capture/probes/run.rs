@@ -139,7 +139,7 @@ fn fire_probe_exit(
         } else {
             code
         };
-        let code = if crate::run_mode::unattended() {
+        let code = if crate::runtime::run_mode::unattended() {
             code
         } else {
             0

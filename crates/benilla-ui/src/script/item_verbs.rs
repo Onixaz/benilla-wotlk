@@ -25,10 +25,18 @@ pub(super) fn item_id_by_name(model: &Model, text: &str) -> i64 {
 
 /// The argument these verbs share: a number is an id, a string goes through the name table, and
 /// anything else is id 0. The number takes the binding's cast: `lua_tointeger` for all of them
-/// (`0x51c319` `GetItemCount`, `0x510f4d` `GetItemFamily`, `0x517212` `IsHelpfulItem`) but
-/// `GetItemUniqueness`, which calls `_ftol2` (`0x516f03`).
-fn item_arg(lua: &Lua, model: &Model, v: &Value, cast: IntCast) -> mlua::Result<u32> {
-    if let Some(n) = lua.coerce_number(v.clone())? {
+/// (`0x51c319` `GetItemCount`, `0x510f4d` `GetItemFamily`, `0x517212` `IsHelpfulItem`,
+/// `0x517555` `IsDressableItem`) but `GetItemUniqueness`, which calls `_ftol2` (`0x516f03`).
+pub(super) fn item_arg(lua: &Lua, model: &Model, v: &Value, cast: IntCast) -> mlua::Result<u32> {
+    // A number is its own `lua_tonumber` answer: only a string needs the VM's conversion, which
+    // costs a stack round trip per call.
+    let n = match v {
+        Value::Integer(i) => Some(*i as f64),
+        Value::Number(n) => Some(*n),
+        Value::String(_) => lua.coerce_number(v.clone())?,
+        _ => None,
+    };
+    if let Some(n) = n {
         return Ok(u32::try_from(cast.apply(n)).unwrap_or(0));
     }
     Ok(match v {
@@ -43,13 +51,9 @@ fn item_arg(lua: &Lua, model: &Model, v: &Value, cast: IntCast) -> mlua::Result<
 /// enabled)` in `GetTime` seconds.
 pub(super) fn item_cooldown(model: &Model, spell: u32, id: u32) -> Option<(f64, f64, bool)> {
     let (anchor, ui_now) = (model.clock_wall.get(), model.now);
-    let (start_ms, duration_ms, enabled) =
-        super::read_live(|l| l.item_spell_cooldown(spell, id, anchor, ui_now)).flatten()??;
-    Some((
-        start_ms as f64 / 1000.0,
-        f64::from(duration_ms) / 1000.0,
-        enabled,
-    ))
+    super::read_live(|l| l.item_spell_cooldown(spell, id, anchor, ui_now))
+        .flatten()?
+        .map(super::clock::ms_triple)
 }
 
 /// A template by argument, read with no callback: a miss answers nothing and asks nothing
@@ -466,6 +470,66 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         s.set_item_template(7000, view);
         s
+    }
+
+    /// Every verb that reads the shared item argument answers a number as it answers the same
+    /// number written as a string, which goes through the VM's own conversion (`lua_tonumber`) as
+    /// every number did before the number was taken as it is.
+    #[test]
+    fn every_item_verb_reads_a_number_as_its_string() {
+        let mut s = with_item(ItemTemplateView {
+            name: "Loop".into(),
+            bag_family: 8,
+            inventory_type: 5,
+            icon: Some("Interface\\Icons\\X".into()),
+            item_limit: Some(crate::script::ItemLimitView {
+                category: 12,
+                quantity: 3,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let mut bag = crate::script::ContainerState {
+            num_slots: 16,
+            ..Default::default()
+        };
+        bag.slots.insert(
+            1,
+            crate::script::ContainerSlot {
+                item_id: 7000,
+                count: 3,
+                ..Default::default()
+            },
+        );
+        s.set_container(0, Some(bag));
+        assert_eq!(s.eval::<i64>("return GetItemCount(7000)").unwrap(), 3);
+        assert_eq!(s.eval::<i64>("return GetItemFamily(7000)").unwrap(), 8);
+        s.run(
+            r#"
+            local function answers(...)
+                local t = {}
+                for i = 1, select('#', ...) do t[i] = tostring((select(i, ...))) end
+                return select('#', ...) .. ': ' .. table.concat(t, ' ')
+            end
+            local verbs = {
+                'IsUsableItem', 'GetItemCount', 'IsCurrentItem', 'GetItemIcon', 'GetItemFamily',
+                'GetItemUniqueness', 'GetItemCooldown', 'IsConsumableItem', 'IsHelpfulItem',
+                'IsHarmfulItem', 'IsDressableItem',
+            }
+            local xs = {
+                7000, 7000.4, 7000.5, 6999.5, 6999.6, 7001, 0, -1, 2^31, -2^31, 2^32 + 7000,
+                -2^32 + 7000,
+            }
+            for _, verb in ipairs(verbs) do
+                local f = _G[verb]
+                for _, x in ipairs(xs) do
+                    local n, str = answers(pcall(f, x)), answers(pcall(f, tostring(x)))
+                    assert(n == str, verb .. '(' .. tostring(x) .. '): ' .. n .. ' vs ' .. str)
+                end
+            end
+            "#,
+        )
+        .unwrap();
     }
 
     #[test]

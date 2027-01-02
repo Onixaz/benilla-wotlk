@@ -1168,13 +1168,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     Some(s) => (
                         s.item_id,
                         s.count.max(1),
-                        s.cooldown.map(|(start_ms, duration_ms, enabled)| {
-                            (
-                                start_ms as f64 / 1000.0,
-                                f64::from(duration_ms) / 1000.0,
-                                enabled,
-                            )
-                        }),
+                        s.cooldown.map(crate::script::clock::ms_triple),
                         slot_instance(&s, true),
                         cost.unwrap_or(0),
                     ),

@@ -97,7 +97,7 @@ pub(crate) fn show_swing_refusal(world: &mut World) {
     let Ok(Some(code)) = world.run_system_cached(line_due) else {
         return;
     };
-    crate::windows::action::show_line_in_world(world, "swing", UiError::key(code.key()));
+    crate::frames::action::show_line_in_world(world, "swing", UiError::key(code.key()));
     crate::ui_host::script::live::fire_handler_events(world);
 }
 
@@ -128,26 +128,23 @@ fn latched(refusal: Res<SwingRefusal>) -> bool {
 
 /// Entering the world drops the latch: the reference clears it from the game's initialization,
 /// which runs once per world entry.
-fn on_world_enter(mut refusal: ResMut<SwingRefusal>) {
-    refusal.clear();
+pub(crate) fn initialize_game(world: &mut World) {
+    if let Some(mut refusal) = world.get_resource_mut::<SwingRefusal>() {
+        refusal.clear();
+    }
 }
 
 pub(crate) struct SwingRefusalPlugin;
 
 impl Plugin for SwingRefusalPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SwingRefusal>()
-            .add_systems(
-                PostUpdate,
-                show_swing_refusal
-                    .run_if(latched)
-                    .in_set(crate::units::creature_anim::KeyRounds)
-                    .before(crate::units::creature_anim::route_swing_impacts),
-            )
-            .add_systems(
-                OnEnter(benilla_session::char_select::ClientState::InWorld),
-                on_world_enter,
-            );
+        app.init_resource::<SwingRefusal>().add_systems(
+            PostUpdate,
+            show_swing_refusal
+                .run_if(latched)
+                .in_set(crate::units::creature_anim::KeyRounds)
+                .before(crate::units::creature_anim::route_swing_impacts),
+        );
     }
 }
 
@@ -209,12 +206,12 @@ mod tests {
     /// the next one waits out the four seconds, and a landed swing ends it.
     #[test]
     fn the_line_shows_in_our_players_pre_animate_every_four_seconds() {
-        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(
             &["UI_ERROR_MESSAGE"],
             "(...)",
         );
         rig.lua("ERR_BADATTACKFACING = 'facing'");
-        let frame = |rig: &mut crate::ui_host::script_calls::raise_step_tests::RaiseRig,
+        let frame = |rig: &mut crate::frames::lua_api::calls::raise_step_tests::RaiseRig,
                      secs: f32| {
             rig.advance(secs);
             show_swing_refusal(rig.world());

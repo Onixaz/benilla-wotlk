@@ -31,11 +31,11 @@ use benilla_world::terrain_stream::{CurrentArea, WorldLoadProgress};
 use benilla_world::world_map::CurrentMap;
 
 use super::probes::ProbeClock;
+use crate::frames::battlefield::Battlefield;
+use crate::frames::battlefield::BattlefieldQueue;
 use crate::game_world::world_state::WorldStates;
 use crate::player::Player;
 use crate::target::cursor_mode::npc_flags;
-use crate::windows::battlefield::Battlefield;
-use crate::windows::battlefield::BattlefieldQueue;
 use benilla_session::net::{ChatKind, ClientCommand, DroppedOpcodes, NetCommands, ObjectStore};
 
 /// One battleground's fixtures. The three battlemasters stand within ~35 yd of each other in
@@ -206,7 +206,7 @@ struct BgProbe {
     phase: Phase,
     /// The Lua event tap is in and believed live; cleared when a drain finds it gone, because the
     /// interface VM is minted fresh on every world entry
-    /// (`ui_host::script::lifecycle::mint_entry_vm`).
+    /// (`frames::lifecycle::mint_entry_vm`).
     tap_installed: bool,
     /// The tap raised on install, so an `EVENTS` line says the tap is broken, not that nothing
     /// fired.
@@ -370,10 +370,10 @@ fn bg_probe(world: &mut World) {
     };
     let now = f64::from(super::probes::probe_secs(world));
     // The probe stands in for a player at the keyboard: auto-AFK comes at 300 s of no input
-    // (`windows::chat::idle`), and vmangos removes an AFK player from a battleground
+    // (`frames::chat::idle`), and vmangos removes an AFK player from a battleground
     // (`Player.cpp:1741-1742`).
     world
-        .resource_mut::<crate::windows::chat::idle::LastInput>()
+        .resource_mut::<crate::frames::chat::idle::LastInput>()
         .stamp_present(std::time::Duration::from_secs_f64(now));
     let units = super::probes::seen(world);
     let pos = world.resource::<Player>().pos;
