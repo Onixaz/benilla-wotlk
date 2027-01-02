@@ -937,7 +937,7 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
     // GetInventoryItemsForSlot(slot [, table]) (`0x5e95c0`): every held item that fits the
     // 1-based slot, location → entry: the equipment, the backpack and bags, and with a banker the
     // bank. A number outside 1..19 (after the chop to 32 bits, so 2^32 + 1 is slot 1) answers
-    // nothing; a slot name is its last
+    // no values, as does a call with no active player; a slot name is its last
     // `PaperDollItemFrame.dbc` row's number less one, unbounded, where 12340 keeps the number and
     // lists the slot after (`0x5e967f`, docs/DEVIATIONS.md); row 0 is refused (`0x5e9696`).
     g.set(
@@ -953,7 +953,8 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
                     // against 0x12 (`0x5e95e8`, `0x5e9603`, `0x5e9609`).
                     let slot0 = super::binding_abi::chop(n - 1.0) as u32;
                     if slot0 >= EQUIPMENT_SET_SLOTS as u32 {
-                        return Ok(Value::Nil);
+                        // No values (`xor eax,eax` at `0x5e961a`), not a nil.
+                        return Ok(MultiValue::new());
                     }
                     i64::from(slot0)
                 }
@@ -967,6 +968,10 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
                 _ => return Err(mlua::Error::runtime(USAGE)),
             };
             let t = result_table(lua, into.as_ref())?;
+            // No active player: no values either (`0x5e96dc`), the table unfilled.
+            if model_ref_of(lua).player_guid() == 0 {
+                return Ok(MultiValue::new());
+            }
             let fits = i32::try_from(slot0).unwrap_or(i32::MAX);
             let model = model_ref_of(lua);
             let usable = |item_id: u32| {
@@ -996,7 +1001,7 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
                     t.set(place.location(), c.item_id)?;
                 }
             }
-            Ok(Value::Table(t))
+            Ok(MultiValue::from_vec(vec![Value::Table(t)]))
         })?,
     )?;
     Ok(())
@@ -1170,6 +1175,10 @@ mod tests {
         let mut s = UiScript::new().unwrap();
         s.set_paperdoll_item_frame(crate::script::tests::common::paperdoll_rows());
         s.register_cvars([("equipmentManager", "1")]);
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 1,
+            ..Default::default()
+        });
         s.set_unit(
             "player",
             Some(UnitState {
@@ -1457,6 +1466,11 @@ mod tests {
         use crate::script::{EquipBypass, EquipFacts, ItemTemplateView, PlayerReqState};
         let two_hand = EquipFacts::new(2, 8, 17, 0);
         let mut s = UiScript::new().unwrap();
+        // An active player: with none the list answers no values (`0x5e96dc`).
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 1,
+            ..Default::default()
+        });
         s.set_inventory_slots(Default::default());
         s.set_container(
             0,
@@ -1542,6 +1556,11 @@ mod tests {
     fn the_flyout_lists_one_and_off_hand_weapons_for_the_off_hand_only_with_dual_wield() {
         use crate::script::{EquipFacts, ItemTemplateView, PlayerReqState};
         let mut s = UiScript::new().unwrap();
+        // An active player: with none the list answers no values (`0x5e96dc`).
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 1,
+            ..Default::default()
+        });
         s.set_inventory_slots(Default::default());
         s.set_container(
             0,
@@ -1624,6 +1643,11 @@ mod tests {
     fn the_flyout_ignores_required_skill_spell_and_rank_legs() {
         use crate::script::{EquipFacts, ItemTemplateView, PlayerReqState};
         let mut s = UiScript::new().unwrap();
+        // An active player: with none the list answers no values (`0x5e96dc`).
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 1,
+            ..Default::default()
+        });
         s.set_inventory_slots(Default::default());
         s.set_container(
             0,
@@ -1784,6 +1808,33 @@ mod tests {
             for _, slot in ipairs({ "0", "20", "-2 ^ 31", "2 ^ 31 + 1", "2 ^ 32" }) do
                 assert(at(slot) == nil, slot)
             end
+            "#,
+        )
+        .unwrap();
+    }
+
+    /// `GetInventoryItemsForSlot` returns no values, not a nil, for a number outside 1..19
+    /// (`0x5e961a`) and with no active player (`0x5e96dc`), a given table left unfilled.
+    #[test]
+    fn the_flyout_list_misses_return_no_values() {
+        let mut s = script();
+        s.run(
+            r#"
+            assert(select('#', GetInventoryItemsForSlot(16)) == 1)
+            for _, slot in ipairs({ 0, 20, -1, 2 ^ 32 }) do
+                assert(select('#', GetInventoryItemsForSlot(slot)) == 0, slot)
+                assert(select('#', GetInventoryItemsForSlot(slot, {})) == 0, slot)
+            end
+            "#,
+        )
+        .unwrap();
+        s.set_unit_guids(&crate::script::UnitGuids::default());
+        s.run(
+            r#"
+            local t = {}
+            assert(select('#', GetInventoryItemsForSlot(16, t)) == 0, "no player")
+            assert(next(t) == nil, "nothing filled")
+            assert(select('#', GetInventoryItemsForSlot("MainHandSlot")) == 0)
             "#,
         )
         .unwrap();
