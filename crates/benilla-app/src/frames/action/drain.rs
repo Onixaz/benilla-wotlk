@@ -276,6 +276,15 @@ impl AttackPress<'_, '_> {
         }
     }
 
+    /// `SpellStopCasting`'s first step: the combat-mode teardown (`0x800bd8` -> `0x6e1660`), its
+    /// stop gated on its own attack-target test.
+    pub(crate) fn end_auto_ranged(
+        &mut self,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
+    ) {
+        self.seam.stop(false, sink);
+    }
+
     fn attack_target_off(&mut self, sink: &mut dyn crate::frames::action::signals::SignalSink) {
         let engaged = self.pick.engaged();
         let Self { seam, .. } = self;
