@@ -101,17 +101,23 @@ fn on_buy_failed(In(ev): In<SessionEvent>, world: &mut World) {
     }
 }
 
-/// `SMSG_SELL_ITEM`'s error path (`0x6d1540`): a nonzero reason's line shows (`0x6d15f7`), then the named item unlocks, line or none (`0x6d1600`-`0x6d160e`).
+/// `SMSG_SELL_ITEM`'s error path (`0x6d1540`): a nonzero reason's line shows (`0x6d15f7`) when the vendor it names is a unit in view (`0x6d15d3`-`0x6d15df`), then the named item unlocks, line or none (`0x6d1600`-`0x6d160e`).
 fn on_sell_failed(
     In(ev): In<SessionEvent>,
+    objects: crate::net::Objects,
     mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let SessionEvent::VendorSellFailed {
-        item_guid, reason, ..
+        vendor,
+        item_guid,
+        reason,
     } = ev
     {
         debug!("net: sell failed (reason {reason})");
-        if let Some(key) = super::sell_error_key(reason) {
+        let in_view = objects
+            .object(vendor)
+            .is_some_and(|o| o.type_mask() & 0x8 != 0);
+        if let Some(key) = super::sell_error_key(reason).filter(|_| in_view) {
             crate::windows::action::show_in_turn(
                 &mut ui,
                 "ui_merchant",
@@ -141,11 +147,27 @@ mod tests {
 
     const ITEM: u64 = 0x4000_0000_0000_0007;
 
-    /// A refusal of `reason` naming the locked item, as a cursor sale leaves it (`0x585421`):
-    /// what the handler showed and whether the item is still locked.
-    fn refuse(reason: u8) -> (Vec<benilla_ui::frames::action::errors::UiError>, bool) {
+    const VENDOR: u64 = 0xf130_0000_0000_0008;
+
+    /// A refusal of `reason` by `vendor` naming the locked item, as a cursor sale leaves it
+    /// (`0x585421`), with [`VENDOR`] in view: what the handler showed and whether the item is still
+    /// locked.
+    fn refuse_by(
+        vendor: u64,
+        reason: u8,
+    ) -> (Vec<benilla_ui::frames::action::errors::UiError>, bool) {
         let mut app = App::new();
-        app.init_resource::<PendingItemOps>()
+        let unit = benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_OBJECT_TYPE,
+            0x8,
+        )]);
+        let unit = app
+            .world_mut()
+            .spawn(benilla_session::net::ObjectStore(unit))
+            .id();
+        app.insert_resource(benilla_session::net::GuidIndex([(VENDOR, unit)].into()))
+            .init_resource::<benilla_session::net::SelfGuid>()
+            .init_resource::<PendingItemOps>()
             .init_resource::<crate::ui_host::script::live::UiEvents>();
         app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
         super::register(&mut app);
@@ -154,7 +176,7 @@ mod tests {
         crate::net::handlers::dispatch(
             app.world_mut(),
             vec![SessionEvent::VendorSellFailed {
-                vendor: 0,
+                vendor,
                 item_guid: ITEM,
                 reason,
             }],
@@ -162,6 +184,20 @@ mod tests {
         crate::ui_host::script::live::fire_handler_events(app.world_mut());
         let locked = app.world().resource::<PendingItemOps>().is_locked(ITEM);
         (crate::windows::action::take_lines_in_turn(), locked)
+    }
+
+    fn refuse(reason: u8) -> (Vec<benilla_ui::frames::action::errors::UiError>, bool) {
+        refuse_by(VENDOR, reason)
+    }
+
+    /// A vendor that is no unit in view, as the server's zero guid, shows no line (`0x6d15df`); the
+    /// item unlocks all the same.
+    #[test]
+    fn a_refusal_by_no_vendor_in_view_shows_no_line() {
+        for vendor in [0, VENDOR + 1] {
+            let (lines, locked) = refuse_by(vendor, sell_result::CANT_SELL_ITEM);
+            assert!(lines.is_empty() && !locked, "{vendor:#x}: {lines:?}");
+        }
     }
 
     /// `0x6d1600`-`0x6d160e`: the refusal shows its line and unlocks the item it names.
