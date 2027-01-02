@@ -323,9 +323,9 @@ pub(crate) struct TrackingSpell(pub(crate) u32);
 /// tracking spells, the tracking global and the queue it fires into.
 type OwnAuraWatch<'w> = (
     Option<Res<'w, benilla_session::net::SelfGuid>>,
-    Option<Res<'w, crate::windows::action::Spells>>,
-    Option<Res<'w, crate::windows::action::usable_cache::UsableCaches>>,
-    Option<Res<'w, crate::windows::spellbook::SpellBook>>,
+    Option<Res<'w, crate::frames::action::Spells>>,
+    Option<Res<'w, crate::frames::action::usable_cache::UsableCaches>>,
+    Option<Res<'w, crate::frames::spellbook::SpellBook>>,
     Option<ResMut<'w, TrackingSpell>>,
     Option<ResMut<'w, crate::ui_host::script::live::UiEvents>>,
     Option<ResMut<'w, crate::units::entities::seen_as::CreatureVision>>,
@@ -375,7 +375,7 @@ fn on_aura_update(
     if let (false, Some(spells), Some(ui)) = (mine, spells.as_deref(), ui.as_mut()) {
         for &(spell, removed) in &all_moves {
             if !removed {
-                crate::windows::companion::mount_updates(spell, &spells.catalog, ui);
+                crate::frames::companion::mount_updates(spell, &spells.catalog, ui);
             }
         }
     }
@@ -438,17 +438,17 @@ fn on_aura_update(
         let moves_usability = spells
             .as_ref()
             .and_then(|s| s.catalog.get(spell))
-            .is_some_and(crate::windows::action::usable_cache::moves_usability);
+            .is_some_and(crate::frames::action::usable_cache::moves_usability);
         if let (true, Some(ui)) = (moves_usability, ui.as_mut()) {
-            ui.world(crate::windows::action::usable_cache::step(
-                crate::windows::action::usable_cache::Pass::Full,
+            ui.world(crate::frames::action::usable_cache::step(
+                crate::frames::action::usable_cache::Pass::Full,
             ));
         }
         if update.all {
             continue;
         }
         if let Some(ui) = ui.as_mut() {
-            ui.world(move |world| crate::windows::action::slots::aura_changed(world, spell));
+            ui.world(move |world| crate::frames::action::slots::aura_changed(world, spell));
         }
         // A tracking aura's removal clears the spell (`0x722113`), one added that is not already
         // the spell sets it (`0x727804`).
@@ -480,7 +480,7 @@ fn on_aura_update(
     }
     for spell in live {
         if let Some(ui) = ui.as_mut() {
-            ui.world(move |world| crate::windows::action::slots::aura_changed(world, spell));
+            ui.world(move |world| crate::frames::action::slots::aura_changed(world, spell));
         }
         // An `ALL` packet's live tracking aura sets the spell whatever it was (`0x72f9b5`).
         if let (true, Some(t)) = (is_tracking(spell), tracking.as_mut()) {
@@ -491,24 +491,22 @@ fn on_aura_update(
         }
     }
     if let Some(ui) = ui.as_mut() {
-        ui.world(move |world| {
-            crate::windows::action::usable_cache::aura_read(world, unit, changed)
-        });
-        ui.world(move |world| crate::windows::cast::auras_changed(world, unit, changed));
+        ui.world(move |world| crate::frames::action::usable_cache::aura_read(world, unit, changed));
+        ui.world(move |world| crate::frames::cast::auras_changed(world, unit, changed));
     }
     // Our own auras' effects come and go with the packet (`0x71e930`, `0x724820`).
     if let (Some(moves), Some(spells), Some(ui)) = (moves, spells, ui.as_mut()) {
         for (spell_id, removed) in moves {
-            crate::windows::companion::mount_updates(spell_id, &spells.catalog, ui);
+            crate::frames::companion::mount_updates(spell_id, &spells.catalog, ui);
             // An open-stable effect's removal closes the stable, forced (`0x71ea25`).
             let opens_stable = || {
                 spells.catalog.get(spell_id).is_some_and(|rec| {
                     rec.effect_apply_aura
-                        .contains(&crate::windows::stable::SPELL_AURA_OPEN_STABLE)
+                        .contains(&crate::frames::stable::SPELL_AURA_OPEN_STABLE)
                 })
             };
             if removed && opens_stable() {
-                ui.world(crate::windows::stable::close_forced);
+                ui.world(crate::frames::stable::close_forced);
             }
         }
     }
@@ -967,7 +965,7 @@ mod tests {
     fn our_own_vision_aura_sets_and_clears_the_creature() {
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
         let mut app = app();
         app.insert_resource(spells)

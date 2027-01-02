@@ -112,7 +112,7 @@ pub fn validate_farclip(setting: f32, map_id: u32) -> f32 {
 /// every fallback row holds 1.
 ///
 /// Latched, as the reference registers it ("set pending gxRestart"): a write moves this at the
-/// `RestartGx` commit, and `benilla-app`'s `host::video` hands it to the world camera then.
+/// `RestartGx` commit, and `benilla-app`'s `runtime::video` hands it to the world camera then.
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct MsaaSetting {
     /// The requested sample count; 1 is none.

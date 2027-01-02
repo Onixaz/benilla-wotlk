@@ -191,7 +191,7 @@ fn pose_frame(
 #[allow(clippy::type_complexity)] // one probe's full input set
 fn overlay_frame(
     frame: Res<FrameCount>,
-    screen: Option<Res<crate::glue::loading_screen::LoadingScreen>>,
+    screen: Option<Res<crate::ui_host::loading_screen::LoadingScreen>>,
     fade: Option<Res<crate::ui_host::screen_fade::ScreenFade>>,
     quads: Option<Res<crate::ui_host::pass::UiQuads>>,
     booths: Query<(Entity, &Transform, &GlobalTransform), With<crate::ui_host::portrait::BoothCam>>,

@@ -122,7 +122,7 @@ impl Plugin for ProbeKeyPlugin {
             fire_probe_key
                 .after(bevy::input::InputSystems)
                 // After the loading cover empties every button plane, so the press survives.
-                .after(crate::glue::loading_screen::CoverInput),
+                .after(crate::ui_host::loading_screen::CoverInput),
         );
     }
 }

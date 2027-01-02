@@ -210,8 +210,8 @@ pub(crate) mod fixture {
     }
 
     /// Resurrection on range row 4, 0 to 30 yd.
-    pub(crate) fn spells() -> crate::windows::action::Spells {
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+    pub(crate) fn spells() -> crate::frames::action::Spells {
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
             RESURRECTION,
             benilla_formats::SpellDisplay {

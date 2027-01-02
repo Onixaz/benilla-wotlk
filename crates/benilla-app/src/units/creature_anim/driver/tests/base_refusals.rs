@@ -2373,7 +2373,7 @@ fn a_seated_feign_or_dead_stand_state_lies_down_in_its_seat() {
 /// later of the loot and a kit has the base.
 #[test]
 fn our_loot_and_a_kit_of_one_pass_take_the_base_in_arrival_order() {
-    use crate::windows::loot::LootKneel;
+    use crate::frames::loot::LootKneel;
     let looter = |kneels| {
         let mut rig = Rig::with_clips(&[(LOOT, 1.0, false)]);
         rig.app.insert_resource(LootKneel(kneels));

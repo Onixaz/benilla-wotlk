@@ -42,7 +42,8 @@ pub(crate) fn land_here(
     // Both readers drain every frame on their own cursors; a teleport while an ask is out is the
     // landing.
     let arrived = teleports.read().count() > 0 || worldports.read().count() > 0;
-    let asked = asks.read().count() > 0 || crate::run_mode::dev_chord(&keys, KeyCode::KeyG);
+    let asked =
+        asks.read().count() > 0 || crate::runtime::run_mode::dev_chord(&keys, KeyCode::KeyG);
 
     if let Some(deadline) = *pending {
         if arrived {

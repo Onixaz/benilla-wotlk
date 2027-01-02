@@ -30,7 +30,7 @@ impl RosterTarget<'_, '_> {
     pub(super) fn follow(
         &self,
         selection: &mut ResMut<Selection>,
-        group: Option<&crate::windows::party::GroupState>,
+        group: Option<&crate::frames::party::GroupState>,
         held: impl Fn(Entity) -> bool,
     ) -> bool {
         let Some(guid) = selection.guid else {
@@ -93,7 +93,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<GuidIndex>();
         world.init_resource::<Selection>();
-        let mut group = crate::windows::party::GroupState::default();
+        let mut group = crate::frames::party::GroupState::default();
         group.apply_list(
             0,
             0,
@@ -123,7 +123,7 @@ mod tests {
             .run_system_once(
                 |mut selection: ResMut<Selection>,
                  roster: RosterTarget,
-                 group: Res<crate::windows::party::GroupState>,
+                 group: Res<crate::frames::party::GroupState>,
                  held: Query<(), With<Guid>>| {
                     let left = roster.follow(&mut selection, Some(&group), |e| held.contains(e));
                     (selection.target, selection.guid, left)
@@ -175,7 +175,7 @@ mod tests {
         world.despawn(back);
         assert_eq!(step(&mut world), (None, Some(MEMBER), false));
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .apply_list(0, 0, Vec::new(), ME, None, Some(ME));
         assert_eq!(
             step(&mut world),

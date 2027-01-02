@@ -133,7 +133,7 @@ fn a_pending_selection_shows_its_point_at_the_answer_until_the_quest_leaves() {
     let rx = tap(&mut rig);
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::quest_log::QuestLog>()
+        .resource_mut::<crate::frames::quest_log::QuestLog>()
         .clear_session();
     call(&mut rig, "SelectQuestLogEntry(2)");
     assert_eq!(point(&rig), None, "nothing to show yet");
@@ -409,7 +409,7 @@ fn a_reward_picked_at_an_earlier_turn_in_line_prints_and_clears_the_latch() {
     let latch = |rig: &Rig| {
         rig.app
             .world()
-            .non_send_resource::<crate::windows::quest::QuestGiver>()
+            .non_send_resource::<crate::frames::quest::QuestGiver>()
             .chosen_reward
     };
     assert_eq!(latch(&rig), 0);
@@ -534,7 +534,7 @@ fn set_tracking_reaches_the_markers_in_the_call() {
     let tracking = |rig: &Rig| {
         rig.app
             .world()
-            .resource::<crate::windows::quest::TrivialQuestTracking>()
+            .resource::<crate::frames::quest::TrivialQuestTracking>()
             .0
     };
     assert!(!tracking(&rig));
@@ -617,7 +617,7 @@ fn panels(rig: &mut Rig, events: Vec<SessionEvent>) -> String {
 fn giver(rig: &Rig) -> Option<u64> {
     rig.app
         .world()
-        .non_send_resource::<crate::windows::quest::QuestGiver>()
+        .non_send_resource::<crate::frames::quest::QuestGiver>()
         .npc
 }
 
@@ -824,7 +824,7 @@ fn each_panel_kind_from_an_unheld_giver_keeps_the_giver_text_and_interact_target
             let target = rig
                 .app
                 .world()
-                .resource::<crate::windows::session::InteractTarget>();
+                .resource::<crate::frames::session::InteractTarget>();
             assert_eq!(target.0, Some(NPC), "{reads}");
         }
     }

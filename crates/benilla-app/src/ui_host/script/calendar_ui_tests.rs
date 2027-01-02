@@ -89,7 +89,7 @@ fn october(month_day: i32, hour: i32) -> u32 {
 fn calendar() -> Option<UiScript> {
     let data = benilla_formats::wow_data_or_skip!(None);
     let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let catalog = crate::windows::calendar::read_catalog(&mut chain).expect("the holiday tables");
+    let catalog = crate::frames::calendar::read_catalog(&mut chain).expect("the holiday tables");
     let (mut s, _) =
         super::layer_tests::production_load_seeded("calendar", false, "", |_| {}, |_| {});
     let _ = s.take_errors();
@@ -157,7 +157,7 @@ fn snapshot() -> CalendarSnapshotView {
 /// the invite on its day and the holidays the install schedules, and opens the invite.
 #[test]
 fn the_stock_calendar_shows_the_month_and_opens_an_invite() {
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(mut s) = calendar() else {
@@ -271,7 +271,7 @@ fn the_stock_calendar_shows_the_month_and_opens_an_invite() {
 /// and Create sends the titled event at its day and time.
 #[test]
 fn the_stock_editor_creates_an_event() {
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(mut s) = calendar() else {

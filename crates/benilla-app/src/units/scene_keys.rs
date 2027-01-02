@@ -637,7 +637,7 @@ fn show_low_detail(world: &mut World, _args: &str) -> Vec<String> {
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    use crate::host::console::ConsoleCommandApp;
+    use crate::runtime::console::ConsoleCommandApp;
     app.init_resource::<KeyWalkState>()
         .init_resource::<EndedUnits>()
         .init_resource::<BareStalkers>()

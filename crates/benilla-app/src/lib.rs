@@ -33,36 +33,30 @@ static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// native stack does (it needs about 0.75 MiB at that limit; the PE default is 1 MiB).
 pub const MAIN_THREAD_STACK: usize = 8 << 20;
 
-pub mod addon_harness;
-mod crash;
 /// The dev/player seam: the instrument groups and the boundary rule. Always compiled; what it holds
 /// is not.
 mod dev;
+mod frames;
 mod game_destroy;
 mod game_loop;
 mod game_plugins;
+mod game_start;
+#[cfg(test)]
+pub(crate) mod game_test_support;
 mod items;
 mod net;
 mod player;
-mod run_mode;
-mod shaders;
 
 mod game_world;
 mod glue;
-mod host;
-/// Where "the client is going down" is observed, in `Last`; every system that persists state on the
-/// way out registers through it.
-mod shutdown;
+mod runtime;
 mod sound;
 /// The two talent spell-modifier tables (`SMSG_SET_FLAT_/PCT_SPELL_MODIFIER`) and the read that
 /// puts them on a number.
 mod spell;
 mod target;
-#[cfg(test)]
-pub(crate) mod test_support;
 mod ui_host;
 mod units;
-mod windows;
 
 use bevy::prelude::*;
 
@@ -73,6 +67,8 @@ pub use benilla_world::build_id::BuildId;
 /// `benilla-worldview` shim.
 pub use benilla_world::worldview::run as run_worldview;
 pub use bevy::app::AppExit;
+/// The addon survey, for the `addon_harness` example.
+pub use dev::addon_harness;
 // A crate on top of benilla reads objects and interacts through these, with no protocol dependency.
 pub use benilla_protocol::{messages::ObjectType, ObjectFields};
 pub use net::Objects;
@@ -96,14 +92,14 @@ pub fn run_with(build: BuildId, extend: impl FnOnce(&mut App)) -> AppExit {
 /// build resolves it from the launcher's folder, which [`run_with`] sets, so ask from `extend` or
 /// a system, never before.
 pub fn config_dir() -> Option<std::path::PathBuf> {
-    host::local_state::home()
+    runtime::local_state::home()
 }
 
 /// The addon folder, `Interface\AddOns\` under `benilla-config/` (or the install, for the drop-in
 /// `Wow.exe`), where benilla finds addons and their art and fonts: an addon a crate on top ships
 /// is written here. `None` and timing as [`config_dir`].
 pub fn addons_dir() -> Option<std::path::PathBuf> {
-    host::local_state::addons_dir()
+    runtime::local_state::addons_dir()
 }
 
 /// What a crate on top of benilla adds to the built app ([`run_with`]).
@@ -154,14 +150,14 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
     }
 
     // The locale, before anything opens the chain or a script asks (`0x402d50`, `0x4068ce`).
-    let locale = benilla_formats::boot_locale(host::cvars::boot_cvar("locale").as_deref());
+    let locale = benilla_formats::boot_locale(runtime::cvars::boot_cvar("locale").as_deref());
     benilla_ui::locale::set(locale.index, &locale.existing);
-    host::locale_names::boot(locale);
+    runtime::locale_names::boot(locale);
 
     // From here a panic leaves `Errors\<YYYY-MM-DD HH.MM.SS> Crash.txt`; armed before the
     // `App` exists, so a panic while plugins build is reported too.
-    crash::install(build);
-    host::client_logs::write_cpu_log();
+    runtime::crash::install(build);
+    runtime::client_logs::write_cpu_log();
 
     let mut app = App::new();
     // The panel footer and the build banner read the stamp back.
@@ -207,7 +203,7 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
 
     // With `$WOW_CAPTURE` set the app runs a deterministic, server-less capture (net off, so no
     // NPCs stream in) and exits.
-    let capturing = run_mode::scenario_active();
+    let capturing = runtime::run_mode::scenario_active();
     // Every instrumented run, captures and live probes, opens in the background so it never takes
     // over a person's screen; `WOW_BG` overrides.
     let background = benilla_world::bgwin::background_run();
@@ -239,22 +235,22 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
         ),
     }
 
-    // No `game://` source: the five UI shaders are compiled in by `crate::shaders`
-    // (`embedded://benilla_app/shaders/…`), so no build-machine path reaches the binary.
+    // No `game://` source: the three UI shaders are compiled in by `crate::ui_host::shaders`
+    // (`embedded://benilla_app/ui_host/shaders/…`), so no build-machine path reaches the binary.
 
     app.add_plugins(benilla_world::boot::tuned_default_plugins(Window {
         title: "benilla".into(),
         // Born in the player's display mode (`gxWindow` read straight off `Config.wtf`) rather
         // than flipped into it at `Startup`, which would flash on every launch and, under
         // gamescope, spend the first second in the input state fullscreen is meant to end.
-        // Instrumented runs stay windowed (`host::video::windowed_env`).
-        mode: host::video::boot_window_mode(),
-        resolution: host::video::at_requested_dpi(
+        // Instrumented runs stay windowed (`runtime::video::windowed_env`).
+        mode: runtime::video::boot_window_mode(),
+        resolution: runtime::video::at_requested_dpi(
             // `$WOW_WIN=WxH` (logical px) overrides the size. FFXGlow's blur is pinned in
             // texels, so thin bright features self-amplify at high resolution; matching the
             // reference's pixel density (`WOW_WIN=512x288` on a 2× display is 1024×576)
             // isolates that term.
-            host::video::requested_window_size()
+            runtime::video::requested_window_size()
                 // A run that reads no pixels gets a small window: it is held `AlwaysOnTop`
                 // against the occlusion throttle (`dev::capture::ProbeFocusPlugin`), and small and
                 // cornered keeps it out of the way. Pixel runs keep the full size.
@@ -262,22 +258,22 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
                     UVec2::new(640, 360)
                 } else {
                     // The player's `gxResolution`; `bevy_winit` ignores it while fullscreen.
-                    host::video::boot_windowed_size()
+                    runtime::video::boot_windowed_size()
                 })
                 .into(),
         ),
         // `$WOW_NOVSYNC=1` uncaps presentation from boot so a headless FPS-journal run measures
         // frame cost, not the vsync ceiling; otherwise the player's `gxVSync` takes over from
-        // `Startup` ([`crate::host::video`]).
-        present_mode: host::video::present_mode(!host::video::novsync_env()),
+        // `Startup` ([`crate::runtime::video`]).
+        present_mode: runtime::video::present_mode(!runtime::video::novsync_env()),
         // `gxTripleBuffer`'s frames in flight from birth; `video` re-asserts it at each restart.
-        desired_maximum_frame_latency: host::video::boot_frame_latency(),
+        desired_maximum_frame_latency: runtime::video::boot_frame_latency(),
         // A background run opens unfocused, so it cannot take keystrokes meant for another app, and
         // is born `AlwaysOnBottom` (`kCGNormalWindowLevel - 1`), so winit's two raises before the
         // first frame cannot flash it on top. `BgWinPlugin` promotes it to Normal once the launch
         // settles, so it can still be raised.
         focused: !background,
-        // Shown once fitted to the monitor (`host::video::BootReveal`), never at the OS's default spot
+        // Shown once fitted to the monitor (`runtime::video::BootReveal`), never at the OS's default spot
         // and size, unpainted.
         visible: false,
         window_level: if background {
@@ -292,24 +288,24 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
     // `Window` above.
     .add_plugins(benilla_world::bgwin::BgWinPlugin)
     // macOS `Cmd+Q` goes straight to `terminate:`, which never runs another frame, so the session
-    // was never written; re-pointed at the window close, which [`shutdown`] sees.
+    // was never written; re-pointed at the window close, which `runtime::shutdown` sees.
     .add_plugins(benilla_world::mac_quit::MacQuitPlugin)
     // The engine as one group; `world_plugins.rs` has its load-bearing ordering edges and what it
     // leaves out (`pipe_warm`).
     .add_plugins(benilla_world::world_plugins::WorldPlugins)
     .add_plugins(benilla_scene::ScenePlugins)
     // The instruments, which the engine group does not carry; `--no-default-features` compiles them
-    // all out (see `dev.rs`).
+    // all out (see `dev/mod.rs`).
     .add_plugins(dev::DevToolsPlugin)
     // The FPS journal ships: `/console fpsJournal 1` appends a per-second row of position, frame
     // cost and the GPU's per-pass split to `benilla-config/Diagnostics/fps-journal.csv`;
     // `WOW_FPS_JOURNAL=<csv>` is the harness lever.
-    .add_plugins(host::perf::FpsJournalPlugin)
+    .add_plugins(runtime::perf::FpsJournalPlugin)
     // The game as one group on top of the engine; `game_plugins.rs` has its members, its
     // load-bearing ordering edges and the test that builds it headless.
     .add_plugins(game_plugins::GamePlugins {
         connect: !capturing,
-        start: run_mode::start_state(),
+        start: runtime::run_mode::start_state(),
     });
 
     // benilla-assets' loaders go into the live `AssetServer`, so they register after `AssetPlugin`.

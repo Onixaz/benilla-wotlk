@@ -288,7 +288,7 @@ pub(crate) struct WorldBackdropPlugin;
 
 /// Render scale's change callback, clamped to [`RENDER_SCALE_RANGE`]; the backdrop and the
 /// camera's factor follow together on the next frame.
-pub(crate) fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut scale: ResMut<RenderScale>) {
+pub(crate) fn on_cvar(ev: On<crate::runtime::cvars::CvarChanged>, mut scale: ResMut<RenderScale>) {
     if ev.is("renderScale") {
         scale.0 = ev
             .num()

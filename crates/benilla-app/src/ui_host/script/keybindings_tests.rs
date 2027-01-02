@@ -56,7 +56,7 @@ fn every_command_body_compiles() {
 #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
 fn every_stock_body_calls_what_the_load_defines() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (s, failures) = super::layer_tests::production_load_with("bindcalls", false, "", |_| {});
