@@ -927,7 +927,6 @@ mod tests {
         world.init_resource::<benilla_session::net::Reputations>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::AutoRepeatActive>();
-        world.init_resource::<bevy::ecs::message::Messages<crate::units::creature_anim::SheathRequest>>();
     }
 
     /// A world with the lockbox at bag 0 slot 3 locked, as its `CMSG_OPEN_ITEM` send leaves it.
@@ -1137,7 +1136,6 @@ mod tests {
         world.init_resource::<UiEvents>();
         world.init_resource::<crate::items::Items>();
         world.insert_non_send_resource(crate::items::RecordWaits::default());
-        world.init_resource::<bevy::ecs::message::Messages<crate::player::StandStateRequest>>();
         world.init_resource::<crate::player::Player>();
         world.spawn((
             SelfPlayer,

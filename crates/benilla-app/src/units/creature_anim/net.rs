@@ -10,7 +10,7 @@ use bevy::prelude::*;
 
 use super::{
     Engaged, EnvDamageTable, KitPush, MountFlourish, PendingImpacts, PlaySeq, RangedHold,
-    SheathRequest, SwingImpact, SwingMessage,
+    SheathCalls, SwingImpact, SwingMessage,
 };
 use crate::net::NetHandlerApp;
 use crate::spell::swing_refusal::SwingRefusal;
@@ -251,7 +251,7 @@ fn on_attacker_state(
     self_guid: Res<SelfGuid>,
     mut swings: MessageWriter<SwingMessage>,
     mut flush: SwingFlushes,
-    mut sheaths: MessageWriter<SheathRequest>,
+    mut sheaths: SheathCalls,
     mut refusal: ResMut<SwingRefusal>,
     stores: Query<&mut benilla_session::net::ObjectStore>,
     mut play_seq: ResMut<PlaySeq>,
@@ -485,7 +485,7 @@ fn attacker_state(
     self_guid: &SelfGuid,
     swings: &mut MessageWriter<SwingMessage>,
     flush: &mut SwingFlushes,
-    sheaths: &mut MessageWriter<SheathRequest>,
+    sheaths: &mut SheathCalls,
     refusal: &mut SwingRefusal,
     stores: &Query<&mut benilla_session::net::ObjectStore>,
     seq: u64,
@@ -526,10 +526,7 @@ fn attacker_state(
         // A resolved attacker draws melee (sheath state 1) before any hit-info handling, even when
         // `HitInfo & 0x10000` suppresses the swing's animation; the per-animation reconcile never
         // forces melee over a drawn bow.
-        sheaths.write(SheathRequest {
-            entity: e,
-            state: 1,
-        });
+        sheaths.set(e, 1);
         let swing = SwingMessage {
             attacker: e,
             ..swing
@@ -963,7 +960,6 @@ mod tests {
         world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<Messages<SwingMessage>>();
         world.init_resource::<Messages<SwingImpact>>();
-        world.init_resource::<Messages<SheathRequest>>();
         world.init_resource::<SwingRefusal>();
         let victim = world.spawn(Transform::default()).id();
         world.resource_mut::<GuidIndex>().0.insert(MOB, victim);

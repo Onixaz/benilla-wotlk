@@ -7,7 +7,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::{move_trace, state, BodyQuery, Player, StandStateRequest};
+use super::{move_trace, state, BodyQuery, Player};
 use crate::units::creature_anim::Casting;
 use benilla_session::net::{ClientCommand, NetCommands};
 use benilla_session::net::{ObjectStore, SelfPlayer};
@@ -34,6 +34,17 @@ pub(super) struct SetterUnit<'w, 's> {
 }
 
 impl SetterUnit<'_, '_> {
+    /// Our echoed `UNIT_FIELD_BYTES_1` stand byte, and the setter's first guards: health ≤ 0 or
+    /// `UNIT_FIELD_FLAGS_2 & 0x1` (feigning, `0x6dcbac`), without `unit_reads_dead`'s stand state 7.
+    fn echoed(&self) -> (u8, bool) {
+        self.me.single().map_or((0, false), |(s, ..)| {
+            (
+                s.0.unit_stand_state(),
+                s.0.unit_is_dead() || s.0.unit_feigns_death(),
+            )
+        })
+    }
+
     /// Whether the setter refuses every state, standing up included.
     fn refuses(&self) -> bool {
         let Ok((store, controlled, seat, casting)) = self.me.single() else {
@@ -58,27 +69,23 @@ impl SetterUnit<'_, '_> {
     }
 }
 
-/// Runs this frame's stand-state decision.
+/// The stand our own movement volunteers, read once a frame; every other caller runs the setter in
+/// its own turn ([`set_stand`]).
 pub(super) fn update(
     player: &mut Player,
     body: &BodyQuery,
     net: &NetCommands,
-    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
-    asks: &mut MessageReader<StandStateRequest>,
-    server: &mut MessageReader<super::ServerStandState>,
     commands: &mut Commands,
     moving: bool,
     turned: bool,
     unit: &SetterUnit,
 ) {
-    // The echo into `UNIT_FIELD_BYTES_1` drives every observer's pose; `stand_pending`, the local
-    // commit ([`apply_locally`]), overlays it until it lands.
+    // The echo into `UNIT_FIELD_BYTES_1` drives every observer's pose; `stand_pending`, the client
+    // copy ([`predict`]), overlays it until it lands.
     let (stand_byte, reads_dead) = body
         .single()
         .ok()
         .and_then(|(.., store, _, _, _, _, _, _)| {
-            // The stand-state setter's first guards, health ≤ 0 or `UNIT_FIELD_FLAGS_2 & 0x1`
-            // (feigning, `0x6dcbac`), without `unit_reads_dead`'s stand state 7.
             store.map(|s| {
                 (
                     s.0.unit_stand_state(),
@@ -90,15 +97,7 @@ pub(super) fn update(
     if player.stand_pending == Some(stand_byte) {
         player.stand_pending = None; // the echo landed
     }
-    // `SMSG_STANDSTATE_UPDATE`'s handler committed its state in its turn ([`server_stand_state`]);
-    // its weapon stow runs here, with the body, before the volunteered logic below.
-    if let Some(s) = server.read().last().map(|m| m.state) {
-        stow(s, body, sheath);
-    }
-    let stand_state = player.stand_pending.unwrap_or(stand_byte);
-    // The queued asks (the `/sit` family): the last writer wins, on the single commit below. The X
-    // key's toggle commits inside its call ([`sit_or_stand`]).
-    let mut request_stand = asks.read().last().map(|r| r.state);
+    let stand_state = player.committed_stand_state(stand_byte);
     // Movement stands us up, volunteered, as the server never does: translation and a keyboard turn
     // reach the stand wrapper from any nonzero state (a key's and a jump's inside their call,
     // [`super::mover_sync`]); a left-drag orbit does not, nor a
@@ -112,29 +111,32 @@ pub(super) fn update(
             .queue
             .server()
             .any(|a| matches!(a, super::movement_net::OwedAck::Knock(_)));
-    if (moving || turned || knocked_out_of_it) && stand_state != 0 && request_stand.is_none() {
-        request_stand = Some(0);
+    if !(moving || turned || knocked_out_of_it) || stand_state == 0 {
+        return;
     }
-    // The reference stand-state setter's gates ([`SetterUnit`], [`state::stand_state_refused`]),
-    // silent and before the packet: no sitting while translating or swimming, no change at all
-    // while dead, casting or riding. It covers
-    // the posture emotes too, whose `Emotes.dbc` gate has no swim bit. The flags word is the live
-    // outbound one, a frame old, the `[[this+0xd8]+0x44]` the cast gates read.
-    if let Some(s) = request_stand.filter(|&s| {
-        unit.refuses() || state::stand_state_refused(reads_dead, player.move_flags(), s)
-    }) {
-        debug!(
-            "stand state {s} refused (dead {reads_dead}, move flags {:#x}, unit {} — the \
-              client's gate)",
-            player.move_flags(),
-            unit.refuses()
-        );
-        move_trace::posture("REFUSED", s, stand_state, player.move_flags());
-        request_stand = None;
+    if refused(player, 0, stand_state, reads_dead, unit) {
+        return;
     }
-    if let Some(s) = request_stand {
-        commit(player, s, stand_state, body, net, sheath, commands);
+    let changed = send_and_predict(player, 0, stand_state, net);
+    commands.queue(move |world: &mut World| local_apply(world, 0, changed));
+}
+
+/// The setter's gate ([`SetterUnit`], [`state::stand_state_refused`]), silent and before the
+/// packet: no sitting while translating or swimming, no change at all while dead, casting or
+/// riding. It covers the posture emotes too, whose `Emotes.dbc` gate has no swim bit. The flags word
+/// is the live outbound one, a frame old, the `[[this+0xd8]+0x44]` the cast gates read.
+fn refused(player: &Player, s: u8, stand_state: u8, reads_dead: bool, unit: &SetterUnit) -> bool {
+    let unit_refuses = unit.refuses();
+    if !unit_refuses && !state::stand_state_refused(reads_dead, player.move_flags(), s) {
+        return false;
     }
+    debug!(
+        "stand state {s} refused (dead {reads_dead}, move flags {:#x}, unit {unit_refuses} — the \
+         client's gate)",
+        player.move_flags(),
+    );
+    move_trace::posture("REFUSED", s, stand_state, player.move_flags());
+    true
 }
 
 /// `ToggleSheath` inside its call (`0x6e23a0`, called at `0x51a6d1`): past its silent guards, the
@@ -202,71 +204,60 @@ fn toggle_sheath_pick(
         .map(|state| (e, state))
 }
 
-/// The cast send's auto-stand in its turn (`0x80aed6` -> `0x71a360`), ahead of the cast it then
-/// records (`0x80b573`), which the setter refuses on.
-pub(crate) fn stand_for_cast(world: &mut World) {
-    if world
-        .run_system_cached(reads_standing)
-        .is_ok_and(|standing| !standing)
-    {
+/// The setter to standing, where our client copy (`0x6d64fa`) does not stand already: the cast
+/// send's auto-stand (`0x80aed6` -> `0x71a360`), ahead of the cast it then records (`0x80b573`),
+/// which the setter refuses on; a loot click's (`0x70609d`, `0x731353`), a click-to-move's or a
+/// follow's (`0x72759b`) and the taxi setup's (`0x5937dc`).
+pub(crate) fn stand_up(world: &mut World) {
+    if client_copy(world) != 0 {
         set_stand(world, 0);
     }
 }
 
-fn reads_standing(player: Option<Res<Player>>, body: BodyQuery) -> bool {
-    let echoed = body
-        .single()
-        .ok()
-        .and_then(|(.., store, _, _, _, _, _, _)| store.map(|s| s.0.unit_stand_state()))
-        .unwrap_or(0);
-    player.is_none_or(|p| p.committed_stand_state(echoed) == 0)
+/// A melee start's stand (`0x6e2771`), which tests the echoed byte (`0x6e2764`) and not our client
+/// copy: one from a seat the server has not echoed stands nothing, and a second before the echo
+/// sends again.
+pub(crate) fn stand_for_attack(world: &mut World) {
+    if echoed(world) != 0 {
+        set_stand(world, 0);
+    }
 }
 
-/// The queued asks' commit: a change only, through the setter past its gate ([`send_and_apply`]);
-/// a change of the client copy queues the local apply's tail ([`changed_tail`]) on the step's
-/// commands. 12340 calls the setter in each caller's turn with no compare; #1712 moves them.
-fn commit(
-    player: &mut Player,
-    s: u8,
-    stand_state: u8,
-    body: &BodyQuery,
-    net: &NetCommands,
-    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
-    commands: &mut Commands,
-) {
-    if s == stand_state {
-        return;
-    }
-    if send_and_apply(player, s, stand_state, body, net, sheath) {
-        commands.queue(move |world: &mut World| changed_tail(world, s));
-    }
+/// Our own echoed `UNIT_FIELD_BYTES_1` stand byte.
+fn echoed(world: &mut World) -> u8 {
+    world
+        .query_filtered::<&ObjectStore, With<SelfPlayer>>()
+        .iter(world)
+        .next()
+        .map_or(0, |s| s.0.unit_stand_state())
+}
+
+/// Our client copy of the stand state (`[player+0x1920]`), what its getter returns for our own
+/// player (`0x6d64fa`).
+fn client_copy(world: &mut World) -> u8 {
+    let echoed = echoed(world);
+    world
+        .get_resource::<Player>()
+        .map_or(echoed, |p| p.committed_stand_state(echoed))
 }
 
 /// The stand-state setter past its gate (`0x6dcb40`), which compares nothing to the current state:
-/// it sends (`0x6dcc84`), then applies locally (`0x6dcc8f`). Whether the client copy changed
-/// (`0x6e2b50`), which owes the local apply's tail ([`changed_tail`]).
-fn send_and_apply(
-    player: &mut Player,
-    s: u8,
-    stand_state: u8,
-    body: &BodyQuery,
-    net: &NetCommands,
-    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
-) -> bool {
+/// it sends (`0x6dcc84`), then writes the client copy, whose change its local apply
+/// ([`local_apply`], `0x6dcc8f`) is told.
+fn send_and_predict(player: &mut Player, s: u8, stand_state: u8, net: &NetCommands) -> bool {
     move_trace::posture("commit", s, stand_state, player.move_flags());
-    // The reference sends, then calls the local apply.
     let _ = net.0.send(ClientCommand::StandStateChange {
         state: u32::from(s),
     });
-    apply_locally(player, s, stand_state, body, sheath)
+    predict(&mut player.stand_pending, s, stand_state)
 }
 
-/// The stand-state setter (`0x6dcb40`) inside its caller's call, with the `World` lent: its gate,
-/// the send and the local apply, then the apply's tail ([`changed_tail`]). The UI idle's sit leg
-/// calls it (`0x52b31b`), so the change leaves in that idle's turn.
+/// The stand-state setter (`0x6dcb40`) in its caller's turn, with the `World` lent: its gate, the
+/// send and the local apply. It compares nothing to the current state, so each caller brings its
+/// own guard, and two calls before the echo send twice.
 pub(crate) fn set_stand(world: &mut World, s: u8) {
-    if let Ok(Some(s)) = world.run_system_cached_with(set_stand_now, Some(s)) {
-        changed_tail(world, s);
+    if let Ok(Some((s, changed))) = world.run_system_cached_with(set_stand_now, Some(s)) {
+        local_apply(world, s, changed);
     }
 }
 
@@ -274,38 +265,24 @@ pub(crate) fn set_stand(world: &mut World, s: u8) {
 /// (`0x51b207`), else the setter to sitting from an echoed stand byte of 0 (`0x51b216`,
 /// `0x51b223`), else to standing (`0x51b22f`).
 pub(crate) fn sit_or_stand(world: &mut World) {
-    if let Ok(Some(s)) = world.run_system_cached_with(set_stand_now, None) {
-        changed_tail(world, s);
+    if let Ok(Some((s, changed))) = world.run_system_cached_with(set_stand_now, None) {
+        local_apply(world, s, changed);
     }
 }
 
 /// The setter to `s` (`0x6dcb40`), or with `None` the stand toggle's pick off the echoed
-/// `UNIT_FIELD_BYTES_1` byte (`0x51b216`), not the local prediction; the setter sends with no
-/// compare to the current state, so two sits before the echo send twice. The state set when the
-/// client copy changed, whose tail is the caller's.
+/// `UNIT_FIELD_BYTES_1` byte (`0x51b216`), not the local prediction. The state sent and whether the
+/// client copy changed, for the caller's [`local_apply`]; `None` refused.
 fn set_stand_now(
     In(s): In<Option<u8>>,
     player: Option<ResMut<Player>>,
-    body: BodyQuery,
     net: Option<Res<NetCommands>>,
-    mut sheath: MessageWriter<crate::units::creature_anim::SheathRequest>,
     unit: SetterUnit,
-) -> Option<u8> {
+) -> Option<(u8, bool)> {
     let (Some(mut player), Some(net)) = (player, net) else {
         return None;
     };
-    let (stand_byte, reads_dead) = body
-        .single()
-        .ok()
-        .and_then(|(.., store, _, _, _, _, _, _)| {
-            store.map(|s| {
-                (
-                    s.0.unit_stand_state(),
-                    s.0.unit_is_dead() || s.0.unit_feigns_death(),
-                )
-            })
-        })
-        .unwrap_or((0, false));
+    let (stand_byte, reads_dead) = unit.echoed();
     let stand_state = player.committed_stand_state(stand_byte);
     let s = match s {
         Some(s) => s,
@@ -317,68 +294,70 @@ fn set_stand_now(
         }
         None => u8::from(stand_byte == 0),
     };
-    if unit.refuses() || state::stand_state_refused(reads_dead, player.move_flags(), s) {
-        move_trace::posture("REFUSED", s, stand_state, player.move_flags());
+    if refused(&player, s, stand_state, reads_dead, &unit) {
         return None;
     }
-    send_and_apply(&mut player, s, stand_state, &body, &net, &mut sheath).then_some(s)
+    let changed = send_and_predict(&mut player, s, stand_state, &net);
+    Some((s, changed))
 }
 
-/// The stand state's local apply, as the reference's, reached from the stand-state setter after its
-/// send and from `SMSG_STANDSTATE_UPDATE`; it sends nothing. A change writes the prediction
-/// (`[player+0x1920]`) and owes [`changed_tail`]; any call stows a drawn weapon for a state but 0
-/// or 2 (`0x73f0ba`). Returns whether the state changed, the compare that gates the tail
-/// (`0x6e2b50`).
-fn apply_locally(
-    player: &mut Player,
-    s: u8,
-    stand_now: u8,
-    body: &BodyQuery,
-    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
-) -> bool {
-    let changed = predict(&mut player.stand_pending, s, stand_now);
-    stow(s, body, sheath);
-    changed
-}
-
-/// A stand state but 0 or 2 stows a drawn weapon.
-fn stow(
-    s: u8,
-    body: &BodyQuery,
-    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
-) {
-    if s != 0 && s != 2 {
-        if let Ok((e, _, _, drv, _, _, _, _, _, _, _)) = body.single() {
-            if drv.and_then(|d| d.sheath_state()).unwrap_or(0) != 0 {
-                sheath.write(crate::units::creature_anim::SheathRequest {
-                    entity: e,
-                    state: 0,
-                });
-            }
-        }
-    }
-}
-
-/// `SMSG_STANDSTATE_UPDATE`'s local apply in its handler (`0x73f57a`), ungated and with no packet
-/// back: the prediction over `echoed`. Whether it changed, which owes [`changed_tail`] in the
-/// handler's step. The weapon stow waits for [`update`].
+/// `SMSG_STANDSTATE_UPDATE`'s client copy in its handler (`0x73f57a`), ungated and with no packet
+/// back: the prediction over `echoed`. Whether it changed, for the handler's [`local_apply`].
 pub(super) fn server_stand_state(player: &mut Player, s: u8, echoed: u8) -> bool {
     let stand_now = player.committed_stand_state(echoed);
     move_trace::posture("server", s, stand_now, player.move_flags());
     predict(&mut player.stand_pending, s, stand_now)
 }
 
-/// The local apply's tail past its compare (`0x6e2b30`), with the `World` lent, each step's raises
-/// fired as it returns: a change to standing syncs the mover (`0x6e2b71`); any other closes an
-/// open loot (`0x71b6b0` at `0x6e2b7a`, `0x523640` at `0x6e2b89`) and tears a melee down
-/// (`0x71af90` at `0x6e2b93` -> `0x6e1660`); then, past a chair's height (`0x6e2ba3`), the
-/// barber shop's close (`0x6e2bb6`), whose stand-up calls the setter (`0x52ea5f`). Back in the
-/// apply, a state still dead (`0x73f0e1`) drops us as our own target (`0x73f127`).
-pub(crate) fn changed_tail(world: &mut World, s: u8) {
-    let me = world
-        .query_filtered::<Entity, With<benilla_session::net::SelfPlayer>>()
+/// The stand state's local apply (`0x73f060`) past the client copy's write, with the `World` lent,
+/// reached from the setter after its send (`0x6dcc8f`) and from `SMSG_STANDSTATE_UPDATE`
+/// (`0x73f57a`); it sends no stand state. A change runs its tail ([`changed_tail`], `0x73f083`); any
+/// call then stows a drawn weapon while the client copy is neither 0 nor 2 (`0x73f088`-`0x73f0ba`),
+/// 2 inferred to be the chair sit; a change the tail did not itself replace ends in the dead
+/// state's leg, which drops us as our own target (`0x73f127`), and the re-pick (`0x73f1ad`).
+pub(super) fn local_apply(world: &mut World, s: u8, changed: bool) {
+    if changed {
+        changed_tail(world, s);
+    }
+    let now = client_copy(world);
+    let Some(me) = self_body(world) else {
+        return;
+    };
+    let drawn = world
+        .get::<crate::units::creature_anim::AnimDriver>(me)
+        .and_then(|d| d.sheath_state())
+        .is_some_and(|sheath| sheath != 0);
+    if drawn && now != 0 && now != 2 {
+        crate::units::creature_anim::set_sheath_state(world, me, 0);
+    }
+    if !changed || now != s {
+        return;
+    }
+    if s == crate::net::STAND_STATE_DEAD as u8 {
+        if let Some(guid) = world
+            .get_resource::<benilla_session::net::SelfGuid>()
+            .and_then(|g| g.0)
+        {
+            crate::frames::focus::stand_state_died(world, guid);
+        }
+    }
+    crate::units::creature_anim::RepickBy::STAND.stamp(world, me);
+}
+
+fn self_body(world: &mut World) -> Option<Entity> {
+    world
+        .query_filtered::<Entity, With<SelfPlayer>>()
         .iter(world)
-        .next();
+        .next()
+}
+
+/// The client copy's change (`0x6e2b30` past its compare, `0x6e2b50`), each step's raises fired as
+/// it returns: a change to standing syncs the mover (`0x6e2b71`); any other closes an open loot
+/// (`0x71b6b0` at `0x6e2b7a`, `0x523640` at `0x6e2b89`) and tears a melee down (`0x71af90` at
+/// `0x6e2b93` -> `0x6e1660`); then, past a chair's height (`0x6e2ba3`), the barber shop's close
+/// (`0x6e2bb6`), whose stand-up calls the setter (`0x52ea5f`).
+fn changed_tail(world: &mut World, s: u8) {
+    let me = self_body(world);
     // Our body reads the client copy, set ahead of the tail (`0x6e2b5a`, read by `0x6d64fa`).
     if let Some(mut body) =
         me.and_then(|me| world.get_mut::<crate::units::creature_anim::MovementState>(me))
@@ -396,40 +375,7 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
             crate::spell::auto_combat::teardown_ours(world);
         }
     }
-    // The barber close skips a chair's height itself (`0x6e2ba3`), and restores the view to our
-    // facing (`0x52ea2f`).
-    let facing = world.get_resource::<Player>().map_or(0.0, Player::facing);
-    let closed = crate::ui_host::script_calls::in_call_step(world, |world| {
-        world
-            .run_system_cached_with(
-                |In((s, facing)): In<(u8, f32)>,
-                 mut barber: crate::frames::barber::BarberStand,
-                 mut view: crate::frames::barber::BarberViewRestore| {
-                    barber.stand_state_set(s, &mut view, facing)
-                },
-                (s, facing),
-            )
-            .unwrap_or(false)
-    });
-    if closed {
-        set_stand(world, 0);
-    }
-    let dead = crate::net::STAND_STATE_DEAD as u8;
-    let still = world
-        .get_resource::<Player>()
-        .is_some_and(|p| p.stand_pending == Some(dead));
-    if s == dead && still {
-        if let Some(me) = world
-            .get_resource::<benilla_session::net::SelfGuid>()
-            .and_then(|g| g.0)
-        {
-            crate::frames::focus::stand_state_died(world, me);
-        }
-    }
-    // The change's own play follows its tail (`0x73f083`, `0x73f1ad`).
-    if let Some(me) = me {
-        crate::units::creature_anim::RepickBy::STAND.stamp(world, me);
-    }
+    crate::frames::barber::stand_state_set(world, s);
 }
 
 /// The reference's local-apply early-out: the predicted stand state is written only on a change.
@@ -457,7 +403,11 @@ mod setter_tests {
         let before = w
             .resource_mut::<crate::units::creature_anim::PlaySeq>()
             .next();
-        super::changed_tail(&mut w, 1);
+        w.insert_resource(super::Player {
+            stand_pending: Some(1),
+            ..Default::default()
+        });
+        super::local_apply(&mut w, 1, true);
         let cue = w.get::<crate::units::creature_anim::RepickCue>(me).unwrap();
         assert!(cue.stand > before);
         assert_eq!((cue.always, cue.enter), (0, 0));
@@ -474,7 +424,7 @@ mod setter_tests {
             ..Default::default()
         };
         let me = w.spawn((benilla_session::net::SelfPlayer, seated)).id();
-        super::changed_tail(&mut w, 0);
+        super::local_apply(&mut w, 0, true);
         let body = w
             .get::<crate::units::creature_anim::MovementState>(me)
             .unwrap();
@@ -500,7 +450,6 @@ mod setter_tests {
 
 #[cfg(test)]
 mod refusal_tests {
-    use bevy::ecs::system::SystemState;
     use crossbeam_channel::Receiver;
 
     use super::*;
@@ -521,9 +470,6 @@ mod refusal_tests {
         let mut world = World::new();
         world.insert_resource(NetCommands(tx));
         world.init_resource::<Player>();
-        world.init_resource::<Messages<StandStateRequest>>();
-        world.init_resource::<Messages<super::super::ServerStandState>>();
-        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
         let channels =
             [(CHANNEL, 0), (SITTABLE_CHANNEL, ATTR_ALLOW_WHILE_SITTING)].map(|(id, attributes)| {
                 let row = benilla_formats::SpellDisplay {
@@ -573,37 +519,10 @@ mod refusal_tests {
 
     /// The setter past the X key's pick or with a named state: what it committed.
     fn set(world: &mut World, s: Option<u8>) -> Option<u8> {
-        world.run_system_cached_with(set_stand_now, s).unwrap()
-    }
-
-    /// The queued asks' path (the `/sit` family), its tail left unapplied.
-    fn ask(world: &mut World, s: u8) {
-        world.write_message(StandStateRequest { state: s });
-        let mut state = SystemState::<(
-            ResMut<Player>,
-            BodyQuery,
-            Res<NetCommands>,
-            MessageWriter<crate::units::creature_anim::SheathRequest>,
-            MessageReader<StandStateRequest>,
-            MessageReader<super::super::ServerStandState>,
-            Commands,
-            SetterUnit,
-        )>::new(world);
-        let (mut player, body, net, mut sheath, mut asks, mut server, mut commands, unit) =
-            state.get_mut(world);
-        update(
-            &mut player,
-            &body,
-            &net,
-            &mut sheath,
-            &mut asks,
-            &mut server,
-            &mut commands,
-            false,
-            false,
-            &unit,
-        );
-        world.resource_mut::<Messages<StandStateRequest>>().clear();
+        world
+            .run_system_cached_with(set_stand_now, s)
+            .unwrap()
+            .map(|(s, _)| s)
     }
 
     #[track_caller]
@@ -616,7 +535,7 @@ mod refusal_tests {
             put(&mut world, me);
             assert_eq!(set(&mut world, Some(asked)), None);
             assert_eq!(set(&mut world, None), None, "the X key");
-            ask(&mut world, asked);
+            set_stand(&mut world, asked);
             assert!(rx.try_recv().is_err(), "asked {asked}: no packet");
             assert_eq!(world.resource::<Player>().stand_pending, None);
         }

@@ -2897,11 +2897,6 @@ pub trait LiveState {
     /// `CMSG_ALTER_APPEARANCE` with the four style ids, sent inside the apply's call (`0x52eda0`).
     fn send_alter_appearance(&mut self, _styles: [u32; 4]) {}
 
-    /// The shop's close (`0x52e9f0`): true when an open shop closed, for the caller to fire `BARBER_SHOP_CLOSE`.
-    fn close_barber_shop(&mut self) -> bool {
-        false
-    }
-
     /// Our race row's hair token (`0x52e6d0`); `None` with no player object or row.
     fn hair_customization(&self) -> Option<&str> {
         None
@@ -4352,12 +4347,6 @@ impl LiveState for TestView {
 
     fn send_alter_appearance(&mut self, styles: [u32; 4]) {
         self.barber_sent.push(styles);
-    }
-
-    fn close_barber_shop(&mut self) -> bool {
-        self.barber
-            .as_mut()
-            .is_some_and(|b| std::mem::take(&mut b.open))
     }
 
     fn hair_customization(&self) -> Option<&str> {

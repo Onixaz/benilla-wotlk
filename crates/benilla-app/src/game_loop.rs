@@ -118,9 +118,6 @@ pub(crate) enum LayerDrain {
     /// the device cursor inside its call (`0x616818`, `0x616937`, `0x616506`, `0x6167f3` ->
     /// `0x6162c0`).
     Cursor,
-    /// The barber close's owed stand request, which 12340 runs inside the close (`0x52e9f0` ->
-    /// `0x52ea5f`, #1712); the posture queue reads it.
-    Barber,
     /// The screenshot ask, whose capture 12340 takes after the present (`0x682a00`, #1674).
     Present,
 }
@@ -1226,12 +1223,9 @@ fn map_sets(app: &mut App) {
             // The layer update: the `OnUpdate` tick, the drains of what its calls asked, the target
             // clicks and selection writers.
             (UiInput, UiDrain, crate::target::TargetUpdate).in_set(PaintStep::LayerUpdate),
-            (
-                (LayerDrain::Cursor, LayerDrain::Barber, LayerDrain::Present)
-                    .chain()
-                    .in_set(UiDrain),
-                crate::frames::barber::BarberDrain.in_set(LayerDrain::Barber),
-            ),
+            (LayerDrain::Cursor, LayerDrain::Present)
+                .chain()
+                .in_set(UiDrain),
             // The world update, in `0x4fa5f0`'s call order ([`WorldStep`]).
             (
                 WorldStep::Passengers,
@@ -2035,7 +2029,6 @@ pub(crate) mod tests {
             "benilla_app::frames::action::drain::attack_nearest_probe",
             "Paint/LayerUpdate",
         ),
-        ("benilla_app::frames::barber::", "Paint/LayerUpdate"),
         (
             "benilla_app::ui_host::script::extract::",
             "Paint/LayerUpdate",

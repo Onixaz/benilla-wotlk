@@ -278,13 +278,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `0x52ed80` -> `0x52e9f0`: an open shop closes and fires `BARBER_SHOP_CLOSE` inside the call.
+    // `0x52ed80` -> `0x52e9f0`: the host closes an open shop inside the call.
     g.set(
         "CancelBarberShop",
         lua.create_function(|lua, _: MultiValue| {
-            if super::write_live(|l| l.close_barber_shop()) == Some(true) {
-                super::tick::fire_event_into(lua, "BARBER_SHOP_CLOSE", Vec::new());
-            }
+            super::calls::make(lua, super::ScriptCall::CancelBarberShop);
             Ok(())
         })?,
     )?;
@@ -409,10 +407,6 @@ mod tests {
             assert_eq!(s.eval::<i64>("return GetBarberShopTotalCost()").unwrap(), 0);
             s.run("SetNextBarberShopStyle(1) ApplyBarberShopStyle() BarberShopReset()")
                 .unwrap();
-            let log = s
-                .eval::<String>(&logged("BARBER_SHOP_CLOSE", "CancelBarberShop()"))
-                .unwrap();
-            assert_eq!(log, "", "a closed shop's cancel fires nothing");
         });
         assert_eq!(dials(&v), [0, 0, 1, 0, 0]);
         assert!(v.barber_sent.is_empty());
@@ -512,21 +506,13 @@ mod tests {
     }
 
     #[test]
-    fn cancel_closes_and_fires_inside_its_call_once() {
+    fn cancel_asks_the_host_to_close_the_shop() {
         let mut s = UiScript::new().unwrap();
-        let mut v = view();
-        let log = s.with_live(&mut v, |s| {
-            s.eval::<String>(&logged(
-                "BARBER_SHOP_CLOSE",
-                "CancelBarberShop() log = log .. GetBarberShopTotalCost() .. ' ' CancelBarberShop()",
-            ))
-            .unwrap()
+        s.with_live(&mut view(), |s| s.run("CancelBarberShop()").unwrap());
+        let asked = s.take_calls_where(|c| {
+            matches!(c, super::super::ScriptCall::CancelBarberShop).then_some(())
         });
-        assert_eq!(
-            log, "BARBER_SHOP_CLOSE 0 ",
-            "closed in the call; a second cancel is silent"
-        );
-        assert!(!v.barber.as_ref().unwrap().open);
+        assert_eq!(asked.len(), 1);
     }
 
     #[test]

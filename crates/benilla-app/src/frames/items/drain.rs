@@ -1197,8 +1197,7 @@ mod tests {
     fn open_the_clam() -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
-        app.add_message::<crate::units::creature_anim::SheathRequest>()
-            .init_resource::<crate::frames::merchant::MerchantOpen>()
+        app.init_resource::<crate::frames::merchant::MerchantOpen>()
             .init_non_send_resource::<crate::frames::bank::BankOpen>()
             .init_resource::<crate::frames::item_text::ItemText>()
             .init_resource::<PendingItemOps>()
@@ -2969,8 +2968,7 @@ mod bind_confirm_tests {
     ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
-        app.add_message::<crate::units::creature_anim::SheathRequest>()
-            .init_resource::<crate::frames::merchant::MerchantOpen>()
+        app.init_resource::<crate::frames::merchant::MerchantOpen>()
             .init_non_send_resource::<crate::frames::bank::BankOpen>()
             .init_resource::<crate::frames::item_text::ItemText>()
             .init_resource::<PendingItemOps>()

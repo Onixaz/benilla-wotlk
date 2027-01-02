@@ -1528,8 +1528,6 @@ mod tests {
         world.init_resource::<crate::spell::AutoRepeatActive>();
         world.init_resource::<crate::spell::SpellTargeting>();
         world.init_resource::<crate::spell::HeldForPick>();
-        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
-        world.init_resource::<Messages<crate::player::StandStateRequest>>();
         (world, rx)
     }
 

@@ -1,12 +1,10 @@
-//! The player's packet handlers: `SMSG_STANDSTATE_UPDATE` commits its state here and hands its
-//! weapon stow to [`super::posture`] as a [`ServerStandState`], run in `control`, which holds the
-//! body query and sheath queue;
-//! `SMSG_TIME_SYNC_REQ` is queued on our player's movement here.
+//! The player's packet handlers: `SMSG_STANDSTATE_UPDATE` applies its state here
+//! ([`super::posture::local_apply`]); `SMSG_TIME_SYNC_REQ` is queued on our player's movement here.
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
-use super::{Player, ServerStandState};
+use super::Player;
 use crate::net::NetHandlerApp;
 use crate::units::entities::CollisionHeight;
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, SelfGuid, SelfPlayer};
@@ -136,7 +134,6 @@ fn on_collision_height_changed(
 fn on_stand_state_update(
     In(ev): In<SessionEvent>,
     mut commands: Commands,
-    mut out: MessageWriter<ServerStandState>,
     // `Option`: a client built without the player plugin holds no mover.
     player: Option<ResMut<Player>>,
     me: Query<&benilla_session::net::ObjectStore, With<SelfPlayer>>,
@@ -148,14 +145,10 @@ fn on_stand_state_update(
         };
         let changed =
             super::posture::server_stand_state(&mut player, state, store.0.unit_stand_state());
-        out.write(ServerStandState { state });
-        // A change runs the local apply's tail in the handler (`0x73f540` -> `0x73f060` ->
-        // `0x6e2b30`).
-        if changed {
-            commands.queue(move |world: &mut World| {
-                super::posture::changed_tail(world, state);
-            });
-        }
+        // The local apply in the handler (`0x73f540` -> `0x73f060`).
+        commands.queue(move |world: &mut World| {
+            super::posture::local_apply(world, state, changed);
+        });
     }
 }
 

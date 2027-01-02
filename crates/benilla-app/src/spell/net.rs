@@ -155,7 +155,6 @@ pub(crate) struct Scene<'w, 's> {
     loot_latch: ResMut<'w, crate::frames::loot::LootLatch>,
     cast_events: MessageWriter<'w, CastEvent>,
     go_targets: MessageWriter<'w, SpellGoTargets>,
-    sheaths: MessageWriter<'w, crate::units::creature_anim::SheathRequest>,
     /// Where a GO's extra points' transports are.
     decks: Query<'w, 's, &'static GlobalTransform>,
     /// Our sent trajectory casts, whose start sets no cast state.
@@ -1168,7 +1167,7 @@ fn on_spell_go_inner(ev: SessionEvent, l: &mut Lifecycle, sc: &mut Scene, arm: &
                 &mut l.pet_bar,
                 &l.spell_mods,
             ),
-            (&mut l.auto_repeat, &mut sc.sheaths, (attacking, seen)),
+            (&mut l.auto_repeat, (attacking, seen)),
             l.play_seq.next(),
         );
         // After the chest arm, the effect loop arms the auto-loot flag (`0x80f780`).
@@ -2198,6 +2197,12 @@ fn spell_start(
             Some(state) => commands.entity(e).insert(state),
             None => commands.entity(e).remove::<Casting>(),
         };
+        // The start visuals run as the state is set (`0x8053f8`, `0x80547d`).
+        if visuals {
+            commands.queue(move |world: &mut World| {
+                crate::units::creature_anim::draw_for_cast_start(world, e, spell_id);
+            });
+        }
         if replaced {
             cast_events.write(CastEvent {
                 entity: e,
@@ -2417,7 +2422,6 @@ fn spell_go(
     // the attack-sent guid `[+0xa20]`) and our flags.
     attack_ctx: (
         &mut crate::spell::AutoRepeatActive,
-        &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
         (bool, crate::units::creature_anim::SwingFlags),
     ),
     seq: u64,
@@ -2512,7 +2516,7 @@ fn spell_go(
             ),
         );
     }
-    let (auto_repeat, sheath, (attacking, seen)) = attack_ctx;
+    let (auto_repeat, (attacking, seen)) = attack_ctx;
     let now = Instant::now();
     let display = spells.and_then(|s| s.catalog.get(spell_id));
     // Our own OPEN_LOCK cast on a chest latches it here (the loot open's call, `0x80f6a0`).
@@ -2568,9 +2572,7 @@ fn spell_go(
                     None,
                     false,
                     auto_repeat,
-                    sheath,
                     commands,
-                    net_commands,
                     ui,
                 );
             }
@@ -4230,8 +4232,6 @@ mod tests {
         app.add_message::<CastEvent>()
             .add_message::<SpellGoTargets>()
             .add_message::<CombatTextSpawn>()
-            .add_message::<crate::units::creature_anim::SheathRequest>()
-            .add_message::<crate::player::StandStateRequest>()
             .init_resource::<GuidIndex>()
             .init_resource::<SelfGuid>()
             .init_resource::<crate::ui_host::script::live::UiEvents>()
@@ -4282,8 +4282,7 @@ mod tests {
                           mut queued_melee: ResMut<QueuedMeleeSpell>,
                           mut cooldowns: ResMut<Cooldowns>,
                           mut pet_bar: ResMut<crate::frames::pet::PetBar>,
-                          mut items: ResMut<crate::items::Items>,
-                          mut sheath: MessageWriter<crate::units::creature_anim::SheathRequest>| {
+                          mut items: ResMut<crate::items::Items>| {
                         let net_commands = benilla_session::net::NetCommands(tx.clone());
                         spell_go(
                             10,
@@ -4321,7 +4320,6 @@ mod tests {
                             ),
                             (
                                 &mut crate::spell::AutoRepeatActive::default(),
-                                &mut sheath,
                                 (false, Default::default()),
                             ),
                             1,
@@ -5022,8 +5020,6 @@ mod tests {
         app.add_message::<CastEvent>()
             .add_message::<SpellGoTargets>()
             .add_message::<CombatTextSpawn>()
-            .add_message::<crate::units::creature_anim::SheathRequest>()
-            .add_message::<crate::player::StandStateRequest>()
             .init_resource::<GuidIndex>()
             .init_resource::<SelfGuid>()
             .init_resource::<crate::ui_host::script::live::UiEvents>()
@@ -5076,14 +5072,13 @@ mod tests {
                       mut queued_melee: ResMut<QueuedMeleeSpell>,
                       mut cooldowns: ResMut<Cooldowns>,
                       mut pet_bar: ResMut<crate::frames::pet::PetBar>,
-                      mut items: ResMut<crate::items::Items>,
-                      mut sheath: MessageWriter<crate::units::creature_anim::SheathRequest>| {
+                      mut items: ResMut<crate::items::Items>| {
                     let net_commands = benilla_session::net::NetCommands(tx.clone());
                     spell_go(
                         caster,
                         0,
                         SPELL,
-                       cast_flags,
+                        cast_flags,
                         0,
                         vec![],
                         vec![],
@@ -5115,7 +5110,6 @@ mod tests {
                         ),
                         (
                             &mut crate::spell::AutoRepeatActive::default(),
-                            &mut sheath,
                             (false, Default::default()),
                         ),
                         1,
@@ -5379,8 +5373,6 @@ mod tests {
         app.add_message::<CastEvent>()
             .add_message::<SpellGoTargets>()
             .add_message::<CombatTextSpawn>()
-            .add_message::<crate::units::creature_anim::SheathRequest>()
-            .add_message::<crate::player::StandStateRequest>()
             .init_resource::<GuidIndex>()
             .init_resource::<SelfGuid>()
             .init_resource::<crate::ui_host::script::live::UiEvents>()
@@ -5429,14 +5421,13 @@ mod tests {
                       mut queued_melee: ResMut<QueuedMeleeSpell>,
                       mut cooldowns: ResMut<Cooldowns>,
                       mut pet_bar: ResMut<crate::frames::pet::PetBar>,
-                      mut items: ResMut<crate::items::Items>,
-                      mut sheath: MessageWriter<crate::units::creature_anim::SheathRequest>| {
+                      mut items: ResMut<crate::items::Items>| {
                     let net_commands = benilla_session::net::NetCommands(tx.clone());
                     spell_go(
                         10,
                         0,
                         421, // Chain Lightning
-                       0,
+                        0,
                         0,
                         vec![10, 20, 40, 30],
                         vec![],
@@ -5468,7 +5459,6 @@ mod tests {
                         ),
                         (
                             &mut crate::spell::AutoRepeatActive::default(),
-                            &mut sheath,
                             (false, Default::default()),
                         ),
                         1,
@@ -5776,8 +5766,6 @@ mod tests {
             app.add_message::<CastEvent>()
                 .add_message::<SpellGoTargets>()
                 .add_message::<CombatTextSpawn>()
-                .add_message::<crate::units::creature_anim::SheathRequest>()
-                .add_message::<crate::player::StandStateRequest>()
                 .init_resource::<GuidIndex>()
                 .init_resource::<SelfGuid>()
                 .init_resource::<crate::ui_host::script::live::UiEvents>()
@@ -5806,6 +5794,8 @@ mod tests {
             app.world_mut().resource_mut::<SelfGuid>().0 = Some(10);
 
             let (tx, rx) = crossbeam_channel::unbounded();
+            // The melee enter sends from the world, behind its stand.
+            app.insert_resource(benilla_session::net::NetCommands(tx.clone()));
             let spells = make_spells();
             app.world_mut()
                 .run_system_once(
@@ -5821,14 +5811,13 @@ mod tests {
                           mut queued_melee: ResMut<QueuedMeleeSpell>,
                           mut cooldowns: ResMut<Cooldowns>,
                           mut pet_bar: ResMut<crate::frames::pet::PetBar>,
-                          mut items: ResMut<crate::items::Items>,
-                          mut sheath: MessageWriter<crate::units::creature_anim::SheathRequest>| {
+                          mut items: ResMut<crate::items::Items>| {
                         let net_commands = benilla_session::net::NetCommands(tx.clone());
                         spell_go(
                             caster,
                             0,
                             spell_id,
-                           0,
+                            0,
                             0,
                             vec![20],
                             vec![],
@@ -5861,7 +5850,6 @@ mod tests {
                             ),
                             (
                                 &mut crate::spell::AutoRepeatActive::default(),
-                                &mut sheath,
                                 (engaged, Default::default()),
                             ),
                             1,
@@ -6449,7 +6437,6 @@ mod tests {
 
         let mut app = App::new();
         app.add_message::<CastEvent>()
-            .add_message::<crate::units::creature_anim::SheathRequest>()
             .init_resource::<GuidIndex>()
             .init_resource::<SelfGuid>()
             .init_resource::<Selection>()

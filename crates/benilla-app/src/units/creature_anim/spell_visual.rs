@@ -896,7 +896,7 @@ fn precast_missile_slot(visuals: &SpellVisualCatalog, stages: &VisualStages) -> 
 /// `Attributes & 0x40000` (`0x73a717`); a ranged-slot spell then draws its ranged weapon again, as
 /// the anim leg that follows does (`0x73b181`).
 fn stow_for_weapon_effects(
-    sheaths: &mut MessageWriter<super::SheathRequest>,
+    sheaths: &mut super::SheathCalls,
     spells: &crate::frames::action::Spells,
     entity: Entity,
     spell_id: u32,
@@ -909,11 +909,45 @@ fn stow_for_weapon_effects(
     if def.is_some_and(|d| d.attributes & 0x40000 != 0) {
         return;
     }
-    let sheath = |state| super::SheathRequest { entity, state };
-    sheaths.write(sheath(0));
+    sheaths.set(entity, 0);
     if def.is_some_and(|d| d.ranged_slot()) {
-        sheaths.write(sheath(2));
+        sheaths.set(entity, 2);
     }
+}
+
+/// The weapon draws at the head of a cast's start visuals (`0x7fa2e0`), run in the turn that sets
+/// the cast state (`0x8053f8`, `0x80547d`), our own send's or a start packet's.
+pub(crate) fn draw_for_cast_start(world: &mut World, caster: Entity, spell_id: u32) {
+    let draws = world
+        .run_system_cached_with(cast_start_draws, (caster, spell_id))
+        .unwrap_or_default();
+    for state in draws.into_iter().flatten() {
+        super::set_sheath_state(world, caster, state);
+    }
+}
+
+/// [`draw_for_cast_start`]'s states, in order: a ranged-slot spell's ranged weapon
+/// (`0x7fa301`-`0x7fa30f`), then the melee weapons of a visual whose missile is a hand's item,
+/// column 8 at -1 or -2 (`0x7fa35c`-`0x7fa37b`).
+fn cast_start_draws(
+    In((caster, spell_id)): In<(Entity, u32)>,
+    visuals: Option<Res<SpellVisuals>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
+    mut weapon_src: WeaponVisualSrc,
+) -> [Option<u8>; 2] {
+    const MAIN_HAND: u32 = -1i32 as u32;
+    const OFF_HAND: u32 = -2i32 as u32;
+    let Some(spells) = spells else {
+        return [None; 2];
+    };
+    let ranged = spells
+        .catalog
+        .get(spell_id)
+        .is_some_and(|d| d.ranged_slot());
+    let thrown = visuals
+        .and_then(|v| resolve_stages(&spells, &v.0, spell_id, || weapon_src.caster(caster)))
+        .is_some_and(|s| s.missile_gate != 0 && matches!(s.missile_model, MAIN_HAND | OFF_HAND));
+    [ranged.then_some(2), thrown.then_some(1)]
 }
 
 /// The stage-2 lifecycle a kit's models run: kit flag `0x20` re-arms the birth (`0x7449e2`).
@@ -1179,7 +1213,7 @@ type KitSpawnWriters<'w, 's> = (
 );
 
 /// The writers one kit play fans out to.
-struct KitOut<'a, 'w1, 'w2, 'w3, 'w4, 'w5, 'w6, 'w7, 'w8, 'w9, 'w10, 'w11> {
+struct KitOut<'a, 'w1, 'w2, 'w3, 'w4, 'w5, 'w6, 'w7, 'w8, 'w9, 's9, 'w10, 'w11> {
     oneshots: &'a mut MessageWriter<'w1, EmoteAnim>,
     wounds: &'a mut MessageWriter<'w2, WoundAnim>,
     sounds: &'a mut MessageWriter<'w3, SpellKitSound>,
@@ -1192,7 +1226,7 @@ struct KitOut<'a, 'w1, 'w2, 'w3, 'w4, 'w5, 'w6, 'w7, 'w8, 'w9, 'w10, 'w11> {
     /// The base recompute a state-stage kit's anim id spends itself on.
     recomputes: &'a mut MessageWriter<'w8, BaseAnimRecompute>,
     /// The stow a kit's weapon effects ask for ([`stow_for_weapon_effects`]).
-    sheaths: &'a mut MessageWriter<'w9, super::SheathRequest>,
+    sheaths: &'a mut super::SheathCalls<'w9, 's9>,
     /// The spell table, for the plays' attribute gates.
     spells: &'a crate::frames::action::Spells,
     /// The flash and procedural fade cases of the dispatcher.
@@ -1609,7 +1643,7 @@ pub(crate) struct UnitKitLanes<'w, 's> {
     trails: MessageWriter<'w, crate::units::weapon_trail::TrailArm>,
     recomputes: MessageWriter<'w, BaseAnimRecompute>,
     anim_effects: MessageWriter<'w, AnimKitEffectAdd>,
-    sheaths: MessageWriter<'w, super::SheathRequest>,
+    sheaths: super::SheathCalls<'w, 's>,
     body: MessageWriter<'w, crate::spell::aura_visual::BodyProcPlay>,
     procs: MessageWriter<'w, AuraProc>,
     spells: Option<Res<'w, crate::frames::action::Spells>>,
@@ -2914,7 +2948,7 @@ pub(super) fn route_cast_visuals(
     mut wounds: MessageWriter<WoundAnim>,
     mut sounds: MessageWriter<SpellKitSound>,
     mut fx: MessageWriter<SpellKitFx>,
-    mut sheaths: MessageWriter<super::SheathRequest>,
+    mut sheaths: super::SheathCalls,
     mut spawns: KitSpawnWriters<'_, '_>,
     visuals: Option<Res<SpellVisuals>>,
     spells: Option<Res<crate::frames::action::Spells>>,
@@ -3218,17 +3252,6 @@ pub(super) fn route_cast_visuals(
                 repick_base(&mut commands, spells, &visuals.0, ev);
             }
             CastEventKind::Start { visuals: true } | CastEventKind::Sent => {
-                // A ranged-attribute START draws the ranged weapon (`0x7fa301`, Attributes & 0x2).
-                if spells
-                    .catalog
-                    .get(ev.spell_id)
-                    .is_some_and(|d| d.ranged_slot())
-                {
-                    out.sheaths.write(super::SheathRequest {
-                        entity: ev.entity,
-                        state: 2,
-                    });
-                }
                 if let Some(kit) = resolve_kit_traced(
                     "precast",
                     ev.entity,
@@ -3302,10 +3325,7 @@ pub(super) fn route_cast_visuals(
                     .get(ev.spell_id)
                     .is_some_and(|d| d.ranged_slot())
                 {
-                    out.sheaths.write(super::SheathRequest {
-                        entity: ev.entity,
-                        state: 2,
-                    });
+                    out.sheaths.set(ev.entity, 2);
                 }
                 // A trajectory cast of ours played its cast kit at the press (`0x80e1b0`).
                 let local = local_gos
@@ -4069,7 +4089,7 @@ pub(crate) fn arm_aura_state_fx(
     mut sounds: MessageWriter<SpellKitSound>,
     mut recomputes: MessageWriter<BaseAnimRecompute>,
     mut done: MessageWriter<StateDoneKit>,
-    mut sheaths: MessageWriter<super::SheathRequest>,
+    mut sheaths: super::SheathCalls,
     mut body: MessageWriter<crate::spell::aura_visual::BodyProcPlay>,
     lanes: AuraArmLanes,
     index: Res<benilla_session::net::GuidIndex>,
@@ -4986,7 +5006,7 @@ pub(super) fn play_state_done_kits(
     mut shakes: MessageWriter<SpellKitShake>,
     mut trails: MessageWriter<crate::units::weapon_trail::TrailArm>,
     mut recomputes: MessageWriter<BaseAnimRecompute>,
-    mut sheaths: MessageWriter<super::SheathRequest>,
+    mut sheaths: super::SheathCalls,
     mut body: MessageWriter<crate::spell::aura_visual::BodyProcPlay>,
     mut waits: Option<ResMut<BeamKitWaits>>,
 ) {
@@ -5053,7 +5073,7 @@ pub(super) fn replay_morph_kit(
     mut shakes: MessageWriter<SpellKitShake>,
     mut trails: MessageWriter<crate::units::weapon_trail::TrailArm>,
     mut recomputes: MessageWriter<BaseAnimRecompute>,
-    mut sheaths: MessageWriter<super::SheathRequest>,
+    mut sheaths: super::SheathCalls,
     mut body: MessageWriter<crate::spell::aura_visual::BodyProcPlay>,
     mut waits: Option<ResMut<BeamKitWaits>>,
 ) {

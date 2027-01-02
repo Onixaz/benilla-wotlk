@@ -1072,7 +1072,7 @@ fn a_move_keys_body_stands_inside_its_call() {
 }
 
 /// Our body as the sheath toggle reads it: a model's driver and a sword in the main hand.
-fn armed(rig: &mut Rig) -> bevy::prelude::Entity {
+pub(super) fn armed(rig: &mut Rig) -> bevy::prelude::Entity {
     use bevy::prelude::{Entity, With};
     let world = rig.app.world_mut();
     let body = world

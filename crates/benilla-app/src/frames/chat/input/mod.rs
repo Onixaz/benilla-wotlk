@@ -136,10 +136,9 @@ pub(super) struct ChatProbes<'w, 's> {
 /// writes [`Selection`]: [`crate::target`]'s resolver commits through the click's path.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct ChatOut<'w, 's> {
-    /// A `/console` line runs against the world at the next sync point.
+    /// What an arm runs against the `World` as it returns, in the order queued: a `/console` line, a
+    /// text emote's stow, posture and packet.
     console: Commands<'w, 's>,
-    stand: MessageWriter<'w, crate::player::StandStateRequest>,
-    sheath: MessageWriter<'w, crate::units::creature_anim::SheathRequest>,
     /// `DoEmote`'s local play.
     anim: MessageWriter<'w, crate::units::creature_anim::EmoteAnim>,
     target: MessageWriter<'w, crate::target::TargetByNameRequest>,
@@ -754,20 +753,20 @@ fn chat_arm(
                 );
                 return;
             }
-            // The stow, unconditional here: every emote past the gates sheathes instantly,
-            // mid-fight too.
+            // The stow (`0x6ddabc`), unconditional here: every emote past the gates sheathes
+            // instantly, mid-fight too, ahead of the posture and the packet.
             if let Ok((entity, _, _)) = self_player.single() {
-                chat_out
-                    .sheath
-                    .write(crate::units::creature_anim::SheathRequest { entity, state: 0 });
+                chat_out.console.queue(move |world: &mut World| {
+                    crate::units::creature_anim::set_sheath_state(world, entity, 0);
+                });
             }
             // The posture branch (`EmoteSpecProc == 1` → a stand-state change) is the whole
-            // visible effect: the server plays nothing for SIT, SLEEP and KNEEL
+            // visible effect (`0x6ddadc`): the server plays nothing for SIT, SLEEP and KNEEL
             // (`ChatHandler.cpp:728`).
             if let Some(state) = posture {
-                chat_out
-                    .stand
-                    .write(crate::player::StandStateRequest { state: state as u8 });
+                chat_out.console.queue(move |world: &mut World| {
+                    crate::player::set_stand(world, state as u8);
+                });
             }
             // The play is the posture branch's else: a posture emote plays no clip, and the
             // rest play here only while moving. Its `SMSG_EMOTE` echo then finds the id armed
@@ -834,14 +833,18 @@ fn chat_arm(
                     &format!("send text={text_id} index={file_index} target={target:#x}"),
                 );
             }
-            match commands.0.send(ClientCommand::TextEmote {
-                text_id,
-                file_index,
-                target,
-            }) {
-                Ok(()) => info!("chat: sent {msg:?}"),
-                Err(_) => warn!("chat: not connected; dropped {msg:?}"),
-            }
+            // The packet last (`0x6ddb96`).
+            let (net, msg) = (commands.0.clone(), msg.to_owned());
+            chat_out.console.queue(move |_: &mut World| {
+                match net.send(ClientCommand::TextEmote {
+                    text_id,
+                    file_index,
+                    target,
+                }) {
+                    Ok(()) => info!("chat: sent {msg:?}"),
+                    Err(_) => warn!("chat: not connected; dropped {msg:?}"),
+                }
+            });
         }
         ParsedChat::CastVis {
             spell_id,

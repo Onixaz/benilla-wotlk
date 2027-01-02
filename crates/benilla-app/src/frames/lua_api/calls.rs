@@ -461,6 +461,10 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         })
         .is_some();
     }
+    // `CancelBarberShop()`'s close inside the call (`0x52ed80` -> `0x52e9f0`).
+    if let ScriptCall::CancelBarberShop = call {
+        return with_world(|world| in_call_step(world, crate::frames::barber::close)).is_some();
+    }
     // The verb's mover sync inside its call (`0x5fbbc0`).
     if let ScriptCall::MoverResync = call {
         return with_world(|world| in_call_step(world, crate::player::mover_sync::resync_mover))
@@ -1151,6 +1155,7 @@ fn apply_one(
             | ScriptCall::SetTradeSkillLink(_)
             | ScriptCall::ItemPick(_)
             | ScriptCall::Binding(_)
+            | ScriptCall::CancelBarberShop
             | ScriptCall::MoverResync
             | ScriptCall::Mouselook(_)
             | ScriptCall::Loot(_)

@@ -267,6 +267,8 @@ pub enum ScriptCall {
     StopAttack,
     /// `Dismount()` (`0x51d170`).
     Dismount,
+    /// `CancelBarberShop()` (`0x52ed80`).
+    CancelBarberShop,
     /// `CancelShapeshiftForm()` (`0x53de60`).
     CancelShapeshiftForm,
     /// `AttackTarget()`: the attack validator's pick from the selection as it stands then, which

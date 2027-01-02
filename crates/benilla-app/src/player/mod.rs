@@ -8,8 +8,7 @@
 //! dev chord with `F` toggles free-fly, and with `G` lands the avatar at the camera ([`land`]).
 //!
 //! This file holds the plugin and its ordering edges, the types the modules beside it share
-//! ([`Player`], [`BodyQuery`], [`TransportQuery`], [`StandStateRequest`]) and the
-//! `UNIT_FIELD_FLAGS` bits with several readers; the per-frame system is [`controller::control`].
+//! ([`Player`], [`BodyQuery`], [`TransportQuery`]) and the `UNIT_FIELD_FLAGS` bits with several readers; the per-frame system is [`controller::control`].
 
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
@@ -96,7 +95,7 @@ pub(crate) use driven::{change_transport, deck_matrix, matrix_yaw};
 #[cfg(test)]
 pub(crate) use driven::{idle_update, stand_at};
 pub(crate) use movement_net::{heartbeat_now, transport_changed};
-pub(crate) use posture::{set_stand, sit_or_stand, stand_for_cast, toggle_sheath};
+pub(crate) use posture::{set_stand, sit_or_stand, stand_for_attack, stand_up, toggle_sheath};
 pub(crate) use server_ride::{
     build_ride_at_receipt, our_body_move_at_receipt, seat_ride_at_receipt,
 };
@@ -180,23 +179,6 @@ pub(crate) const UNIT_FLAG_IN_COMBAT: u32 = 0x0008_0000;
 /// client as `shr reg,0x14; test rl,1` at 20 sites with no shared gate, among them the stand-state
 /// setter's third guard, the idle auto-AFK gate and `UnitOnTaxi`.
 pub(crate) const UNIT_FLAG_TAXI_FLIGHT: u32 = 0x0010_0000;
-
-/// A stand-state request for [`posture`]'s one setter, the client's stand-state setter (send
-/// `CMSG_STANDSTATECHANGE` and apply locally). The posture emotes (`/sit`, `/sleep`, `/kneel`,
-/// `/stand`, `/lay`) send it, as `DoEmote`'s `EmoteSpecProc == 1` branch calls the setter the `X`
-/// key does; the server sets no posture for a state text emote (`ChatHandler.cpp:729-733`). States
-/// are `UnitStandStateType`: 0 stand, 1 sit, 3 sleep, 8 kneel.
-#[derive(bevy::ecs::message::Message, Clone, Copy, Debug)]
-pub(crate) struct StandStateRequest {
-    pub(crate) state: u8,
-}
-
-/// `SMSG_STANDSTATE_UPDATE` for our body (the eat and drink sit, the stand on damage), applied by
-/// [`posture`] through the same local setter with no refusal and no packet back.
-#[derive(bevy::ecs::message::Message, Clone, Copy, Debug)]
-pub(crate) struct ServerStandState {
-    pub(crate) state: u8,
-}
 
 /// The body we drive: our own avatar, or a possessed creature. Everything reads its pivot, speeds,
 /// scale and descriptor off the entity, so a creature needs nothing special.
@@ -374,9 +356,6 @@ impl Plugin for PlayerPlugin {
                 ))
                 .in_set(benilla_session::char_select::InWorldGated),
         )
-        // The posture queue (the `/sit` family), which `control` alone executes.
-        .add_message::<StandStateRequest>()
-        .add_message::<ServerStandState>()
         // Land-here, before `control`, so the frame that applies the teleport takes control back.
         .add_message::<land::LandHere>()
         .add_systems(

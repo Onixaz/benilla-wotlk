@@ -704,7 +704,6 @@ mod tests {
             .init_resource::<crate::spell::AutoRepeatActive>()
             .init_resource::<crate::frames::loot::LootState>()
             .init_resource::<crate::frames::loot::LootLatch>()
-            .add_message::<crate::units::creature_anim::SheathRequest>()
             .add_message::<benilla_session::net::FieldChanged>()
             .insert_resource(NetCommands(tx))
             .add_plugins(UiPetPlugin);

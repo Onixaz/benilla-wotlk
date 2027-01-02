@@ -198,8 +198,6 @@ impl Rig {
             .init_resource::<crate::frames::action::usable_cache::UsableCaches>()
             .init_resource::<crate::frames::cast::PressEdges>()
             .init_resource::<crate::ui_host::script::live::UiEvents>()
-            .init_resource::<Messages<crate::units::creature_anim::SheathRequest>>()
-            .init_resource::<Messages<crate::player::StandStateRequest>>()
             .init_non_send_resource::<crate::ui_host::script::live::UniqueSignals>()
             .add_plugins(crate::units::unit_auras::UnitAurasPlugin);
         let me = app.world_mut().spawn(SelfPlayer).id();

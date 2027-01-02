@@ -22,19 +22,21 @@ use crate::sound::EmoteSounds;
 use crate::spell::aura_visual::AnimRateFreeze;
 use crate::units::names::type_flags::{DO_NOT_PLAY_WOUND_ANIM, NEVER_SHEATHE};
 use crate::units::names::CreatureRecord;
-use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer, UnitSpeeds};
+use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer, UnitSpeeds};
 
 use super::select::{
     self, current_special, defense_anim, is_swing_id, route_mounted, route_oneshot,
     swing_anim_main, swing_anim_off, unify, FallStart, Mode, OneShotRoute, Special, DEATH,
     DEFAULT_WALK_SPEED, STAND,
 };
-use super::sheath::{advance_sheath_ceremony, start_sheath_ceremony};
+use super::sheath::{
+    adopt_sheath_byte, advance_sheath_ceremony, commit_sheath_state, start_sheath_ceremony,
+};
 use super::{
     class_flags, move_event, move_flags, resolved, routed_behavior, AnimData, AnimDriver,
     AnimPlayFlags, AutoRepeatArmed, BaseAnimRecompute, CastHold, DeathRun, DefenseAnim, EmoteAnim,
     Engaged, KeyPlay, MovementState, NockLatch, Overlay, PrecastAnim, PrecastKind, SheathGate,
-    SheathRequest, SheathSwapMessage, SwingMessage, UnitAnimRng, Wielded, WoundAnim,
+    SheathSwapMessage, SwingMessage, UnitAnimRng, Wielded, WoundAnim,
 };
 
 mod grip;
@@ -713,8 +715,6 @@ struct FrameAsks {
     /// The units a kit's play reached without a base play of its own: a state kit's, whose effect
     /// every one adds, a channel's Stand and a precast's hold cast (`0x73b39d`, `0x73b406`).
     kits_done: EntityHashSet,
-    /// Sheath requests; the last sheath-state set wins.
-    pending_sheath: EntityHashMap<SheathRequest>,
 }
 
 /// `WOW_ANIM_COST=1` counts the frame's resting rows, the ones an input memo could skip; no skip
@@ -739,7 +739,6 @@ pub(super) fn drive_animations(
     mut defenses: MessageReader<DefenseAnim>,
     mut emotes: MessageReader<EmoteAnim>,
     mut spell_wounds: MessageReader<WoundAnim>,
-    mut sheath_requests: MessageReader<SheathRequest>,
     mut sheath_swaps: MessageWriter<SheathSwapMessage>,
     // One tuple: Bevy takes 16 parameters.
     (mut recomputes, mut precasts, mut effect_adds): (
@@ -763,7 +762,6 @@ pub(super) fn drive_animations(
         pending_defense,
         pending_recompute,
         kits_done,
-        pending_sheath,
     } = &mut asks;
     let mut lay = |unit: Entity, turn: WoundTurn, edge: WoundEdge| {
         let last = pending_wound.entry(unit).or_insert((turn, edge));
@@ -877,9 +875,6 @@ pub(super) fn drive_animations(
     }
     kits_done.extend(pending_recompute.keys().copied());
     kits_done.extend(effect_adds.read().map(|a| a.entity));
-    for r in sheath_requests.read() {
-        pending_sheath.insert(r.entity, *r);
-    }
     let cost = DriveCost {
         on: anim_cost_enabled(),
         ..default()
@@ -1085,7 +1080,6 @@ fn drive_unit(
                 pending_defense,
                 pending_recompute,
                 kits_done,
-                pending_sheath,
             },
         creatures,
         vehicle_tables,
@@ -1556,7 +1550,7 @@ fn drive_unit(
             && !pending.contains_key(&entity)
             && !pending_wound.contains_key(&entity)
             && !pending_defense.contains_key(&entity)
-            && !pending_sheath.contains_key(&entity)
+            && drv.sheath_cur == drv.sheath_seen
         {
             cost.resting.fetch_add(1, Ordering::Relaxed);
         }
@@ -2076,31 +2070,8 @@ fn drive_unit(
     // ── Sheath state: the committed cache (`[+0xb5c]`), not the descriptor byte, adopting the byte
     // whenever it changes. Every sheath-state set snaps except the manual toggle's, whose ceremony
     // carries the draw/stow sound.
-    // A toggle since the last update left from the state it set off.
-    let sheath_frame_start = drv.sheath_animate_from.or(drv.sheath_cur);
     let sheath_byte = store.and_then(|s| s.0.unit_sheath_state()).unwrap_or(0);
-    // The unit is built on the byte (`0x73fa02`); a later change goes through the setter with
-    // no-send 1 (`0x737b05`), for our own unit only while it holds the byte's old state
-    // (`0x737ae9`): the echo of an older ask leaves a newer third state alone.
-    let cur = drv.sheath_cur.unwrap_or(0);
-    if drv.sheath_cur.is_none() {
-        drv.commit_sheath(sheath_byte);
-    } else if drv.sheath_byte != Some(sheath_byte) && (!is_self || drv.sheath_byte == Some(cur)) {
-        if let Some(state) = gate.admit(drv.sheath_anim(), cur, sheath_byte, true) {
-            drv.commit_sheath(state);
-        }
-    }
-    drv.sheath_byte = Some(sheath_byte);
-    // The setter: a no-op when unchanged (`newState == CUR`), else commit and volunteer
-    // `CMSG_SETSHEATHED` for the local player, a snap.
-    if let Some(req) = pending_sheath.get(&entity) {
-        if let Some(cur) = set_sheath(&mut drv, req.state, mounted, is_self, gate, net) {
-            debug!(
-                "sheath: unit {entity} {cur} -> {:?} (request {})",
-                drv.sheath_cur, req.state
-            );
-        }
-    }
+    adopt_sheath_byte(&mut drv, sheath_byte, is_self, gate);
     // The manual toggle's draw/stow, set in its call: per-arm masked overlays by each item's stow
     // family (hip 90, back 89), as the setter's animate starts them (`0x736b60`).
     if let Some(old) = drv.take_sheath_animate() {
@@ -2887,7 +2858,7 @@ fn drive_unit(
     if drv.sheath_restore && body_clip_ended(&drv, &player, anims, catalog, clock.now_ms) {
         drv.sheath_restore = false;
         let prev = drv.sheath_prev;
-        if let Some(cur) = set_sheath(&mut drv, prev, mounted, is_self, gate, net) {
+        if let Some(cur) = commit_sheath_state(&mut drv, prev, mounted, is_self, gate, Some(net)) {
             if benilla_assets::trace::enabled() {
                 benilla_assets::trace::line(
                     "fct",
@@ -3802,7 +3773,9 @@ fn drive_unit(
             // `0x7382d7`, `0x738329`, `0x738388`, `0x7383d7`, `0x738420`), so a flagged
             // creature refuses the snap (`0x736dd4`-`0x736deb`). The state already held is asked
             // for too, as the unarmed rewrite may change it.
-            if let Some(cur) = set_sheath(&mut drv, forced, mounted, is_self, gate, net) {
+            if let Some(cur) =
+                commit_sheath_state(&mut drv, forced, mounted, is_self, gate, Some(net))
+            {
                 debug!(
                     "sheath: unit {entity} {cur} -> {:?} (anim {anim} flags {flags:#x}, \
                      engaged {engaged}, asked {forced})",
@@ -3811,9 +3784,10 @@ fn drive_unit(
             }
         }
     }
-    // Leaving sheath state 2 by any path un-nocks and drops the ammo (gated `[+0xb5c] != 2`) until
-    // the next `SMSG_SPELL_START`.
-    if sheath_frame_start == Some(2) && drv.sheath_cur != Some(2) {
+    // Leaving sheath state 2 by any path since the last update un-nocks and drops the ammo (gated
+    // `[+0xb5c] != 2`) until the next `SMSG_SPELL_START`.
+    let sheath_cur = drv.sheath_cur;
+    if std::mem::replace(&mut drv.sheath_seen, sheath_cur) == Some(2) && sheath_cur != Some(2) {
         commands
             .entity(entity)
             .remove::<(super::NockedAmmo, super::NockLatch)>();
@@ -3839,31 +3813,6 @@ fn swing_anim(hit_info: u32, w: &Wielded) -> u16 {
     } else {
         swing_anim_main(w.armed_main())
     }
-}
-
-/// The sheath setter's gate ([`SheathGate`]), commit and `CMSG_SETSHEATHED`, returning the state
-/// left; `None` where it changes nothing. Every caller here passes no-send 0.
-fn set_sheath(
-    drv: &mut AnimDriver,
-    requested: u8,
-    mounted: bool,
-    is_self: bool,
-    gate: SheathGate,
-    net: &NetCommands,
-) -> Option<u8> {
-    let cur = drv.sheath_cur.unwrap_or(0);
-    let state = gate.admit(drv.sheath_anim(), cur, requested, false)?;
-    // Deviation: a mounted draw is refused, as our rider track never replays the force-stow.
-    if mounted && state != 0 {
-        return None;
-    }
-    drv.commit_sheath(state);
-    if is_self {
-        let _ = net.0.send(ClientCommand::SetSheathed {
-            state: u32::from(state),
-        });
-    }
-    Some(cur)
 }
 
 /// Whether the body clip ended by itself this frame: a one-shot finished, or a loop's pass did.

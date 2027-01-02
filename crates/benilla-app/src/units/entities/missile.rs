@@ -3132,7 +3132,6 @@ mod tests {
             .add_message::<crate::units::creature_anim::BaseAnimRecompute>()
             .add_message::<crate::units::creature_anim::AnimKitEffectAdd>()
             .add_message::<crate::units::creature_anim::KitEffectClear>()
-            .add_message::<crate::units::creature_anim::SheathRequest>()
             .add_message::<crate::spell::aura_visual::BodyProcPlay>()
             .add_message::<crate::spell::aura_visual::AuraProc>()
             .add_message::<crate::units::entities::dest_fx::GroundBurst>();

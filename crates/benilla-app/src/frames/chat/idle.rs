@@ -498,8 +498,7 @@ mod tests {
             .init_resource::<crate::player::Approach>()
             .insert_resource(crate::frames::logout::LogoutState::in_game())
             .init_resource::<crate::ui_host::script::live::UiEvents>()
-            .init_resource::<crate::player::Player>()
-            .add_message::<crate::units::creature_anim::SheathRequest>();
+            .init_resource::<crate::player::Player>();
         // The chat add the handler's lines go through, in the world.
         let rx = crate::frames::chat::feed::insert_add_resources(app.world_mut());
         // `LastInput` stays at zero and the clock walks forward, so "idle" is just the elapsed.

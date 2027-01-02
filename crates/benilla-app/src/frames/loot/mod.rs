@@ -3086,7 +3086,6 @@ mod tests {
             .init_resource::<benilla_session::net::Reputations>()
             .init_resource::<crate::spell::QueuedMeleeSpell>()
             .init_resource::<crate::spell::AutoRepeatActive>()
-            .add_message::<crate::units::creature_anim::SheathRequest>()
             .insert_resource(NetCommands(tx))
             .add_systems(Update, crate::ui_host::script::live::fire_handler_events);
         // The rows' records are in, so a set asks nothing.

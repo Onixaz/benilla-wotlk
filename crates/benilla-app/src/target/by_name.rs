@@ -812,20 +812,15 @@ pub(crate) fn follow_gate(
     FollowGate::Pass { guid, name }
 }
 
-/// `FollowUnit`'s arm past its cancel: the follow set, and us stood up (`0x7274a4`, `0x72759b`).
-/// Follow sends nothing on the wire.
+/// `FollowUnit`'s arm past its cancel (`0x7274a4`): the follow set. Follow sends nothing on the
+/// wire; the caller stands us up behind it (`0x72759b`).
 pub(crate) fn start_follow(
     In(guid): In<u64>,
-    me: Query<&ObjectStore, With<SelfPlayer>>,
     mut follow: ResMut<crate::player::FollowState>,
-    mut stand: MessageWriter<crate::player::StandStateRequest>,
     clock: crate::runtime::async_clock::AsyncClock,
 ) {
     info!("follow: now following guid {guid:#x}");
     follow.start(guid, clock.now());
-    if me.single().is_ok_and(|s| s.0.unit_stand_state() != 0) {
-        stand.write(crate::player::StandStateRequest { state: 0 });
-    }
 }
 
 /// Everything [`scan::commit`], the one selection-set path, needs.
@@ -1620,7 +1615,6 @@ mod tests {
             world.init_resource::<crate::spell::AutoRepeatActive>();
             world.init_resource::<crate::frames::loot::LootState>();
             world.init_resource::<crate::frames::loot::LootLatch>();
-            world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
             world.init_resource::<super::super::AssistAttack>();
             world.init_resource::<GuidIndex>();
             world.init_resource::<benilla_session::net::Reputations>();

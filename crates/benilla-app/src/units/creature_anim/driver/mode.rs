@@ -10,6 +10,7 @@ use crate::sound::EmoteSounds;
 use benilla_session::net::{NetCommands, ObjectStore};
 
 use super::super::select::{self, base_candidates, playback_rate, ready_anim, Mode, STAND};
+use super::super::sheath::commit_sheath_state;
 use super::super::{
     anim_kit_flag, move_event, move_flags, resolved, AnimDriver, AnimKitEffect, CastHold,
     MovementState, Repick, SheathGate, Wielded,
@@ -20,7 +21,7 @@ use super::play::{
     override_applies, override_loops, play, play_clip, play_requested, repick_loop, roll_loop,
     seek_base, stride_start, swing_over, torso_asked, HoldEnd, KitBase,
 };
-use super::{combat_anim, set_sheath, transplant_down, transplant_up, unset_key_bone};
+use super::{combat_anim, transplant_down, transplant_up, unset_key_bone};
 
 /// The per-frame facts the mode machine reads, computed by [`super::drive_animations`] first.
 #[derive(Clone, Copy)]
@@ -1708,7 +1709,7 @@ pub(super) fn stow_for_stand(
         && !matches!(stand_state, 0 | 2)
         && drv.sheath_cur.unwrap_or(0) != 0
     {
-        let _ = set_sheath(drv, 0, mounted, is_self, gate, net);
+        let _ = commit_sheath_state(drv, 0, mounted, is_self, gate, Some(net));
     }
 }
 

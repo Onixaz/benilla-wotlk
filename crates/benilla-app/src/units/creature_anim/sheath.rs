@@ -1,17 +1,19 @@
-//! Weapon sheath state: the one setter's request, the draw/stow ceremony overlays and the
-//! `AnimationData.dbc` weapon flags; `drive_animations` executes every transition.
+//! Weapon sheath state: the one setter, which every caller runs in its own turn
+//! ([`set_sheath_state`]), the draw/stow ceremony overlays and the `AnimationData.dbc` weapon
+//! flags; `drive_animations` plays what a change starts.
 
 use benilla_assets::ModelAnimations;
 use benilla_formats::AnimDataCatalog;
 use benilla_protocol::messages::ObjectType;
 use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_assets::{LockRecover, WorldAssets};
 
 use super::{resolved, select, AnimDriver, Wielded, ITEM_CLASS_WEAPON};
 use crate::runtime::chr_classes::ChrClassTable;
-use benilla_session::net::ObjectStore;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// A unit's visual sheath state per arm while a draw/stow ceremony plays: each weapon moves at its
 /// own clip's `$SHL`/`$SHR` key, not when the state changes. Absent, the committed state rules.
@@ -73,14 +75,118 @@ impl SheathSwap {
     }
 }
 
-/// A sheath state change through the client's one sheath-state setter with `bInstant = 1`, which
-/// `drive_animations` executes: a snap. The manual toggle, the one call site passing
-/// `bInstant = 0`, sets inside its call instead ([`super::AnimDriver::toggle_sheath_to`]).
-#[derive(Message, Clone, Copy)]
-pub(crate) struct SheathRequest {
-    pub(crate) entity: Entity,
-    /// The requested state: 0 stowed, 1 melee drawn, 2 ranged drawn.
-    pub(crate) state: u8,
+/// The one sheath-state setter (`0x736d30`) in its caller's turn, `bInstant = 1`: past its gate the
+/// state is committed (`0x737022`) and, for our own player, `CMSG_SETSHEATHED` sent (`0x737087`)
+/// before it returns. `state` is 0 stowed, 1 melee drawn, 2 ranged drawn. The manual toggle, the
+/// one call site passing `bInstant = 0`, sets through [`super::AnimDriver::toggle_sheath_to`].
+pub(crate) fn set_sheath_state(world: &mut World, unit: Entity, state: u8) {
+    let _ = world.run_system_cached_with(set_sheath_now, (unit, state));
+}
+
+/// [`set_sheath_state`] from a system whose own queries hold the units: each call runs as the
+/// system returns, in the order made.
+#[derive(SystemParam)]
+pub(crate) struct SheathCalls<'w, 's>(Commands<'w, 's>);
+
+impl SheathCalls<'_, '_> {
+    pub(crate) fn set(&mut self, unit: Entity, state: u8) {
+        self.0
+            .queue(move |world: &mut World| set_sheath_state(world, unit, state));
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn set_sheath_now(
+    In((unit, state)): In<(Entity, u8)>,
+    mut units: Query<(
+        &mut AnimDriver,
+        Option<&ObjectStore>,
+        Option<&Wielded>,
+        Has<SelfPlayer>,
+    )>,
+    anim_data: Option<Res<AnimData>>,
+    classes: Option<Res<ChrClassTable>>,
+    names: Option<Res<crate::units::names::NameCache>>,
+    net: Option<Res<NetCommands>>,
+) {
+    // A unit whose model still loads has no driver, and the setter returns on no model
+    // (`0x736df8`).
+    let Ok((mut drv, store, wielded, is_self)) = units.get_mut(unit) else {
+        return;
+    };
+    let gate = SheathGate {
+        catalog: anim_data.as_deref().map(|d| &d.0),
+        wielded,
+        class_flags: class_flags(store, classes.as_deref()),
+        never_sheathe: !is_self && never_sheathe(store, names.as_deref()),
+    };
+    // A byte the server changed ahead of this call was adopted in its own update (`0x737b05`).
+    let byte = store.and_then(|s| s.0.unit_sheath_state()).unwrap_or(0);
+    adopt_sheath_byte(&mut drv, byte, is_self, gate);
+    let mounted = store.is_some_and(|s| s.0.unit_mount_display_id() != 0);
+    if let Some(cur) = commit_sheath_state(&mut drv, state, mounted, is_self, gate, net.as_deref())
+    {
+        debug!(
+            "sheath: unit {unit} {cur} -> {:?} (asked {state})",
+            drv.sheath_cur
+        );
+    }
+}
+
+/// Whether the unit's creature template refuses every draw and stow (`0x736dde`).
+fn never_sheathe(
+    store: Option<&ObjectStore>,
+    names: Option<&crate::units::names::NameCache>,
+) -> bool {
+    store
+        .and_then(|s| s.0.object_entry())
+        .zip(names)
+        .and_then(|(entry, n)| n.creature_record(entry))
+        .is_some_and(|r| r.type_flags & crate::units::names::type_flags::NEVER_SHEATHE != 0)
+}
+
+/// The descriptor's sheath byte into the committed state: the unit is built on it (`0x73fa02`), and
+/// a later change goes through the setter with no-send 1 (`0x737b05`), for our own unit only while
+/// it holds the byte's old state (`0x737ae9`): the echo of an older ask leaves a newer third state
+/// alone.
+pub(super) fn adopt_sheath_byte(drv: &mut AnimDriver, byte: u8, is_self: bool, gate: SheathGate) {
+    let cur = drv.sheath_cur.unwrap_or(0);
+    if drv.sheath_cur.is_none() {
+        drv.commit_sheath(byte);
+    } else if drv.sheath_byte != Some(byte) && (!is_self || drv.sheath_byte == Some(cur)) {
+        if let Some(state) = gate.admit(drv.sheath_anim(), cur, byte, true) {
+            drv.commit_sheath(state);
+        }
+    }
+    drv.sheath_byte = Some(byte);
+}
+
+/// The setter's gate ([`SheathGate`]), commit and `CMSG_SETSHEATHED`, returning the state left;
+/// `None` where it changes nothing. Every caller passes no-send 0.
+pub(super) fn commit_sheath_state(
+    drv: &mut AnimDriver,
+    requested: u8,
+    mounted: bool,
+    is_self: bool,
+    gate: SheathGate,
+    net: Option<&NetCommands>,
+) -> Option<u8> {
+    let cur = drv.sheath_cur.unwrap_or(0);
+    let state = gate.admit(drv.sheath_anim(), cur, requested, false)?;
+    // Deviation: a mounted draw is refused, as our rider track never replays the force-stow.
+    if mounted && state != 0 {
+        return None;
+    }
+    drv.commit_sheath(state);
+    // A snap unsets both arms' sequences (`0x736e46`, `0x736f54`), a toggle's unplayed draw with
+    // them.
+    drv.sheath_animate_from = None;
+    if let Some(net) = net.filter(|_| is_self) {
+        let _ = net.0.send(ClientCommand::SetSheathed {
+            state: u32::from(state),
+        });
+    }
+    Some(cur)
 }
 
 /// `ChrClasses.dbc` flag `0x8`, relics in the ranged slot: such a player never holds state 2.

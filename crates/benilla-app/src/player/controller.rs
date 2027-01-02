@@ -488,12 +488,8 @@ fn control_body(
     mut net: (
         Res<NetCommands>,
         MessageReader<WorldportMessage>,
-        MessageWriter<crate::units::creature_anim::SheathRequest>,
         // A `MSG_MOVE_*` for our own mover: a pose the server wrote, no ack owed.
         MessageReader<benilla_session::net::SelfMoveMessage>,
-        MessageReader<StandStateRequest>,
-        // `SMSG_STANDSTATE_UPDATE`, applied locally and ungated, with nothing sent back.
-        MessageReader<super::ServerStandState>,
     ),
     mut speed_ui: (
         Res<MoveSpeed>,
@@ -695,7 +691,7 @@ fn control_body(
         &mut cam,
         &net.0,
         &mut net.1,
-        &mut net.3,
+        &mut net.2,
         &mut speed_ui.5,
         self_guid,
         transports,
@@ -891,14 +887,10 @@ fn control_body(
         // The input's started bits and the auto-move's, which the stand reads.
         let moving = player.synced.moving() || player.auto_forward;
         let turned = player.synced.turning() || player.auto_turning;
-        // The stand state and the sheath toggle, which interlock.
         posture::update(
             &mut player,
             &body,
             &net.0,
-            &mut net.2,
-            &mut net.4,
-            &mut net.5,
             &mut commands,
             moving,
             turned,
@@ -1669,9 +1661,6 @@ mod tests {
         .add_message::<benilla_session::net::DrivenMove>()
         .add_message::<benilla_session::net::DrivenCreate>()
         .add_message::<WorldportMessage>()
-        .add_message::<StandStateRequest>()
-        .add_message::<super::super::ServerStandState>()
-        .add_message::<crate::units::creature_anim::SheathRequest>()
         .add_message::<crate::units::creature_anim::HardLanding>();
         app.finish();
         app.cleanup();

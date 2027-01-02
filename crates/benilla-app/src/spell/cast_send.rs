@@ -211,7 +211,6 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) range_units: crate::spell::RangeUnits<'w, 's>,
     /// The reagent check walks the bags through it; the item arms resolve an instance guid here.
     pub(crate) objects: Objects<'w, 's>,
-    pub(crate) sheath: MessageWriter<'w, crate::units::creature_anim::SheathRequest>,
     pub(crate) ecs: Commands<'w, 's>,
     pub(crate) pending: ResMut<'w, crate::spell::PendingCast>,
     pub(crate) queued_melee: ResMut<'w, crate::spell::QueuedMeleeSpell>,
@@ -838,7 +837,6 @@ impl CastLadder<'_, '_> {
             (modal, mode_auto, targeting),
             &mut self.ecs,
             &self.commands,
-            &mut self.sheath,
             self.auto_repeat.as_mut(),
             self.queued_melee.as_mut(),
             self.cooldowns.as_mut(),
@@ -1654,7 +1652,6 @@ impl CastLadder<'_, '_> {
             self.totem_categories.as_deref().map(|t| &t.0),
             self.sub_classes.as_deref().map(|s| &s.0),
             self.displays.as_deref().map(|d| &d.item_dbc),
-            &mut self.sheath,
             &mut self.ecs,
             self.pending.as_mut(),
             self.queued_melee.as_mut(),
@@ -1822,7 +1819,6 @@ fn send_spell_cast(
     totem_categories: Option<&benilla_formats::TotemCategoryCatalog>,
     sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
     item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
-    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
     ecs: &mut Commands,
     pending: &mut crate::spell::PendingCast,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
@@ -2463,7 +2459,6 @@ fn send_spell_cast(
                 (modal, mode_auto, true),
                 ecs,
                 commands,
-                sheath,
                 auto_repeat,
                 queued_melee,
                 cooldowns,
@@ -2541,7 +2536,6 @@ fn send_spell_cast(
                 (modal, mode_auto, ground.script_active()),
                 ecs,
                 commands,
-                sheath,
                 auto_repeat,
                 queued_melee,
                 cooldowns,
@@ -2607,7 +2601,6 @@ fn send_spell_cast(
                     (modal, mode_auto, ground.script_active()),
                     ecs,
                     commands,
-                    sheath,
                     auto_repeat,
                     queued_melee,
                     cooldowns,
@@ -2679,7 +2672,6 @@ fn send_spell_cast(
             (modal, mode_auto, ground.script_active()),
             ecs,
             commands,
-            sheath,
             auto_repeat,
             queued_melee,
             cooldowns,
@@ -3183,7 +3175,6 @@ fn finish_send(
     combat: (Option<u32>, bool, bool),
     ecs: &mut Commands,
     commands: &NetCommands,
-    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
     auto_repeat: &mut AutoRepeatActive,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
     cooldowns: &mut crate::spell::Cooldowns,
@@ -3237,7 +3228,6 @@ fn finish_send(
         combat,
         ecs,
         commands,
-        sheath,
         auto_repeat,
         queued_melee,
         press,
@@ -3254,7 +3244,6 @@ fn attempt_tail(
     (modal, mode_auto, targeting): (Option<u32>, bool, bool),
     ecs: &mut Commands,
     commands: &NetCommands,
-    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
     auto_repeat: &mut AutoRepeatActive,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
     press: &mut crate::frames::cast::PressSignals,
@@ -3305,9 +3294,7 @@ fn attempt_tail(
                             None,
                             false,
                             auto_repeat,
-                            sheath,
                             ecs,
-                            commands,
                             &mut *press,
                         );
                     }
@@ -4042,7 +4029,7 @@ impl CastPrelude {
     ) -> Vec<u32> {
         if self.stand {
             // In its turn, before the tail records the cast the setter would refuse on.
-            ecs.queue(crate::player::stand_for_cast);
+            ecs.queue(crate::player::stand_up);
         }
         if self.dismount {
             debug!("ui_action: the cast dismounts first (CMSG_CANCEL_MOUNT_AURA)");
@@ -4118,6 +4105,8 @@ pub(crate) fn start_sent_cast(
                 seq,
             });
         }
+        // The start visuals run here, ahead of the attempt's tail (`0x8053f8`).
+        crate::units::creature_anim::draw_for_cast_start(world, entity, spell_id);
     });
 }
 
@@ -4264,8 +4253,6 @@ mod tests {
         world.init_resource::<crate::spell::SpellTargeting>();
         world.init_resource::<crate::spell::HeldForPick>();
         // A bare World has no message storage until it is asked for.
-        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
-        world.init_resource::<Messages<crate::player::StandStateRequest>>();
         (world, rx)
     }
 
@@ -5384,6 +5371,50 @@ mod tests {
         }
     }
 
+    /// The ranged draw runs in the send's turn, behind its packet (`0x80b573` -> `0x7fa30f`), and not
+    /// for a caster already holding a cast state (`0x8053cd`).
+    #[test]
+    fn a_sent_ranged_cast_draws_behind_its_packet() {
+        use crate::units::creature_anim::{AnimDriver, Casting};
+        const SHOT: u32 = 9104;
+        let sends = |held: bool| {
+            let (mut world, rx, me) = sender_world();
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(
+                    SHOT,
+                    benilla_formats::SpellDisplay {
+                        attributes: 0x2,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+            world.insert_resource(spells);
+            world.entity_mut(me).insert(AnimDriver::sheathed_as(1));
+            if held {
+                world.entity_mut(me).insert(Casting {
+                    spell_id: HEARTHSTONE,
+                    cast_count: 9,
+                    until: None,
+                    listed: true,
+                    hidden: false,
+                });
+            }
+            send(&mut world, SHOT, CastCommit::Spell);
+            rx.try_iter()
+                .filter_map(|c| match c {
+                    ClientCommand::CastSpell { .. } => Some("cast".to_string()),
+                    ClientCommand::SetSheathed { state } => Some(format!("sheath {state}")),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sends(false), ["cast", "sheath 2"]);
+        assert_eq!(sends(true), ["cast"]);
+    }
+
     /// The send's cast start (`0x80b573`): a caster with no cast state takes a hidden one of the
     /// sent spell and starts its precast; one already holding a state keeps it, and no edge plays
     /// (`0x8053cd`).
@@ -6137,7 +6168,7 @@ mod tests {
 
     /// A ranged spell refused at `0x803500` never reaches the visuals' sheath snap (`0x7fa301`) or sends a packet.
     #[test]
-    fn a_refused_ranged_spell_writes_no_sheath_request() {
+    fn a_refused_ranged_spell_draws_nothing() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
         use benilla_protocol::ObjectFields;
         const SHOT: u32 = 9104;
@@ -6158,6 +6189,8 @@ mod tests {
             .collect(),
         );
         world.insert_resource(spells);
+        let driver = crate::units::creature_anim::AnimDriver::sheathed_as(1);
+        world.entity_mut(me).insert(driver);
         world
             .run_system_once(move |mut ladder: CastLadder| {
                 let target = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
@@ -6192,16 +6225,10 @@ mod tests {
                 benilla_protocol::messages::wotlk_cast_fail_shared(0x6f)
             )]
         );
-        assert!(!rx
-            .try_iter()
-            .any(|c| matches!(c, ClientCommand::CastSpell { .. })));
-        let sheaths: Vec<_> = world
-            .resource_mut::<Messages<crate::units::creature_anim::SheathRequest>>()
-            .drain()
-            .filter(|s| s.entity == me)
-            .map(|s| s.state)
-            .collect();
-        assert!(sheaths.is_empty(), "{sheaths:?}");
+        assert!(!rx.try_iter().any(|c| matches!(
+            c,
+            ClientCommand::CastSpell { .. } | ClientCommand::SetSheathed { .. }
+        )));
     }
 
     /// `0x80cd3e`: an owner-cast pet spell (`AttributesEx6 0x40000`) refused at `0x803500` runs the tail and the finish's selection update as the owner (`0x80d90f`, `0x8055b5`), a pet's own refused cast starting no swing and selecting nothing.

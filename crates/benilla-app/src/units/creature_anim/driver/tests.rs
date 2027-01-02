@@ -16,7 +16,7 @@ mod posed_pick;
 
 use super::super::{
     move_flags, AnimData, AnimDriver, CastHold, EmoteAnim, Engaged, FallStart, MovementState,
-    SheathRequest, SheathSwapMessage, SwingMessage, Wielded, WoundAnim,
+    SheathSwapMessage, SwingMessage, Wielded, WoundAnim,
 };
 use super::drive_animations;
 use crate::units::names::type_flags::{DO_NOT_PLAY_WOUND_ANIM, MORE_AUDIBLE, NO_FACTION_TOOLTIP};
@@ -236,7 +236,6 @@ fn app() -> App {
         .add_message::<super::super::PrecastAnim>()
         .add_message::<super::super::AnimKitEffectAdd>()
         .add_message::<WoundAnim>()
-        .add_message::<SheathRequest>()
         .add_message::<SheathSwapMessage>();
     // A dead-letter net channel; the driver tolerates the dropped receiver.
     let (tx, _rx) = crossbeam_channel::unbounded();
@@ -3233,10 +3232,7 @@ fn a_landed_swing_snaps_its_attacker_out_of_the_ranged_stance() {
     };
 
     // The shot's draw: the sheath state set to 2, snapped.
-    app.world_mut().write_message(SheathRequest {
-        entity: unit,
-        state: 2,
-    });
+    crate::units::creature_anim::set_sheath_state(app.world_mut(), unit, 2);
     app.update();
     assert_eq!(sheath(&app), Some(2), "the shot draws the bow");
 
@@ -3305,10 +3301,7 @@ fn a_melee_to_ranged_toggle_stows_both_hands_before_it_reaches_for_the_bow() {
     };
 
     // Snap to melee-drawn, then press Z: the toggle sets inside its call.
-    app.world_mut().write_message(SheathRequest {
-        entity: unit,
-        state: 1,
-    });
+    crate::units::creature_anim::set_sheath_state(app.world_mut(), unit, 1);
     app.update();
     app.world_mut()
         .get_mut::<AnimDriver>(unit)
@@ -3877,10 +3870,7 @@ fn a_running_shooter_drops_the_nocked_arrow_and_keeps_its_ammo_cache() {
             crate::units::creature_anim::NockLatch,
         ))
         .id();
-    app.world_mut().write_message(SheathRequest {
-        entity: unit,
-        state: 2,
-    });
+    crate::units::creature_anim::set_sheath_state(app.world_mut(), unit, 2);
     app.update();
     let latched = |app: &App| {
         app.world()
@@ -3935,10 +3925,7 @@ fn the_weapon_visual_hold_alone_never_puts_a_shooter_in_the_drawn_idle() {
     let shot_once = spawn(&mut app, false);
     let shooting = spawn(&mut app, true);
     for unit in [shot_once, shooting] {
-        app.world_mut().write_message(SheathRequest {
-            entity: unit,
-            state: 2,
-        });
+        crate::units::creature_anim::set_sheath_state(app.world_mut(), unit, 2);
     }
     app.update();
     app.update();
@@ -3996,10 +3983,7 @@ fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
             crate::units::creature_anim::AutoRepeatArmed,
         ))
         .id();
-    app.world_mut().write_message(SheathRequest {
-        entity: unit,
-        state: 2,
-    });
+    crate::units::creature_anim::set_sheath_state(app.world_mut(), unit, 2);
     app.update();
     app.update();
     let gait = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().gait;
@@ -4117,10 +4101,7 @@ fn every_shot_of_a_volley_re_arms_the_fire_clip_through_the_emote_lane() {
         .id();
 
     // `SMSG_SPELL_START`'s ranged snap draws, and the shooter pulls.
-    app.world_mut().write_message(SheathRequest {
-        entity: unit,
-        state: 2,
-    });
+    crate::units::creature_anim::set_sheath_state(app.world_mut(), unit, 2);
     app.update();
     app.update();
     let gait = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().gait;
@@ -9630,10 +9611,7 @@ fn an_echo_of_an_older_sheath_ask_leaves_our_newer_one_alone() {
         }
         app.update();
         let ask = |app: &mut App, state| {
-            app.world_mut().write_message(SheathRequest {
-                entity: unit,
-                state,
-            });
+            crate::units::creature_anim::set_sheath_state(app.world_mut(), unit, state);
             app.update();
         };
         let sheath = |app: &App| app.world().get::<AnimDriver>(unit).unwrap().sheath_state();
@@ -9706,10 +9684,7 @@ fn a_never_sheathe_creature_refuses_sheath_requests() {
                 .sheath_state()
         };
         assert_eq!(sheath(&app), Some(start), "the server byte sets the state");
-        app.world_mut().write_message(SheathRequest {
-            entity: unit,
-            state: requested,
-        });
+        crate::units::creature_anim::set_sheath_state(app.world_mut(), unit, requested);
         app.update();
         let want = if flagged { start } else { requested };
         assert_eq!(
@@ -11908,10 +11883,7 @@ fn a_relic_class_never_takes_the_ranged_state() {
                 .unwrap()
                 .sheath_state()
         };
-        app.world_mut().write_message(SheathRequest {
-            entity: unit,
-            state: 2,
-        });
+        crate::units::creature_anim::set_sheath_state(app.world_mut(), unit, 2);
         app.update();
         assert_eq!(sheath(&app), Some(ranged), "class {class}: the request");
         let sent: Vec<u32> = rx
@@ -11966,10 +11938,7 @@ fn an_unarmed_anim_keeps_the_weapon_drawn_through_a_stow() {
             play: Default::default(),
         });
         app.update();
-        app.world_mut().write_message(SheathRequest {
-            entity: unit,
-            state: 0,
-        });
+        crate::units::creature_anim::set_sheath_state(app.world_mut(), unit, 0);
         app.update();
         let drv = app.world().entity(unit).get::<AnimDriver>().unwrap();
         assert_eq!(drv.sheath_anim(), Some(anim), "the clip is still playing");
