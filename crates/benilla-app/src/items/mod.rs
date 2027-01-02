@@ -201,8 +201,18 @@ pub(crate) fn enchant_lines(
 /// both read it. It reads the raw descriptor, not [`enchant_lines`]: Firestone and Orb of Fire both
 /// bind and print no line.
 pub(crate) fn already_bound(fields: &ObjectFields, cat: Option<&Enchants>) -> bool {
-    fields.item_flags().is_some_and(|f| f & 0x1 != 0)
-        || (0..ENCHANT_SLOTS as u8)
+    fields.item_flags().is_some_and(|f| f & 0x1 != 0) || binding_enchant(fields, None, cat)
+}
+
+/// The binding-enchant scan (`0x7073e0`): a live enchant slot names a binding row. It answers no
+/// for a template flagged `0x2000` (`0x7073f7`-`0x7073fe`); an uncached one is scanned.
+pub(crate) fn binding_enchant(
+    fields: &ObjectFields,
+    template: Option<&ItemInfo>,
+    cat: Option<&Enchants>,
+) -> bool {
+    template.is_none_or(|t| t.flags & 0x2000 == 0)
+        && (0..ENCHANT_SLOTS as u8)
             .any(|slot| live_enchant(fields, slot, cat).is_some_and(|id| binds(id, cat)))
 }
 

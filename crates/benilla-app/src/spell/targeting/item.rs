@@ -326,6 +326,7 @@ fn item_leg(
                         crate::frames::socket::bound_tradeable(
                             f,
                             self_q.iter().next().and_then(|s| s.0.object_guid()),
+                            entry.and_then(|e| ladder.items.template_cached(e)),
                             cat,
                             played_now,
                         )
