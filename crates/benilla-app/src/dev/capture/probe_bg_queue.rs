@@ -16,10 +16,10 @@
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
+use crate::frames::battlefield::Battlefield;
+use crate::frames::battlefield::BattlefieldQueue;
 use crate::player::Player;
 use crate::target::cursor_mode::npc_flags;
-use crate::windows::battlefield::Battlefield;
-use crate::windows::battlefield::BattlefieldQueue;
 use benilla_session::net::{ClientCommand, Guid, NetEntity, ObjectStore, SelfPlayer};
 
 /// Elfarran's spawn (vmangos `creature` guid 54614, entry 14981, map 0), Stormwind's Warsong

@@ -126,8 +126,6 @@ pub(crate) fn dispatch_queued(world: &mut World, rx: &crossbeam_channel::Receive
         handlers.run(world, ev);
     }
     world.insert_resource(handlers);
-    // The poll's batch is handled: a zero timer a handler armed runs now (`0x6334f0`).
-    super::session::run_new_world_load(world);
 }
 
 /// `events` in wire order: the cache replay and the handler tests.
@@ -137,7 +135,6 @@ pub(crate) fn dispatch(world: &mut World, events: Vec<SessionEvent>) {
         handlers.run(world, ev);
     }
     world.insert_resource(handlers);
-    super::session::run_new_world_load(world);
 }
 
 #[cfg(test)]
@@ -278,11 +275,21 @@ mod tests {
             if path.ends_with("net/handlers.rs") {
                 continue; // this file's own fixtures and prose
             }
-            // A test file's fixture registers in its own app, not the built client's census.
+            // A test's fixture registers in its own app, not the built client's census.
             let fixture = path
                 .file_stem()
                 .is_some_and(|s| s.to_string_lossy().ends_with("_tests"));
             let text = regex_lite_strip_comments(&std::fs::read_to_string(&path).expect("source"));
+            if !fixture {
+                seen += crate::game_test_support::production(&text)
+                    .split("net_handler(")
+                    .skip(1)
+                    .filter(|call| {
+                        call.split_once(')')
+                            .is_some_and(|(args, _)| args.contains(','))
+                    })
+                    .count();
+            }
             for call in text.split("net_handler(").skip(1) {
                 let Some((args, _)) = call.split_once(')') else {
                     continue;
@@ -293,9 +300,6 @@ mod tests {
                 let kind = kind.trim().rsplit("::").next().unwrap_or_default();
                 // rustfmt breaks a long call one argument a line, with a trailing comma.
                 let handler = handler.trim().trim_end_matches(',').trim_end();
-                if !fixture {
-                    seen += 1;
-                }
                 if kind == "Disconnected" {
                     continue;
                 }

@@ -32,10 +32,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::view::Msaa;
 
-use crate::target::Selection;
 use crate::units::entities::Creatures;
 use benilla_assets::materials::WowModelMaterial;
-use benilla_session::net::{NetEntity, SelfPlayer};
+use benilla_session::net::{GuidIndex, NetEntity, SelfPlayer};
 
 mod framing;
 pub(crate) use framing::{
@@ -66,14 +65,14 @@ use light::{model_pane_light, studio_light, BoothLight};
 pub(crate) mod test_bake;
 
 /// The round portrait slots, each with its own layer and camera. `"npc"` is an interaction
-/// interact target ([`crate::windows::session::InteractTarget`]), `"questnpc"` the quest window's
-/// giver ([`crate::windows::quest::QuestGiver::quest_npc`]); `"targettarget"` resolves only while
+/// interact target ([`crate::frames::session::InteractTarget`]), `"questnpc"` the quest window's
+/// giver ([`crate::frames::quest::QuestGiver::quest_npc`]); `"targettarget"` resolves only while
 /// drawn, and so do a party member's pet, `"partypetN"`, the vehicle, the focus and the loot source
 /// `SetLootPortrait` binds ([`benilla_ui::script::LOOT_PORTRAIT_UNIT`]).
 ///
 /// Deviation: a fixed list. The binding (`0x6113e0`) resolves any token through the `Unit*`
 /// resolver; a token off this list draws nothing.
-const SLOTS: [&str; 17] = [
+pub(crate) const SLOTS: [&str; 17] = [
     "player",
     "target",
     "targettarget",
@@ -227,6 +226,11 @@ pub(crate) fn retract_unreached_frame_effects(
 /// after them, the same frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GluePreviewFeed;
+
+/// The systems that say what the in-game panes and portraits show, each read as its model frame
+/// renders; the booths read them after, the same frame.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PaneFeed;
 
 /// The system that turns [`GluePreview`]'s look into the units the glue booth stands
 /// ([`GlueUnits`]), after the feed and before the booth, in the same pass.
@@ -453,7 +457,7 @@ impl Default for TabardBooth {
     }
 }
 
-/// The pet paper doll's yaw and unit ([`crate::windows::pet_doll`]'s resolve); `None` empties the
+/// The pet paper doll's yaw and unit ([`crate::frames::pet_doll`]'s resolve); `None` empties the
 /// booth.
 #[derive(Resource)]
 pub(crate) struct PetDollBooth {
@@ -599,6 +603,9 @@ struct Booth {
     /// The pane's own unit, when it builds one rather than copying a world unit
     /// ([`stand_pane_unit`]).
     own: Option<PaneUnitKey>,
+    /// The scene's clock stands ([`hold_frame_scenes`]): a round portrait's always, a model
+    /// frame's while its pane is hidden.
+    held: bool,
 }
 
 /// Where a booth's camera draws.
@@ -639,6 +646,7 @@ impl Booth {
             last_copy: None,
             next_aim: None,
             own: None,
+            held: false,
         }
     }
 
@@ -1038,24 +1046,40 @@ pub(crate) struct BoothBridge<'w> {
     pub(crate) tiles: ResMut<'w, crate::ui_host::models::UiModelTiles>,
 }
 
-/// [`sync_portraits`]'s group inputs and overflow (it sits at Bevy's 16-parameter limit). The name
-/// cache is the only race and sex for a member we hold no object for.
+/// Who one slot's portrait shows.
+#[derive(Default)]
+pub(crate) struct PortraitSubject {
+    /// The unit to bake.
+    pub(crate) unit: Option<Entity>,
+    /// Whose face it is: the key the bake is kept under, and looked up by with no unit.
+    pub(crate) occupant: Option<u64>,
+    /// The 2D stand-in's file, for a unit the object manager does not hold; the blank is for a
+    /// model not ready.
+    pub(crate) stand_in: Option<String>,
+}
+
+/// Who each of the [`SLOTS`] shows this frame, resolved off the game in [`PaneFeed`]; a slot nobody
+/// named shows no unit.
+#[derive(Resource, Default)]
+pub(crate) struct PortraitSubjects(HashMap<&'static str, PortraitSubject>);
+
+impl PortraitSubjects {
+    pub(crate) fn set(&mut self, slot: &'static str, subject: PortraitSubject) {
+        self.0.insert(slot, subject);
+    }
+
+    fn take(&mut self, slot: &str) -> PortraitSubject {
+        self.0.remove(slot).unwrap_or_default()
+    }
+}
+
+/// [`sync_portraits`]'s handover of a bake whose unit went: the guid-keyed cache, a fresh target
+/// and the camera's [`RenderTarget`].
 #[derive(bevy::ecs::system::SystemParam)]
-pub(crate) struct PartyBooths<'w, 's> {
-    roster: Res<'w, crate::windows::party::GroupState>,
-    index: Res<'w, benilla_session::net::GuidIndex>,
-    names: Res<'w, crate::units::names::NameCache>,
-    /// What the UI drew last frame, read by `"targettarget"` and the loot source.
-    panes: Res<'w, BoothPanes>,
-    /// The open loot, whose source `SetLootPortrait` bakes.
-    loot: Option<Res<'w, crate::windows::loot::LootState>>,
-    /// The guid-keyed bake cache, and a fresh target plus the camera's [`RenderTarget`] for the
-    /// handover.
+pub(crate) struct BakeHandover<'w, 's> {
     bakes: ResMut<'w, PortraitBakes>,
     images: ResMut<'w, Assets<Image>>,
     targets: Query<'w, 's, (&'static BoothCam, &'static mut RenderTarget)>,
-    /// The VM, whose focus `"focus"` bakes; absent in a UI-less harness.
-    vm: Option<NonSend<'w, benilla_ui::script::UiScript>>,
 }
 
 /// Tags a booth camera with its slot token (not the M2 rig, `benilla_assets::PortraitCamera`).
@@ -1114,6 +1138,7 @@ impl Plugin for PortraitPlugin {
         order_glue_units(app);
         app.init_resource::<PortraitImages>()
             .init_resource::<PortraitBakes>()
+            .init_resource::<PortraitSubjects>()
             .init_resource::<PaperDollBooth>()
             .init_resource::<TabardBooth>()
             .init_resource::<PetDollBooth>()
@@ -1148,18 +1173,11 @@ impl Plugin for PortraitPlugin {
                     // drain).
                     bump_model_revision,
                     sync_portraits,
-                    // After the character pane's facing is read as its model frame renders.
-                    sync_paperdoll.after(crate::windows::char::sync_char_booth),
-                    // After the tabard pane's, its own.
-                    sync_tabard_pane.after(crate::windows::tabard::sync_tabard_booth),
+                    sync_paperdoll,
+                    sync_tabard_pane,
                     sync_inspect_booth,
-                    // After the page's facing and pet are read as its model frame renders.
-                    sync_petdoll_booth.after(crate::windows::pet_doll::sync_pet_booth),
-                    // After the stable's and the companion page's creature and facing are read
-                    // as their model frames render.
-                    sync_creature_panes
-                        .after(crate::windows::companion::sync_companion_booth)
-                        .after(crate::windows::stable::sync_stable_booth),
+                    sync_petdoll_booth,
+                    sync_creature_panes,
                     // The stage before the character standing in it: it commits once its art is
                     // in (`glue_booth::PendingSwap`), and the booth reads the stage off the scene.
                     glue_booth::commit_glue_stage,
@@ -1171,8 +1189,7 @@ impl Plugin for PortraitPlugin {
                     glue_booth::sync_glue_ffx,
                     // After the scene's framing: the viewport and clear it decided.
                     glue_booth::pillarbox_glue_scene,
-                    // After the shown pane's model and facing are read as its model frame renders.
-                    dressup::sync_dressup_booth.after(crate::windows::dressup::sync_dressup_booth),
+                    dressup::sync_dressup_booth,
                     // The frames' light and alpha on the copies the dressing path built, before the
                     // gate reads the wakes they arm.
                     frame_units::frame_lights,
@@ -1180,9 +1197,12 @@ impl Plugin for PortraitPlugin {
                     booth::drive_booth_turn,
                     // Last: it reads the wake/pending state every sync above may have armed.
                     gate_booth_cameras,
+                    // The scenes' clocks, on the park the gate decided.
+                    hold_frame_scenes,
                 )
                     .chain()
                     .after(GluePreviewFeed)
+                    .after(PaneFeed)
                     // A model frame draws in the UI render (`0x495410` -> `0x960240`).
                     .in_set(ModelFrames)
                     .in_set(crate::game_loop::RenderStep::UiRender),
@@ -1278,7 +1298,7 @@ pub(crate) fn instruments(app: &mut App, every: bool) {
                 // warm quads.
                 glue_booth::show_create_test
                     .after(crate::ui_host::models::compose_tiles)
-                    .before(crate::host::pipe_warm::warm_ui_quad_lane)
+                    .before(crate::runtime::pipe_warm::warm_ui_quad_lane)
                     .in_set(crate::ui_host::pass::UiQuadAppend),
             ),
         );
@@ -1532,7 +1552,7 @@ fn setup_booths(
 /// `true` while the `WOW_PORTRAIT_TEST` debug bake owns the booths (read once).
 fn test_mode(cached: &mut Option<bool>) -> bool {
     *cached.get_or_insert_with(|| {
-        crate::run_mode::dev_affordances()
+        crate::runtime::run_mode::dev_affordances()
             && std::env::var("WOW_PORTRAIT_TEST").is_ok_and(|s| !s.is_empty())
     })
 }
@@ -1759,167 +1779,24 @@ fn sync_portraits(
     mut booths: ResMut<Booths>,
     mut portraits: ResMut<PortraitImages>,
     creatures: Option<Res<Creatures>>,
-    selection: Res<Selection>,
-    self_q: Query<(Entity, Option<&crate::units::vehicle::Passenger>), With<SelfPlayer>>,
+    mut subjects: ResMut<PortraitSubjects>,
     ent_q: Query<&NetEntity>,
     stores_q: Query<&benilla_session::net::ObjectStore>,
     look: DressedLook,
     wow_mats: ResMut<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
     mut cams: BoothCams,
-    (interact, index, quest_giver): (
-        Res<crate::windows::session::InteractTarget>,
-        Res<benilla_session::net::GuidIndex>,
-        Option<NonSend<crate::windows::quest::QuestGiver>>,
-    ),
-    mut party: PartyBooths,
+    mut handover: BakeHandover,
 ) {
     if test_mode(&mut env_cache) {
         return; // the test bake owns the booths
     }
     for token in SLOTS {
-        // A unit the object manager does not hold draws the 2D stand-in, not the blank, which is
-        // for a model not ready; `unseen` carries that art.
-        let mut unseen: Option<String> = None;
-        let mut occupant: Option<u64> = None;
-        let unit: Option<Entity> = match token {
-            "player" => self_q.single().ok().map(|(e, _)| e),
-            "target" => {
-                if selection.target.is_none() {
-                    // A group member or pet selected by guid alone.
-                    (occupant, unseen) = selection.guid.map_or((None, None), |g| {
-                        unheld_subject(g, &party.names, &party.roster)
-                    });
-                }
-                selection.target
-            }
-            // Gated on the UI drawing the slot: its frame ships hidden (`SHOW_TARGET_OF_TARGET`
-            // defaults to `"0"`), and ungated it would re-bake on every target switch.
-            "targettarget" => party
-                .panes
-                .0
-                .contains_key("targettarget")
-                .then(|| {
-                    selection
-                        .target
-                        .and_then(|e| stores_q.get(e).ok())
-                        .and_then(|s| s.0.unit_target())
-                        .filter(|g| *g != 0)
-                        .and_then(|g| party.index.0.get(&g).copied())
-                })
-                .flatten(),
-            "pet" => {
-                // The token's unit: our charm, else our summon (`0x60acc3`-`0x60acd3`).
-                let guid = self_q
-                    .iter()
-                    .next()
-                    .and_then(|(e, _)| stores_q.get(e).ok())
-                    .and_then(|s| s.0.unit_pet_guid())
-                    .unwrap_or(0);
-                let entity = (guid != 0)
-                    .then(|| party.index.0.get(&guid))
-                    .flatten()
-                    .copied();
-                if entity.is_none() && guid != 0 {
-                    unseen = Some(creature_temporary_portrait());
-                }
-                entity
-            }
-            // The interaction NPC, and the quest window's giver (`0x6081b0`), which
-            // `QuestFrame_SetPortrait` binds. Only a unit bakes: the binding clears the texture
-            // for a held GameObject or item, and draws an unheld player's stand-in (`0x6113e0`).
-            "npc" | "questnpc" => {
-                let guid = if token == "npc" {
-                    interact.0
-                } else {
-                    quest_giver
-                        .as_deref()
-                        .and_then(crate::windows::quest::QuestGiver::quest_npc)
-                };
-                match guid
-                    .filter(|g| *g != 0)
-                    .map(|g| (g, index.0.get(&g).copied()))
-                {
-                    Some((_, Some(e))) => Some(e).filter(|e| {
-                        ent_q.get(*e).is_ok_and(|n| {
-                            matches!(
-                                n.kind,
-                                benilla_protocol::EntityKind::Player
-                                    | benilla_protocol::EntityKind::Unit
-                            )
-                        })
-                    }),
-                    Some((g, None)) => {
-                        (occupant, unseen) = unheld_subject(g, &party.names, &party.roster);
-                        None
-                    }
-                    None => None,
-                }
-            }
-            // The seated player's transport (`0x60ac87`) and the focus `[0xbd07d0]`, each gated on
-            // the UI drawing it: the stock vehicle art and the focus frame ship hidden.
-            "vehicle" | "focus" => {
-                let (entity, key, stand_in) = drawn_unit_subject(
-                    party.panes.0.contains_key(token),
-                    if token == "vehicle" {
-                        crate::windows::unit::tokens::seated_vehicle(
-                            self_q.iter().next().and_then(|(_, p)| p.copied()),
-                        )
-                    } else {
-                        party
-                            .vm
-                            .as_deref()
-                            .map(benilla_ui::script::UiScript::focus_guid)
-                    },
-                    |g| party.index.0.get(&g).copied(),
-                    &party.names,
-                    &party.roster,
-                );
-                (occupant, unseen) = (key, stand_in);
-                entity
-            }
-            // Gated on the UI drawing it, as `"targettarget"`: no stock file binds it.
-            benilla_ui::script::LOOT_PORTRAIT_UNIT => party
-                .panes
-                .0
-                .contains_key(token)
-                .then(|| {
-                    party
-                        .loot
-                        .as_ref()
-                        .and_then(|l| l.source())
-                        .and_then(|g| party.index.0.get(&g).copied())
-                })
-                .flatten(),
-            // A party member's pet, gated on the UI drawing it as `"targettarget"` is: a slot's
-            // frame ships hidden, and an undrawn one would bake for nothing.
-            tok if tok.starts_with("partypet") => {
-                let (entity, stand_in) = party_pet_subject(
-                    &party.roster,
-                    tok,
-                    party.panes.0.contains_key(tok),
-                    |g| party.index.0.get(&g).copied(),
-                    |g| party.index.0.get(&g).and_then(|e| stores_q.get(*e).ok()),
-                );
-                unseen = stand_in.or(unseen);
-                entity
-            }
-            // Out of range, the stand-in's race and sex come from the name cache.
-            tok => {
-                let member = tok
-                    .strip_prefix("party")
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .and_then(|n| party.roster.party_slots().nth(n - 1));
-                // The key the handover files under and the cache probe uses.
-                occupant = member.map(|m| m.guid);
-                let entity = member.and_then(|m| party.index.0.get(&m.guid)).copied();
-                if entity.is_none() {
-                    unseen =
-                        member.and_then(|m| unheld_subject(m.guid, &party.names, &party.roster).1);
-                }
-                entity
-            }
-        };
+        let PortraitSubject {
+            unit,
+            occupant,
+            stand_in,
+        } = subjects.take(token);
         let Some(booth) = booths.0.get_mut(token) else {
             continue;
         };
@@ -1933,20 +1810,23 @@ fn sync_portraits(
                     && booth.pending.is_empty()
                     && !booth.pipes_settling
             }) {
-                let fresh = party.images.add(new_target_image(PORTRAIT_SIZE));
-                for (cam, mut target) in &mut party.targets {
+                let fresh = handover.images.add(new_target_image(PORTRAIT_SIZE));
+                for (cam, mut target) in &mut handover.targets {
                     if cam.0 == *token {
                         *target = RenderTarget::Image(fresh.clone().into());
                         // The camera takes the fresh target's size for this frame's bake.
-                        let info =
-                            benilla_world::camera_step::target_info(&target, None, &party.images);
+                        let info = benilla_world::camera_step::target_info(
+                            &target,
+                            None,
+                            &handover.images,
+                        );
                         fit_cam(&mut cams, token, info);
                     }
                 }
                 if let BoothTarget::Image(face) =
                     std::mem::replace(&mut booth.target, BoothTarget::Image(fresh))
                 {
-                    party.bakes.store(guid, face);
+                    handover.bakes.store(guid, face);
                 }
             }
             booth.baked_guid = None;
@@ -1964,9 +1844,9 @@ fn sync_portraits(
                 booth.parked = false;
             }
             // No object: the cached bake on a hit, the 2D stand-in on a miss.
-            let src = match unseen {
+            let src = match stand_in {
                 Some(file) => occupant
-                    .and_then(|g| party.bakes.get(g))
+                    .and_then(|g| handover.bakes.get(g))
                     .map_or(PortraitSource::File(file), PortraitSource::Live),
                 None => booth.live(),
             };
@@ -2127,8 +2007,42 @@ fn sync_tabard_pane(
     );
 }
 
+/// The inspect pane as the model frame draws it on every frame render (`0x960240`): the unit its
+/// `SetUnit` stored (`InspectPaperDollFrame.lua:64`) and its facing. Rendering, no event.
+#[derive(bevy::ecs::system::SystemParam)]
+struct InspectPane<'w> {
+    script: Option<NonSend<'w, benilla_ui::script::UiScript>>,
+    index: Res<'w, GuidIndex>,
+}
+
+impl InspectPane<'_> {
+    /// The pane's unit and yaw; the stock `Model_OnLoad`'s 0.61 before the pane exists.
+    fn unit_and_yaw(&self) -> (Option<Entity>, f32) {
+        let pane = self
+            .script
+            .as_deref()
+            .and_then(|s| s.model_pane("InspectModelFrame"));
+        pane_unit_and_yaw(pane.as_ref(), &self.index)
+    }
+}
+
+/// The pane draws the copy of the unit `SetUnit` stored (`[+0x368]`, `0x5977f3`; copied at
+/// `0x597828`, `0x5978ab`, `0x597b3b`), never its token resolved again: a raid member the raid
+/// menu's Inspect names (`raidN`) as well as a target or a party member, and the same unit after
+/// the token has moved on.
+fn pane_unit_and_yaw(
+    pane: Option<&benilla_ui::widget::ModelState>,
+    index: &GuidIndex,
+) -> (Option<Entity>, f32) {
+    let Some(pane) = pane else {
+        return (None, 0.61);
+    };
+    let unit = pane.unit_guid.and_then(|guid| index.0.get(&guid).copied());
+    (unit, pane.facing)
+}
+
 /// The inspect window's pane, pointed at the unit its `SetUnit` bound
-/// ([`crate::windows::inspect::InspectPane`]).
+/// ([`InspectPane`]).
 fn sync_inspect_booth(
     mut commands: Commands,
     mut booths: ResMut<Booths>,
@@ -2136,7 +2050,7 @@ fn sync_inspect_booth(
     creatures: Option<Res<Creatures>>,
     ent_q: Query<&NetEntity>,
     look: DressedLook,
-    inspect: crate::windows::inspect::InspectPane,
+    inspect: InspectPane,
     materials: Res<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
     mut last_pose: Local<Option<(f32, f32)>>,
@@ -2165,7 +2079,7 @@ fn sync_inspect_booth(
     );
 }
 
-/// The pet paper doll's pane, pointed at [`crate::windows::pet_doll`]'s pet.
+/// The pet paper doll's pane, pointed at [`crate::frames::pet_doll`]'s pet.
 fn sync_petdoll_booth(
     mut commands: Commands,
     mut booths: ResMut<Booths>,
@@ -2624,9 +2538,9 @@ fn gate_booth_cameras(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     pass: Option<Res<crate::ui_host::script::UiPassState>>,
     images: Res<Assets<Image>>,
-    warm: Res<crate::host::pipe_warm::WarmPass>,
-    cover: Res<crate::glue::loading_screen::EntryCover>,
-    pipes: Res<crate::host::pipe_warm::PipeWatch>,
+    warm: Res<crate::runtime::pipe_warm::WarmPass>,
+    cover: Res<crate::ui_host::loading_screen::EntryCover>,
+    pipes: Res<crate::runtime::pipe_warm::PipeWatch>,
     time: Res<Time<bevy::time::Real>>,
     mut cams: BoothCams,
     // `WOW_BOOTH_LOG` only: the marker's real state beside `booth.parked`.
@@ -2773,6 +2687,17 @@ fn gate_booth_cameras(
                         .entity(item)
                         .try_remove::<benilla_world::rig_anim::AnimParked>();
                 }
+                // A pane shown again goes on from where its scene stood before the pose below:
+                // 12340's first update after the show advances the scene from there
+                // (`0x960313`) and draws it in the same paint.
+                if booth.held && booth.in_place() {
+                    let root = booth.root;
+                    commands.queue(move |world: &mut World| {
+                        let scene = booth_scene(world, root);
+                        resume_frame_scene(world, &scene);
+                    });
+                    booth.held = false;
+                }
                 commands
                     .entity(booth.root)
                     .remove::<benilla_world::rig_anim::AnimParked>()
@@ -2795,7 +2720,92 @@ fn gate_booth_cameras(
     }
 }
 
-const TEMPORARY_PORTRAIT: &str = "Interface\\CharacterFrame\\TemporaryPortrait";
+/// Each model frame's scene clock. 12340 advances a frame's scene only on the frame's own update
+/// (`0x960280`: `0x81c9c0` at `0x960313`), which runs only while the frame is shown (hidden at
+/// `0x491871`, the frame leaves the update walk `0x494a10` through `0x493e90`), and a round
+/// portrait's scene is walked at its time zero and never advanced (`0x6196bb`-`0x619d42`). So a
+/// portrait's scene stands from its copy on, and a pane's stands while its scene is parked, the
+/// pane not drawn ([`gate_booth_cameras`]), and goes on from there when it draws again: every
+/// entity under the booth's root, and the cards that follow one, takes
+/// [`benilla_world::rig_anim::SceneStopped`] and, on the pane's return,
+/// [`resume_frame_scene`]. A model that joins a standing scene stands from the frame it joins.
+/// The glue screens' scene is left on the world's clock: its frame shows while the screen does,
+/// and it is torn down with it.
+fn hold_frame_scenes(
+    mut commands: Commands,
+    mut booths: ResMut<Booths>,
+    joined: Query<(), Added<benilla_world::scene_list::FrameSceneMember>>,
+) {
+    let joined = !joined.is_empty();
+    for booth in booths.0.values_mut() {
+        let still = matches!(booth.target, BoothTarget::Image(_));
+        let hold = still || (booth.in_place() && booth.parked);
+        if hold == booth.held && !(hold && joined) {
+            continue;
+        }
+        let root = booth.root;
+        if hold {
+            commands.queue(move |world: &mut World| {
+                let scene = booth_scene(world, root);
+                benilla_world::rig_anim::stop_scene(world, &scene);
+            });
+        } else {
+            commands.queue(move |world: &mut World| {
+                let scene = booth_scene(world, root);
+                resume_frame_scene(world, &scene);
+            });
+        }
+        booth.held = hold;
+    }
+}
+
+/// A booth's scene: every entity under its root, and the frame cards that follow one.
+fn booth_scene(world: &mut World, root: Entity) -> Vec<Entity> {
+    let mut scene = Vec::new();
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        scene.push(e);
+        if let Some(c) = world.get::<Children>(e) {
+            stack.extend(c.iter());
+        }
+    }
+    let members: std::collections::HashSet<Entity> = scene.iter().copied().collect();
+    let mut cards = world.query_filtered::<
+        (Entity, &benilla_world::billboard::BillboardCard),
+        With<benilla_world::scene_list::FrameSceneMember>,
+    >();
+    scene.extend(
+        cards
+            .iter(world)
+            .filter(|(_, c)| c.follows().is_some_and(|o| members.contains(&o)))
+            .map(|(e, _)| e),
+    );
+    scene
+}
+
+/// Starts a model frame's standing scene again ([`benilla_world::rig_anim::resume_scene`]), with
+/// the clocks the game keeps on it: a posed item's or a pane's due Stand arm, and its effects'
+/// tint clones.
+pub(crate) fn resume_frame_scene(world: &mut World, scene: &[Entity]) {
+    let resumed = benilla_world::rig_anim::resume_scene(world, scene);
+    let now = world
+        .get_resource::<Time>()
+        .map_or(std::time::Duration::ZERO, Time::elapsed);
+    for r in &resumed {
+        if let Some(mut roll) = world.get_mut::<crate::units::entities::ItemIdleRoll>(r.entity) {
+            roll.resume_clock(r.since_ms(), now.as_millis() as i64);
+        }
+    }
+    if let Some(mut tints) =
+        world.get_resource_mut::<crate::units::entities::spell_fx::FxTintAnims>()
+    {
+        for r in &resumed {
+            tints.resume_host(r.entity, r.since.as_secs_f32(), now.as_secs_f32());
+        }
+    }
+}
+
+pub(crate) const TEMPORARY_PORTRAIT: &str = "Interface\\CharacterFrame\\TemporaryPortrait";
 
 /// The 2D stand-in for a unit that is not yet renderable: the player file is the one the reference
 /// loads.
@@ -2815,113 +2825,22 @@ fn temporary_portrait(
 
 /// The player stand-in from race and sex bytes, which an out-of-area party member gets from the
 /// name cache. An unknown race gives the plain file, as the reference's `%s-%s` format does.
-fn player_temporary_portrait(race: Option<u8>, sex: Option<u8>) -> String {
+pub(crate) fn player_temporary_portrait(race: Option<u8>, sex: Option<u8>) -> String {
     let sex = match sex {
         Some(1) => "Female",
         _ => "Male",
     };
     // The race's `ChrRaces` client file string (`0x6181e9`).
-    let Some((_, race)) = race.and_then(crate::windows::unit::race_names) else {
+    let Some((_, race)) = race.and_then(crate::runtime::locale_names::race_names) else {
         return format!("{TEMPORARY_PORTRAIT}.blp");
     };
     format!("{TEMPORARY_PORTRAIT}-{sex}-{race}.blp")
 }
 
-/// What `SetPortraitTexture` draws for a guid the object manager does not hold (`0x61152f`), as
-/// the bake-cache key and the stand-in file: a player guid reads its name-cache record, the cached
-/// bake else the race and sex stand-in, and no record draws blank; any other guid is a group pet,
-/// whose record takes the pet stand-in.
-fn unheld_subject(
-    guid: u64,
-    names: &crate::units::names::NameCache,
-    roster: &crate::windows::party::GroupState,
-) -> (Option<u64>, Option<String>) {
-    if benilla_protocol::guid::is_player(guid) {
-        return match names.player_traits(guid) {
-            Some((race, _, sex)) => (
-                Some(guid),
-                Some(player_temporary_portrait(Some(race), Some(sex))),
-            ),
-            None => (None, None),
-        };
-    }
-    (
-        None,
-        roster.pet_record(guid).map(|_| pet_temporary_portrait()),
-    )
-}
-
-/// `"vehicle"`'s or `"focus"`'s subject, by the token's resolved guid, as the entity to bake, the
-/// bake-cache key and the stand-in file: nothing while the UI is not drawing the slot, the held
-/// entity, else what `SetPortraitTexture` draws for a guid the object manager does not hold
-/// ([`unheld_subject`]). A focus naming nobody names no unit, so it draws blank.
-fn drawn_unit_subject(
-    drawn: bool,
-    guid: Option<u64>,
-    held: impl Fn(u64) -> Option<Entity>,
-    names: &crate::units::names::NameCache,
-    roster: &crate::windows::party::GroupState,
-) -> (Option<Entity>, Option<u64>, Option<String>) {
-    let Some(guid) = guid.filter(|&g| drawn && g != 0 && g != benilla_ui::script::focus::NOBODY)
-    else {
-        return (None, None, None);
-    };
-    match held(guid) {
-        Some(e) => (Some(e), None, None),
-        None => {
-            let (key, stand_in) = unheld_subject(guid, names, roster);
-            (None, key, stand_in)
-        }
-    }
-}
-
-/// What `"partypetN"`'s portrait shows, as the entity to bake and the stand-in file: the pet the
-/// roster names for that party slot while the UI draws the slot. A pet the client does not hold
-/// takes the roster pet's stand-in, and one with no pet record, blank, so neither.
-///
-/// Deviation: the reference probes a bake cache keyed by the record's display id before the
-/// stand-in, so a pet out of view keeps its face. benilla holds no such cache, and
-/// [`PortraitBakes`] is keyed by guid for the party slots alone: the stand-in shows.
-fn party_pet_subject<'a>(
-    roster: &crate::windows::party::GroupState,
-    token: &str,
-    drawn: bool,
-    entity_of: impl Fn(u64) -> Option<Entity>,
-    store_of: impl Fn(u64) -> Option<&'a benilla_session::net::ObjectStore>,
-) -> (Option<Entity>, Option<String>) {
-    if !drawn {
-        return (None, None);
-    }
-    let Some(member) = token
-        .strip_prefix("partypet")
-        .and_then(|n| n.parse::<usize>().ok())
-        .and_then(|n| n.checked_sub(1))
-        .and_then(|n| roster.party_slots().nth(n))
-    else {
-        return (None, None);
-    };
-    let Some(pet) = roster.party_pet_guid(member.guid, store_of(member.guid).map(|s| &s.0)) else {
-        return (None, None);
-    };
-    match entity_of(pet) {
-        Some(entity) => (Some(entity), None),
-        None => (
-            None,
-            roster.pet_record(pet).map(|_| pet_temporary_portrait()),
-        ),
-    }
-}
-
 /// The creature stand-in, benilla's own file: the reference's only creature stand-in is `-Pet`, for
 /// a roster pet with no object, and a live creature not yet loaded shows blank.
-fn creature_temporary_portrait() -> String {
+pub(crate) fn creature_temporary_portrait() -> String {
     format!("{TEMPORARY_PORTRAIT}-Monster.blp")
-}
-
-/// A roster pet with no object and no bake under its display id: the reference's creature stand-in,
-/// its only.
-fn pet_temporary_portrait() -> String {
-    format!("{TEMPORARY_PORTRAIT}-Pet.blp")
 }
 
 /// Set the named slot's camera transform and projection to `rig`.
@@ -2978,6 +2897,152 @@ mod tests {
     use super::*;
     use crate::units::entities::ItemModelKind;
 
+    /// A model frame's scene stands while its pane is hidden and goes on from where it stood when
+    /// it shows, and a round portrait's stands from its copy on: 12340 advances a frame's scene on
+    /// its shown frame's update alone (`0x960313`; hidden, `0x491871` takes it off the update walk
+    /// `0x494a10`), and walks a portrait's at its time zero (`0x6196bb`-`0x619d42`). Every entity
+    /// under the booth's root stands, and the cards that follow one; a model joining a standing
+    /// scene stands from then on. The glue screens' scene keeps the world's clock.
+    #[test]
+    fn a_hidden_panes_scene_stands_and_goes_on_where_it_stood() {
+        use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams, SceneStopped};
+        use benilla_world::scene_list::FrameSceneMember;
+        let clip = benilla_assets::AnimClip {
+            anim_id: 0,
+            seq_index: 0,
+            looping: true,
+            duration: 2.0,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: Vec::new().into(),
+            frequency: 0x7fff,
+            replay: (0, 0),
+            poses_bones: true,
+            outgoing_clamps: false,
+        };
+        let mut app = App::new();
+        let at = |app: &mut App, ms: u64| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_to(std::time::Duration::from_millis(ms));
+        };
+        app.init_resource::<Time>()
+            .init_resource::<Booths>()
+            .add_systems(Update, hold_frame_scenes);
+        at(&mut app, 10_000);
+        let booth_of = |app: &mut App| {
+            let root = app.world_mut().spawn(Transform::IDENTITY).id();
+            let mut player = AnimPlayer::default();
+            player.arm_bone(
+                0,
+                0,
+                &clip,
+                ArmParams::default(),
+                &AnimClock::in_walk(10_000, 10_000),
+            );
+            let copy = app
+                .world_mut()
+                .spawn((FrameSceneMember, player, ChildOf(root)))
+                .id();
+            let item = app
+                .world_mut()
+                .spawn((FrameSceneMember, ChildOf(copy)))
+                .id();
+            let info = benilla_assets::BillboardInfo {
+                pivot: Vec3::ZERO,
+                bone: 0,
+                kind: benilla_formats::BillboardKind::Spherical,
+                scale_anim: None,
+                seq_translations: Vec::new(),
+            };
+            let card = app
+                .world_mut()
+                .spawn((
+                    FrameSceneMember,
+                    benilla_world::billboard::BillboardCard::following(&info, item),
+                ))
+                .id();
+            (root, [copy, item, card])
+        };
+        let (pane_root, pane) = booth_of(&mut app);
+        let (still_root, still) = booth_of(&mut app);
+        let (glue_root, glue) = booth_of(&mut app);
+        for (token, root, target) in [
+            ("pane", pane_root, BoothTarget::Frame),
+            ("still", still_root, BoothTarget::Image(Handle::default())),
+            ("glue", glue_root, BoothTarget::Ground),
+        ] {
+            app.world_mut().resource_mut::<Booths>().0.insert(
+                token.into(),
+                Booth::new(RenderLayers::layer(9), root, target),
+            );
+        }
+        let stopped = |app: &App, e: Entity| app.world().get::<SceneStopped>(e).copied();
+        let park = |app: &mut App, token: &str, parked: bool| {
+            app.world_mut()
+                .resource_mut::<Booths>()
+                .0
+                .get_mut(token)
+                .expect("inserted above")
+                .parked = parked;
+        };
+        app.update();
+        for e in pane.iter().chain(&glue) {
+            assert_eq!(stopped(&app, *e), None, "a drawn pane's scene runs");
+        }
+        for e in &still {
+            assert!(stopped(&app, *e).is_some(), "a portrait's scene stands");
+        }
+        // Hidden at 11.3 s, 1.3 s into its Stand.
+        at(&mut app, 11_300);
+        park(&mut app, "pane", true);
+        park(&mut app, "glue", true);
+        app.update();
+        for e in &pane {
+            assert_eq!(
+                stopped(&app, *e).map(|s| s.since_ms()),
+                Some(11_300),
+                "the hidden pane's scene stands, its card with it"
+            );
+        }
+        for e in &glue {
+            assert_eq!(
+                stopped(&app, *e),
+                None,
+                "the glue scene keeps the world's clock"
+            );
+        }
+        // A model joining the hidden pane's scene stands from the frame it joins.
+        at(&mut app, 12_000);
+        let joined = app
+            .world_mut()
+            .spawn((FrameSceneMember, ChildOf(pane[1])))
+            .id();
+        app.update();
+        assert_eq!(stopped(&app, joined).map(|s| s.since_ms()), Some(12_000));
+        // Shown again 5 s later: its Stand goes on from 1.3 s.
+        at(&mut app, 16_300);
+        park(&mut app, "pane", false);
+        app.update();
+        for e in pane.iter().chain([&joined]) {
+            assert_eq!(stopped(&app, *e), None, "the shown pane's scene runs again");
+        }
+        let b = *app
+            .world()
+            .get::<AnimPlayer>(pane[0])
+            .and_then(|p| p.bone(0))
+            .expect("armed above");
+        assert_eq!(b.current.sample_time_ms(16_300), 1_300);
+        // The still's scene still stands, at its copy's time.
+        for e in &still {
+            assert_eq!(stopped(&app, *e).map(|s| s.since_ms()), Some(10_000));
+        }
+    }
+
     /// The camera gate parks a booth's stage rig when the booth stops drawing, and wakes it with
     /// the camera, so a view that is not drawn evaluates no pose.
     #[test]
@@ -2997,12 +3062,12 @@ mod tests {
         let mut booths = Booths::default();
         booths.0.insert(TOKEN.to_string(), booth);
         // A cover up and not yet on the glass, so no warm pass holds the camera on.
-        let mut cover = crate::glue::loading_screen::EntryCover::default();
+        let mut cover = crate::ui_host::loading_screen::EntryCover::default();
         cover.tick(true);
         app.insert_resource(booths)
             .insert_resource(cover)
-            .insert_resource(crate::host::pipe_warm::PipeWatch(std::sync::Arc::new(
-                crate::host::pipe_warm::PipeShared {
+            .insert_resource(crate::runtime::pipe_warm::PipeWatch(std::sync::Arc::new(
+                crate::runtime::pipe_warm::PipeShared {
                     created: 0.into(),
                     settled: 0.into(),
                     covered: false.into(),
@@ -3011,7 +3076,7 @@ mod tests {
             .init_resource::<GluePreview>()
             .init_resource::<crate::ui_host::model_frame::ModelFrameRects>()
             .init_resource::<Assets<Image>>()
-            .init_resource::<crate::host::pipe_warm::WarmPass>()
+            .init_resource::<crate::runtime::pipe_warm::WarmPass>()
             .add_systems(Update, gate_booth_cameras);
         app.world_mut().spawn((
             BoothCam(TOKEN.to_string()),
@@ -3074,12 +3139,12 @@ mod tests {
         booth.copy = Some(copy);
         let mut booths = Booths::default();
         booths.0.insert(TOKEN.to_string(), booth);
-        let mut cover = crate::glue::loading_screen::EntryCover::default();
+        let mut cover = crate::ui_host::loading_screen::EntryCover::default();
         cover.tick(true);
         app.insert_resource(booths)
             .insert_resource(cover)
-            .insert_resource(crate::host::pipe_warm::PipeWatch(std::sync::Arc::new(
-                crate::host::pipe_warm::PipeShared {
+            .insert_resource(crate::runtime::pipe_warm::PipeWatch(std::sync::Arc::new(
+                crate::runtime::pipe_warm::PipeShared {
                     created: 0.into(),
                     settled: 0.into(),
                     covered: false.into(),
@@ -3088,7 +3153,7 @@ mod tests {
             .init_resource::<GluePreview>()
             .init_resource::<crate::ui_host::model_frame::ModelFrameRects>()
             .init_resource::<Assets<Image>>()
-            .init_resource::<crate::host::pipe_warm::WarmPass>()
+            .init_resource::<crate::runtime::pipe_warm::WarmPass>()
             .add_systems(Update, gate_booth_cameras);
         app.world_mut().spawn((
             BoothCam(TOKEN.to_string()),
@@ -3193,11 +3258,44 @@ mod tests {
         assert!(tabard.snap.is_some(), "an open pane builds its tabard rig");
     }
 
+    /// The inspect pane draws the unit its `SetUnit` stored (`0x5977f3`), whatever the token: a
+    /// raid member, a token that names another unit by now, and nothing with none stored; before
+    /// the pane exists, the stock facing 0.61.
     #[test]
-    fn every_party_pet_token_has_a_portrait_slot() {
-        for token in crate::windows::party::PARTY_PET_TOKENS {
-            assert!(SLOTS.contains(&token), "{token} has no slot");
-        }
+    fn the_inspect_pane_draws_the_unit_its_set_unit_stored() {
+        let mut world = World::new();
+        let (member, other) = (world.spawn_empty().id(), world.spawn_empty().id());
+        let index = GuidIndex(std::collections::HashMap::from([
+            (0x77, member),
+            (0x88, other),
+        ]));
+        let pane = |unit: &str, guid: Option<u64>| benilla_ui::widget::ModelState {
+            unit: Some(unit.to_string()),
+            unit_guid: guid,
+            facing: 0.4,
+            ..Default::default()
+        };
+        assert_eq!(
+            pane_unit_and_yaw(Some(&pane("raid3", Some(0x77))), &index),
+            (Some(member), 0.4),
+            "a raid member"
+        );
+        assert_eq!(
+            pane_unit_and_yaw(Some(&pane("target", Some(0x77))), &index).0,
+            Some(member),
+            "the stored unit, not the target's new one"
+        );
+        assert_eq!(
+            pane_unit_and_yaw(Some(&pane("target", None)), &index).0,
+            None,
+            "nothing stored"
+        );
+        assert_eq!(
+            pane_unit_and_yaw(Some(&pane("raid3", Some(0x99))), &index).0,
+            None,
+            "a stored unit out of view"
+        );
+        assert_eq!(pane_unit_and_yaw(None, &index), (None, 0.61));
     }
 
     /// The stock player frame's vehicle art (`PlayerFrame.lua`) and the focus frame bind these
@@ -3207,145 +3305,6 @@ mod tests {
         for token in ["vehicle", "focus"] {
             assert!(SLOTS.contains(&token), "{token} has no slot");
         }
-    }
-
-    /// The vehicle's and the focus's portrait: the held unit's bake; for a unit not held, a named
-    /// player's race and sex stand-in under its guid and blank for a creature, as `0x61152f`; and
-    /// nothing while undrawn, unseated, unfocused or focused on nobody.
-    #[test]
-    fn a_drawn_vehicle_or_focus_bakes_its_unit_else_the_unheld_stand_in() {
-        const CART: u64 = 0xF150_0000_0000_0007;
-        const FAR: u64 = 0x0000_0000_0000_0042;
-        let mut world = World::new();
-        let held = world.spawn_empty().id();
-        let index = |g: u64| (g == CART).then_some(held);
-        let mut names = crate::units::names::NameCache::default();
-        names.insert_player(FAR, "Brisca".into(), Some((10, 2, 1)));
-        let group = crate::windows::party::GroupState::default();
-        let subject = |drawn, guid| drawn_unit_subject(drawn, guid, index, &names, &group);
-        assert_eq!(subject(true, Some(CART)), (Some(held), None, None));
-        assert_eq!(subject(true, Some(CART + 1)), (None, None, None));
-        assert_eq!(
-            subject(true, Some(FAR)),
-            (
-                None,
-                Some(FAR),
-                Some("Interface\\CharacterFrame\\TemporaryPortrait-Female-BloodElf.blp".into())
-            )
-        );
-        assert_eq!(subject(false, Some(CART)), (None, None, None));
-        assert_eq!(subject(true, None), (None, None, None));
-        assert_eq!(subject(true, Some(0)), (None, None, None));
-        assert_eq!(
-            subject(true, Some(benilla_ui::script::focus::NOBODY)),
-            (None, None, None)
-        );
-    }
-
-    /// The party pet's portrait, by what the client holds: the pet's own model while it is held,
-    /// the roster pet's stand-in while only its owner's record names it, blank with no record, and
-    /// nothing while the UI is not drawing the slot.
-    #[test]
-    fn a_party_pets_portrait_is_its_bake_else_the_roster_pets_stand_in() {
-        use benilla_protocol::messages::{
-            member_status, GroupMemberEntry, ObjectFields, PartyMemberStatsInfo,
-        };
-        const MEMBER: u64 = 0x1001;
-        const PET: u64 = 0xF140_0000_0000_0001;
-        let mut world = World::new();
-        let held = world.spawn_empty().id();
-        let summon = |guid: u64| {
-            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
-                (benilla_protocol::field::FIELD_UNIT_SUMMON, guid as u32),
-                (
-                    benilla_protocol::field::FIELD_UNIT_SUMMON + 1,
-                    (guid >> 32) as u32,
-                ),
-            ]))
-        };
-        let group = |status: u8| {
-            let mut g = crate::windows::party::GroupState::default();
-            g.apply_list(
-                0,
-                0,
-                vec![GroupMemberEntry {
-                    name: "Brisca".into(),
-                    guid: MEMBER,
-                    status,
-                    flags: 0,
-                    roles: 0,
-                }],
-                MEMBER,
-                None,
-                None,
-            );
-            g.stats.insert(
-                MEMBER,
-                PartyMemberStatsInfo {
-                    status: Some(status.into()),
-                    pet_guid: Some(PET),
-                    ..Default::default()
-                },
-            );
-            g
-        };
-        let subject = |g: &crate::windows::party::GroupState,
-                       drawn: bool,
-                       pet_held: bool,
-                       owner: Option<&benilla_session::net::ObjectStore>| {
-            party_pet_subject(
-                g,
-                "partypet1",
-                drawn,
-                |guid| (pet_held && guid == PET).then_some(held),
-                |guid| owner.filter(|_| guid == MEMBER),
-            )
-        };
-        let online = group(member_status::ONLINE);
-        let stand_in = Some(pet_temporary_portrait());
-        assert!(stand_in
-            .as_deref()
-            .is_some_and(|f| f.ends_with("TemporaryPortrait-Pet.blp")));
-
-        assert_eq!(
-            subject(&online, false, true, None),
-            (None, None),
-            "not drawn"
-        );
-        assert_eq!(
-            subject(&online, true, true, None),
-            (Some(held), None),
-            "held"
-        );
-        assert_eq!(
-            subject(&online, true, false, None),
-            (None, stand_in.clone()),
-            "the record"
-        );
-        // A held owner names its pet off its descriptor, whatever the record holds.
-        let owner = summon(PET);
-        assert_eq!(
-            subject(&online, true, false, Some(&owner)),
-            (None, stand_in)
-        );
-        let mut no_record = group(member_status::ONLINE);
-        no_record.stats.clear();
-        assert_eq!(
-            subject(&no_record, true, false, Some(&owner)),
-            (None, None),
-            "a pet with no record is blank"
-        );
-        let offline = group(member_status::OFFLINE);
-        assert_eq!(
-            subject(&offline, true, true, None),
-            (None, None),
-            "an offline owner's pet"
-        );
-        assert_eq!(
-            party_pet_subject(&online, "partypet2", true, |_| Some(held), |_| None),
-            (None, None),
-            "a slot with no member"
-        );
     }
 
     #[test]
@@ -3773,60 +3732,6 @@ mod tests {
         assert!(LookKey::build(&parts, &riders, &[], &[&glow]) == after);
     }
 
-    /// A target the object manager does not hold, a group member or pet selected by guid alone,
-    /// draws as `SetPortraitTexture` draws any unheld guid (`0x61152f`): a player off its name
-    /// record (the bake key, then the race and sex stand-in), blank with no record; a pet off its
-    /// owner's record, the pet stand-in; a stranger's creature guid, blank.
-    #[test]
-    fn an_unheld_target_draws_its_record_stand_in() {
-        use benilla_protocol::messages::{member_status, GroupMemberEntry, PartyMemberStatsInfo};
-        const MEMBER: u64 = 0x1001;
-        const PET: u64 = 0xF140_0000_0000_0001;
-        const MOB: u64 = 0xF130_0000_0000_0002;
-        let mut names = crate::units::names::NameCache::default();
-        let mut group = crate::windows::party::GroupState::default();
-        group.apply_list(
-            0,
-            0,
-            vec![GroupMemberEntry {
-                name: "Brisca".into(),
-                guid: MEMBER,
-                status: member_status::ONLINE,
-                flags: 0,
-                roles: 0,
-            }],
-            MEMBER,
-            None,
-            None,
-        );
-        group.stats.insert(
-            MEMBER,
-            PartyMemberStatsInfo {
-                status: Some(member_status::ONLINE.into()),
-                pet_guid: Some(PET),
-                ..Default::default()
-            },
-        );
-        assert_eq!(
-            unheld_subject(MEMBER, &names, &group),
-            (None, None),
-            "no record"
-        );
-        names.insert_player(MEMBER, "Brisca".into(), Some((10, 2, 1)));
-        assert_eq!(
-            unheld_subject(MEMBER, &names, &group),
-            (
-                Some(MEMBER),
-                Some("Interface\\CharacterFrame\\TemporaryPortrait-Female-BloodElf.blp".into())
-            )
-        );
-        assert_eq!(
-            unheld_subject(PET, &names, &group),
-            (None, Some(pet_temporary_portrait()))
-        );
-        assert_eq!(unheld_subject(MOB, &names, &group), (None, None));
-    }
-
     /// The stand-in's player arm.
     #[test]
     fn the_stand_in_names_the_sex_and_race_and_falls_back_without_them() {
@@ -3900,13 +3805,8 @@ mod tests {
         app.insert_resource(booths)
             .init_resource::<PortraitImages>()
             .init_resource::<PortraitBakes>()
-            .init_resource::<Selection>()
-            .init_resource::<crate::windows::party::GroupState>()
-            .init_resource::<benilla_session::net::GuidIndex>()
-            .init_resource::<crate::units::names::NameCache>()
-            .init_resource::<BoothPanes>()
+            .init_resource::<PortraitSubjects>()
             .init_resource::<Assets<Image>>()
-            .init_resource::<crate::windows::session::InteractTarget>()
             .init_resource::<Assets<WowModelMaterial>>();
         let unit = app
             .world_mut()
@@ -3932,7 +3832,16 @@ mod tests {
             ))
             .id();
         let framed = |app: &App| *app.world().get::<Transform>(cam).unwrap() != Transform::IDENTITY;
-        app.add_systems(Update, sync_portraits);
+        let shows = move |mut subjects: ResMut<PortraitSubjects>| {
+            subjects.set(
+                token,
+                PortraitSubject {
+                    unit: Some(unit),
+                    ..default()
+                },
+            );
+        };
+        app.add_systems(Update, (shows, sync_portraits).chain());
         app.update();
         assert!(!framed(&app), "not built yet");
         let world = app.world();

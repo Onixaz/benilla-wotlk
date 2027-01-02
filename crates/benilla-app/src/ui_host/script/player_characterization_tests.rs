@@ -362,7 +362,7 @@ fn a_supercede_before_our_object_signals_and_renames_the_buffer() {
     assert_eq!(
         rig.app
             .world()
-            .resource::<crate::windows::companion::KnownSpellBuffer>()
+            .resource::<crate::frames::companion::KnownSpellBuffer>()
             .0,
         [LANGUAGE_COMMON]
     );
@@ -379,9 +379,9 @@ fn the_comprehend_bit_signals_and_its_aura_teaches_the_language() {
     // that language's `Languages.dbc` name.
     let (spell, name) = {
         let world = rig.app.world();
-        let languages = &world.resource::<crate::windows::unit::LanguagesRes>().0;
+        let languages = &world.resource::<crate::frames::unit::LanguagesRes>().0;
         world
-            .resource::<crate::windows::action::Spells>()
+            .resource::<crate::frames::action::Spells>()
             .catalog
             .iter()
             .filter(|(_, d)| d.effect_apply_aura[0] == 0xf4 && d.effect_misc_value[0] > 0)

@@ -140,6 +140,8 @@ pub struct ItemInfo {
     pub armor_damage_modifier: f32,
     /// `Duration` in seconds (`ItemRec+0x1e8`), signed; 0 for an item that does not expire.
     pub duration: i32,
+    /// `Holidays.dbc` id of the holiday the item belongs to (`ItemRec+0x1f0`); 0 for none.
+    pub holiday: u32,
 }
 
 impl ItemInfo {
@@ -427,7 +429,7 @@ pub(super) fn read_item_query_response_wotlk(r: &mut &[u8]) -> io::Result<(u32, 
     let armor_damage_modifier = read_f32_le(r)?;
     let duration = read_i32_le(r)?;
     let item_limit_category = read_u32_le(r)?;
-    let _holiday = read_u32_le(r)?;
+    let holiday = read_u32_le(r)?;
 
     Ok((
         entry,
@@ -496,6 +498,7 @@ pub(super) fn read_item_query_response_wotlk(r: &mut &[u8]) -> io::Result<(u32, 
             scaling_stat_value,
             armor_damage_modifier,
             duration,
+            holiday,
         }),
     ))
 }

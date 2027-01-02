@@ -30,7 +30,7 @@ pub const EQUIPMENT_BAG: i64 = -100;
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
 /// What the cursor carries, by the client's payload mode: 1 item, 2 money, 3 spell, 4 pet action, 5
-/// vendor row, 8 macro, 10 stabled pet; `Action` is the bar-slot pickup.
+/// vendor row, 8 macro, 9 ammo off its slot, 10 stabled pet; `Action` is the bar-slot pickup.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CursorPayload {
     Item(CursorItem),
@@ -43,6 +43,8 @@ pub enum CursorPayload {
     /// Mode 5, a vendor row. Not an `Item`: `CursorHasItem` is true for modes 1 and 9 only, so all
     /// thirteen stock `CursorHasItem()` gates stay shut while one is held.
     Merchant(CursorMerchantItem),
+    /// Mode 9, the ammo taken off its slot (`0x5e87a1`).
+    Ammo(CursorAmmo),
     /// Mode 10, a pet taken from the stable; its grab is the only writer of mode 10.
     StablePet(CursorStablePet),
     /// Mode 2, coins taken off a money frame.
@@ -87,6 +89,15 @@ pub struct CursorMerchantItem {
     pub texture: Option<String>,
 }
 
+/// Ammo taken off the ammo slot, mode 9: an entry with no item object, so it has no source slot
+/// and no lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorAmmo {
+    pub item_id: u32,
+    pub texture: Option<String>,
+    pub link: Option<String>,
+}
+
 /// A pet held on the cursor from the stable window, mode 10, set by the grab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CursorStablePet {
@@ -111,7 +122,7 @@ pub struct CursorItem {
     pub link: Option<String>,
     /// `Some(n)` for a split of `n`, `None` for the whole stack.
     pub count: Option<u32>,
-    /// Quality (0..6) at pickup, for a world drop's `DELETE_ITEM_CONFIRM`.
+    /// Quality (0..6) at pickup.
     pub quality: Option<u32>,
     /// The source view's equip-check facts, the stand-in when no live view is lent (`0x7082b0`).
     pub equip: super::EquipFacts,
@@ -187,7 +198,7 @@ pub struct CursorMacro {
 
 impl CursorPayload {
     /// The icon the held payload shows at the cursor: the item, spell, action, macro, set, pet
-    /// action, stabled pet, merchant row or guild bank item's texture, or the coin bitmap for
+    /// action, stabled pet, merchant row, ammo or guild bank item's texture, or the coin bitmap for
     /// money (`0x6162c0` composites it over the `Item` cursor); `None` without one.
     pub fn icon(&self) -> Option<String> {
         match self {
@@ -207,6 +218,7 @@ impl CursorPayload {
             CursorPayload::GuildBankItem(g) => g.texture.clone(),
             // Mode 5: the vendor row's icon, resolved from its `ItemDisplayInfo` id.
             CursorPayload::Merchant(m) => m.texture.clone(),
+            CursorPayload::Ammo(a) => a.texture.clone(),
         }
     }
 }
@@ -217,11 +229,13 @@ pub(crate) fn raise_cursor_update(model: &mut crate::script::ModelGuard<'_>) {
 }
 
 /// Whether `payload` went up through the virtual-item setter, which writes its item (`0x520d62`):
-/// a vendor row (`0x58547e`), a guild bank item (`0x5a6367`, `0x5a6799`) or a bar slot's item, mode
-/// 7 (`0x5ab2f9`, `0x5abf3b`).
+/// a vendor row (`0x58547e`), ammo (`0x5e87a1`), a guild bank item (`0x5a6367`, `0x5a6799`) or a
+/// bar slot's item, mode 7 (`0x5ab2f9`, `0x5abf3b`).
 pub(crate) fn holds_virtual_item(payload: &CursorPayload) -> bool {
     match payload {
-        CursorPayload::Merchant(_) | CursorPayload::GuildBankItem(_) => true,
+        CursorPayload::Merchant(_) | CursorPayload::Ammo(_) | CursorPayload::GuildBankItem(_) => {
+            true
+        }
         CursorPayload::Action(a) => a.kind & 0xf0 == super::action::ACTION_KIND_ITEM,
         _ => false,
     }
@@ -276,8 +290,8 @@ fn set_cursor_full(
         CursorPayload::PetAction(_) => (Some("PET_BAR_SHOWGRID"), None),
         // A stabled pet shows no grid and signals nothing (`0x520d08`).
         CursorPayload::StablePet(_) => (None, None),
-        // Modes 5 and 11 go through the virtual-item setter with no grid (`0x520d81`).
-        CursorPayload::Merchant(_) | CursorPayload::GuildBankItem(_) => {
+        // Modes 5, 9 and 11 go through the virtual-item setter with no grid (`0x520d81`).
+        CursorPayload::Merchant(_) | CursorPayload::Ammo(_) | CursorPayload::GuildBankItem(_) => {
             (None, Some("CURSOR_UPDATE"))
         }
     };
@@ -397,15 +411,32 @@ pub fn item_lock_args(bag: i64, slot: u32) -> Vec<ScriptValue> {
     }
 }
 
-/// Signal `DELETE_ITEM_CONFIRM(name, quality)` for an item dropped on the world. The payload stays
-/// held: the popup's `DeleteCursorItem` or `ClearCursor` clears it.
-fn raise_delete_item_confirm(model: &mut crate::script::ModelGuard<'_>, item: &CursorItem) {
-    let name = item_link_name(item.link.as_deref());
-    let quality = item.quality.unwrap_or(0);
+/// Template flag `0x20` refuses a destroy, for the delete popup's accept (`0x5223aa`-`0x5223b3`)
+/// and the world drop (`0x5246ad`-`0x5246b8`) alike.
+fn check_destroyable(template: &super::ItemTemplateView) -> Result<(), &'static str> {
+    if template.flags & 0x20 != 0 {
+        return Err("ERR_ITEM_CANT_BE_DESTROYED");
+    }
+    Ok(())
+}
+
+/// Signal `DELETE_ITEM_CONFIRM(name, quality)` for an item dropped on the world, both off its
+/// template (`0x5246ee`-`0x524703`); a flagged item is refused instead, and one with no template
+/// signals nothing (`0x5246e5`). The payload stays held.
+fn raise_delete_item_confirm(
+    model: &mut crate::script::ModelGuard<'_>,
+    item: &CursorItem,
+) -> Result<(), &'static str> {
+    let Some(template) = super::item_stats::item_record(model, item.item_id) else {
+        return Ok(());
+    };
+    check_destroyable(&template)?;
+    let quality = i64::from(template.quality);
     model.raise(
         "DELETE_ITEM_CONFIRM",
-        vec![ScriptValue::Str(name), ScriptValue::Int(i64::from(quality))],
+        vec![ScriptValue::Str(template.name), ScriptValue::Int(quality)],
     );
+    Ok(())
 }
 
 /// An item link's name, from its `|h[Name]|h` segment; empty for no link or another shape.
@@ -440,6 +471,7 @@ fn mode_of(payload: &CursorPayload) -> u8 {
         CursorPayload::Spell(_) => 3,
         CursorPayload::PetAction(_) => 4,
         CursorPayload::Merchant(_) => 5,
+        CursorPayload::Ammo(_) => 9,
         CursorPayload::Action(a) => match a.kind & 0xf0 {
             super::action::ACTION_KIND_ITEM => 7,
             super::action::ACTION_KIND_MACRO => 8,
@@ -494,11 +526,12 @@ pub(crate) fn item_object_sound(
 /// The coin kit both money modes play on their set and their clear (`0x5208b3`, `0x519327`).
 const COIN_KIT: &str = "LOOTWINDOWCOINSOUND";
 
-/// The item a payload holds whose sound group its gestures play: modes 1, 5, 7 and 11.
+/// The item a payload holds whose sound group its gestures play: modes 1, 5, 7, 9 and 11.
 fn held_item(payload: &CursorPayload) -> Option<u32> {
     match payload {
         CursorPayload::Item(i) => Some(i.item_id),
         CursorPayload::Merchant(m) => Some(m.item_id),
+        CursorPayload::Ammo(a) => Some(a.item_id),
         CursorPayload::GuildBankItem(g) => Some(g.item_id),
         CursorPayload::Action(a) if mode_of(payload) == 7 => Some(a.action),
         _ => None,
@@ -507,15 +540,15 @@ fn held_item(payload: &CursorPayload) -> Option<u32> {
 
 /// The kits the clear plays for the payload it drops, by mode (`0x5192aa`): an item its put-down
 /// when its object is still there (`0x5192f9`); coins the coin (`0x519332`, `0x519364`); a vendor
-/// row and a bar item their put-down then the generic drop (`0x5193a7`, `0x5193c6`); a guild bank
-/// item its put-down alone (`0x5193e8`); the rest the generic drop (`0x51943f`).
+/// row, ammo and a bar item their put-down then the generic drop (`0x5193a7`, `0x5193c6`); a guild
+/// bank item its put-down alone (`0x5193e8`); the rest the generic drop (`0x51943f`).
 fn drop_sounds(model: &Model, payload: &CursorPayload) -> Vec<super::SoundRequest> {
     use super::SoundRequest;
     let drop = || SoundRequest::KitName("INTERFACESOUND_CURSORDROPOBJECT".to_string());
     match (mode_of(payload), payload) {
         (1, CursorPayload::Item(i)) => item_object_sound(model, i, true).into_iter().collect(),
         (2 | 12, _) => vec![SoundRequest::KitName(COIN_KIT.to_string())],
-        (5 | 7, _) => held_item(payload)
+        (5 | 7 | 9, _) => held_item(payload)
             .map(SoundRequest::ItemPutDown)
             .into_iter()
             .chain([drop()])
@@ -576,7 +609,7 @@ pub(crate) fn clear_cursor_with(
         Some(CursorPayload::GuildBankItem(held)) if unlock => {
             super::guild_bank::unlock_held(model, &held);
         }
-        // A spell, a pet action, a macro, a stabled pet and a set only zero (`0x519388`, `0x519393`, `0x5193d0`, `0x5193d8`, `0x51942d`), a vendor row and a bar item with theirs (`0x5193b4`).
+        // A spell, a pet action, a macro, a stabled pet and a set only zero (`0x519388`, `0x519393`, `0x5193d0`, `0x5193d8`, `0x51942d`), a vendor row, ammo and a bar item with theirs (`0x5193b4`).
         _ => {}
     }
     // The fields are zero and the mode stands (`0x519447`): the grid's listeners read the mode alone.
@@ -624,19 +657,24 @@ pub enum WorldPick {
     GameObject,
 }
 
-/// A settled left click on the press's pick: an item prompts and stays held, any other drops off.
+/// A settled left click on the press's pick: an item prompts or is refused and stays held, any other
+/// drops off. `Ok` says whether the click was used; `Err` is a used click's refusal line.
 ///
 /// Deviation: on `Terrain` the reference keeps a spell, action, macro or pet action on the left
 /// button; we clear them, because otherwise a spell has no left-click way off the cursor.
-pub(crate) fn world_drop_click(model: &mut crate::script::ModelGuard<'_>, pick: WorldPick) -> bool {
+pub(crate) fn world_drop_click(
+    model: &mut crate::script::ModelGuard<'_>,
+    pick: WorldPick,
+) -> Result<bool, &'static str> {
     match (&model.cursor, pick) {
         (
             Some(CursorPayload::Item(item)),
             WorldPick::Terrain | WorldPick::Nothing | WorldPick::GameObject,
         ) => {
             let item = item.clone();
-            raise_delete_item_confirm(model, &item);
-            true
+            // Every caller uses the click up (`0x5273b7`, `0x527797`, `0x5279be`).
+            raise_delete_item_confirm(model, &item)?;
+            Ok(true)
         }
         (
             Some(
@@ -649,9 +687,9 @@ pub(crate) fn world_drop_click(model: &mut crate::script::ModelGuard<'_>, pick: 
             WorldPick::Terrain | WorldPick::Nothing,
         ) => {
             clear_cursor(model);
-            true
+            Ok(true)
         }
-        _ => false,
+        _ => Ok(false),
     }
 }
 
@@ -703,8 +741,8 @@ pub(crate) fn delete_cursor_item(
         return Ok(());
     };
     let item = item.clone();
-    if super::item_stats::item_record(model, item.item_id).is_some_and(|t| t.flags & 0x20 != 0) {
-        return Err("ERR_ITEM_CANT_BE_DESTROYED");
+    if let Some(template) = super::item_stats::item_record(model, item.item_id) {
+        check_destroyable(&template)?;
     }
     model.call(super::ScriptCall::Bag(super::BagRequest::Destroy {
         bag: item.bag,
@@ -756,7 +794,14 @@ impl super::UiScript {
 
     /// A completed left click on the world, on the press's pick ([`world_drop_click`]).
     pub fn world_drop_click(&mut self, pick: WorldPick) -> bool {
-        self.model_ref().cursor.is_some() && world_drop_click(&mut self.model_mut(), pick)
+        if self.model_ref().cursor.is_none() {
+            return false;
+        }
+        let used = world_drop_click(&mut self.model_mut(), pick);
+        used.unwrap_or_else(|key| {
+            self.show_line(key);
+            true
+        })
     }
 
     /// [`take_cursor_item_for_sale`], for the app's interact ladder.
@@ -866,6 +911,7 @@ pub enum EnchantConfirm {
 ///   then the pet's (`0x53b4e0`), 0 when in neither;
 /// - 5, a vendor row: `"merchant", row`, 1-based;
 /// - 8, a macro: `"macro", index`;
+/// - 9, ammo off its slot: `"item", itemId, link` (`0x515282`);
 /// - 11, a guild bank item: `"item", itemId, link`;
 /// - 12, guild bank money: `"guildbankmoney", copper`;
 /// - 4 (a pet action), 10 (a stabled pet) and an empty cursor: nothing.
@@ -918,6 +964,11 @@ fn cursor_info(lua: &Lua, model: &Model) -> mlua::Result<MultiValue> {
             spell(s.spell_id, pet)?
         }
         Some(CursorPayload::Merchant(m)) => vec![str("merchant")?, int(m.row + 1)],
+        Some(CursorPayload::Ammo(a)) => vec![
+            str("item")?,
+            int(a.item_id),
+            a.link.as_deref().map_or(Ok(Value::Nil), str)?,
+        ],
         Some(CursorPayload::Macro(m)) => vec![str("macro")?, int(m.index)],
         // Mode 13 (`0x515200`): the set's name, nothing once the set is gone.
         Some(CursorPayload::EquipmentSet(e)) => {
@@ -986,10 +1037,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            // The mode alone (`0x515108`), which stands through the clear's grid hide.
-            Ok(super::binding_abi::flag(
-                matches!(model.cursor, Some(CursorPayload::Item(_))) || model.cursor_standing == 1,
-            ))
+            // Modes 1 and 9 (`0x515108`-`0x515110`), which stand through the clear's grid hide.
+            let mode = model.cursor.as_ref().map_or(model.cursor_standing, mode_of);
+            Ok(super::binding_abi::flag(matches!(mode, 1 | 9)))
         })?,
     )?;
     g.set(
@@ -1269,10 +1319,23 @@ mod tests {
         }
     }
 
-    /// Terrain, the sky and a GameObject raise the prompt, a unit does not; the item stays held.
-    #[test]
-    fn an_item_payload_raises_the_prompt_on_every_leg_but_a_unit() {
-        use super::WorldPick;
+    /// A held item 117 with `link` and pickup quality 0, and a script that hears the delete confirm
+    /// and the error line.
+    fn held_item_script(link: Option<&str>) -> (UiScript, CursorPayload) {
+        let s = UiScript::new().unwrap();
+        s.run(
+            r#"
+            ERR_ITEM_CANT_BE_DESTROYED = "That item cannot be destroyed."
+            heard = {}
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("DELETE_ITEM_CONFIRM")
+            f:RegisterEvent("UI_ERROR_MESSAGE")
+            f:SetScript("OnEvent", function(_, event, a, b)
+                heard[#heard + 1] = event .. ":" .. a .. ":" .. tostring(b)
+            end)
+            "#,
+        )
+        .unwrap();
         let item = CursorPayload::Item(CursorItem {
             bar_placeable: true,
             bag: 0,
@@ -1280,36 +1343,89 @@ mod tests {
             guid: 0,
             item_id: 117,
             texture: None,
-            link: None,
+            link: link.map(str::to_string),
             count: None,
-            quality: None,
+            quality: Some(0),
             equip: Default::default(),
         });
-        for (pick, prompts) in [
-            (WorldPick::Terrain, true),
-            (WorldPick::Nothing, true),
-            (WorldPick::GameObject, true),
-            (WorldPick::Object, false),
-        ] {
-            let mut s = UiScript::new().unwrap();
-            s.run(
-                r#"
-                heard = 0
-                local f = CreateFrame("Frame")
-                f:RegisterEvent("DELETE_ITEM_CONFIRM")
-                f:SetScript("OnEvent", function() heard = heard + 1 end)
-                "#,
-            )
-            .unwrap();
-            s.set_cursor_for_test(item.clone());
-            assert_eq!(s.world_drop_click(pick), prompts, "{pick:?}");
-            s.tick(0.01);
+        (s, item)
+    }
+
+    /// Drops the held item on `pick` with its template flagged `flags` (none for `None`), and
+    /// returns what was heard; the item stays held.
+    fn drop_heard(
+        pick: super::WorldPick,
+        flags: Option<u32>,
+        link: Option<&str>,
+    ) -> (bool, Vec<String>) {
+        let (mut s, item) = held_item_script(link);
+        if let Some(flags) = flags {
+            s.set_item_template(
+                117,
+                crate::script::ItemTemplateView {
+                    name: "Tough Jerky".into(),
+                    quality: 3,
+                    flags,
+                    ..Default::default()
+                },
+            );
+        }
+        s.set_cursor_for_test(item);
+        let used = s.world_drop_click(pick);
+        s.tick(0.01);
+        assert!(s.cursor_item().is_some(), "{pick:?}: the item stays held");
+        (used, s.eval("return heard").unwrap())
+    }
+
+    const PROMPTING: [super::WorldPick; 3] = [
+        super::WorldPick::Terrain,
+        super::WorldPick::Nothing,
+        super::WorldPick::GameObject,
+    ];
+
+    /// Terrain, the sky and a GameObject raise the prompt with the template's name and quality; a
+    /// unit does not.
+    #[test]
+    fn an_item_payload_raises_the_prompt_on_every_leg_but_a_unit() {
+        for pick in PROMPTING {
+            let (used, heard) = drop_heard(pick, Some(0), None);
+            assert!(used, "{pick:?}");
+            assert_eq!(heard, ["DELETE_ITEM_CONFIRM:Tough Jerky:3"], "{pick:?}");
+        }
+        let (used, heard) = drop_heard(super::WorldPick::Object, Some(0), None);
+        assert!(!used);
+        assert!(heard.is_empty(), "{heard:?}");
+    }
+
+    /// A template flagged `0x20` is refused at the drop with its line, and no prompt.
+    #[test]
+    fn an_undestroyable_item_is_refused_at_the_drop() {
+        for pick in PROMPTING {
+            let (used, heard) = drop_heard(pick, Some(0x20), None);
+            assert!(used, "{pick:?}: the click is used up");
             assert_eq!(
-                s.eval::<i64>("return heard").unwrap(),
-                i64::from(prompts),
+                heard,
+                ["UI_ERROR_MESSAGE:That item cannot be destroyed.:nil"],
                 "{pick:?}"
             );
-            assert!(s.cursor_item().is_some(), "{pick:?}: the item stays held");
+        }
+    }
+
+    /// The prompt names the template, not the link with its random suffix.
+    #[test]
+    fn the_prompt_names_a_suffixed_item_by_its_template() {
+        let link = "|cff1eff00|Hitem:117:0:0:0:0:0:5:0|h[Tough Jerky of the Bear]|h|r";
+        let (_, heard) = drop_heard(super::WorldPick::Terrain, Some(0), Some(link));
+        assert_eq!(heard, ["DELETE_ITEM_CONFIRM:Tough Jerky:3"]);
+    }
+
+    #[test]
+    fn an_item_with_no_template_drops_to_nothing() {
+        for pick in PROMPTING {
+            let link = "|cffffffff|Hitem:117|h[Tough Jerky]|h|r";
+            let (used, heard) = drop_heard(pick, None, Some(link));
+            assert!(used, "{pick:?}: the click is used up");
+            assert!(heard.is_empty(), "{pick:?}: {heard:?}");
         }
     }
 

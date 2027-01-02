@@ -263,7 +263,7 @@ fn spirit_rig() -> Option<Rig> {
     let mut rig = Rig::login(&[OBJECT_TYPE_PLAYER, (FIELD_UNIT_FACTIONTEMPLATE, 1)])?;
     rig.app
         .world_mut()
-        .non_send_resource_mut::<crate::windows::dialog_verbs::AreaSpiritHealer>()
+        .non_send_resource_mut::<crate::frames::dialog_verbs::AreaSpiritHealer>()
         .test_now = Some(rig.injected);
     Some(rig)
 }
@@ -308,7 +308,7 @@ fn the_spirit_healer_time_polls_first_and_fires_in_range() {
     );
     rig.app
         .world_mut()
-        .non_send_resource_mut::<crate::windows::dialog_verbs::AreaSpiritHealer>()
+        .non_send_resource_mut::<crate::frames::dialog_verbs::AreaSpiritHealer>()
         .test_now = Some(rig.injected + std::time::Duration::from_millis(501));
     // Alive again: the frame's poll drops the healer, its cancel firing while the wave still
     // reads (`0x523eea` before `0x523efa` zeroes it), and the clock reads 0 after.
@@ -729,7 +729,7 @@ fn our_guild_id_watch_runs_the_recruitment_cascade_after_its_guild_change() {
     let events = &["TABARD_CANSAVE_CHANGED", "UPDATE_CHAT_WINDOWS"];
     rig.app
         .world_mut()
-        .insert_resource(crate::windows::chat::ZoneChannelWalk::ready_chat());
+        .insert_resource(crate::frames::chat::ZoneChannelWalk::ready_chat());
     const OTHER: u64 = 0x11;
     rig.packets(vec![player_in(OTHER, 7)], 2);
     let seen = rig.packets(
@@ -772,7 +772,7 @@ fn our_guild_id_watch_runs_the_recruitment_cascade_after_its_guild_change() {
 /// The player-flags watch writes the AFK mirror at the packet's step (`0x6e0fe7`, `0x6e1026`): a handler of the next packet's event that sends sees the server's clear, so no `CLEARED_AFK` and no empty AFK packet; a move of `0x8000` alone resyncs a refused optimistic `/afk`, a move outside `0x800e` (resting) does not.
 #[test]
 fn the_player_flags_watch_writes_the_afk_mirror_at_its_step() {
-    use crate::windows::chat::AfkMirror;
+    use crate::frames::chat::AfkMirror;
     use benilla_protocol::field::{FIELD_PLAYER_FLAGS, FIELD_PLAYER_WATCHED_FACTION_INDEX};
 
     let Some(mut rig) = Rig::login(&guild_master()) else {
@@ -1007,7 +1007,7 @@ fn a_stand_state_update_closes_the_barber_in_its_turn() {
     assert_eq!(stands, [0], "the close stood us up from the sit");
 }
 
-/// A new map's load closes the barber shop (`0x403ba2`), then its object manager's teardown leaves the UI's world, whose reader part closes the reader (`0x403ba7` -> `0x528ce2` -> `0x58a430`), twice as the reader still holds the interact target (`0x58a207` -> `0x512e60`), all in the load the worldport arms (`0x403dcb`), behind the line of the packet queued with it (`0x6334f0`); a login verify naming another map than the object manager's runs the same load inside its handler (`0x403ea3`), so both close ahead of the line behind it, and one naming the same map does nothing (`0x403e34`, `0x403e37`).
+/// A new map's load closes the barber shop (`0x403ba2`), then its object manager's teardown leaves the UI's world, whose reader part closes the reader (`0x403ba7` -> `0x528ce2` -> `0x58a430`), twice as the reader still holds the interact target (`0x58a207` -> `0x512e60`), all in the load the worldport arms (`0x403dcb`) for the next pass's timers (`0x481100`), behind the line of the packet queued with it; a login verify naming another map than the object manager's runs the same load inside its handler (`0x403ea3`), so both close ahead of the line behind it, and one naming the same map does nothing (`0x403e34`, `0x403e37`).
 #[test]
 fn a_new_map_closes_the_barber_then_the_reader_in_its_turn() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -1070,7 +1070,7 @@ fn a_new_map_closes_the_barber_then_the_reader_in_its_turn() {
         !seen.iter().any(|s| s.event == "PLAYER_LEAVING_WORLD"),
         "the same-map verify leaves nothing"
     );
-    // The port only arms its load (`0x403dcb`), the same map or not: the result behind it runs first, the shop and the reader still open, then the load closes both (`0x6334f0`, then `0x403b70`).
+    // The port only arms its load (`0x403dcb`), the same map or not: the result behind it runs first, the shop and the reader still open, then the next pass's timers run the load, which closes both (`0x481100`, `0x403b70`).
     let seen = rig.packets(vec![port(true), SessionEvent::BarberShopResult(2)], 2);
     assert_eq!(
         pin(&seen, events, verbs),
@@ -1373,7 +1373,7 @@ fn a_read_gameobject_leaving_closes_the_reader_from_the_watchdog() {
     assert_eq!(
         rig.app
             .world()
-            .resource::<crate::windows::session::InteractTarget>()
+            .resource::<crate::frames::session::InteractTarget>()
             .0,
         None
     );
@@ -1815,7 +1815,7 @@ fn warrior_rig(guid: u64) -> Option<Rig> {
     rig.packets(vec![npc_at(guid, 0x10, NEAR), npc_at(NPC2, 0x10, NEAR)], 2);
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::trainer::TrainerAsked>()
+        .resource_mut::<crate::frames::trainer::TrainerAsked>()
         .0 = Some(guid);
     Some(rig)
 }
@@ -1899,7 +1899,7 @@ fn a_second_trainer_closes_the_first_and_a_lost_flag_closes_in_its_turn() {
     );
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::trainer::TrainerAsked>()
+        .resource_mut::<crate::frames::trainer::TrainerAsked>()
         .0 = Some(NPC2);
     let seen = rig.packets(
         vec![
@@ -2236,7 +2236,7 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
     let slot = |rig: &Rig, slot: usize| {
         rig.app
             .world()
-            .resource::<crate::windows::dressup::DressUpRooms>()
+            .resource::<crate::frames::dressup::DressUpRooms>()
             .worn_display(pane, slot)
     };
     assert_eq!(
@@ -2385,7 +2385,7 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
     let slot = |rig: &Rig, slot: usize| {
         rig.app
             .world()
-            .resource::<crate::windows::dressup::DressUpRooms>()
+            .resource::<crate::frames::dressup::DressUpRooms>()
             .worn_display(pane, slot)
     };
     assert_eq!(slot(&rig, 4), None, "SetUnit copied nothing to try on");

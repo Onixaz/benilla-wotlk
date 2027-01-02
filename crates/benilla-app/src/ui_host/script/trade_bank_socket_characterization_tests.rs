@@ -112,7 +112,7 @@ fn with_partner(rig: &mut Rig) {
 fn open_window(rig: &mut Rig) {
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::trade::TradeSession>()
+        .resource_mut::<crate::frames::trade::TradeSession>()
         .begin(PARTNER);
     rig.packets(
         vec![SessionEvent::TradeStatus {
@@ -134,7 +134,7 @@ fn open_vault(rig: &mut Rig) {
                 .clone(),
         );
         world
-            .non_send_resource_mut::<crate::windows::guild_bank::GuildBankState>()
+            .non_send_resource_mut::<crate::frames::guild_bank::GuildBankState>()
             .talk(VAULT, &net);
     }
     let tab = |name: &str| GuildBankTab {
@@ -285,7 +285,7 @@ fn close_trade_closes_in_the_call_and_sends_its_cancel() {
     assert!(
         !rig.app
             .world()
-            .resource::<crate::windows::trade::TradeSession>()
+            .resource::<crate::frames::trade::TradeSession>()
             .is_open(),
         "the session closes with it"
     );

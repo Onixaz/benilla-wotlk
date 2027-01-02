@@ -6,7 +6,7 @@
 //! - The cursor's setters and clear play their gesture kits inside the call (`0x520770`,
 //!   `0x519280`): an item resolves `ItemGroupSounds[ItemDisplayInfo[displayId].group_sounds]
 //!   .kit[gesture]`, the other payloads the generic grab and drop or the coin.
-//! - Taking a loot row plays that item's pickup kit at the click, before the send.
+//! - Taking a loot row plays that item's pickup kit inside the take.
 
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
@@ -234,57 +234,14 @@ pub(crate) fn play_item_sound(world: &mut World, display_id: u32, gesture: ItemG
     );
 }
 
-/// A looted row's pickup sound, written by [`crate::windows::loot::drain_loot`]: the client plays
-/// it at the loot-slot click.
-#[derive(Message, Clone, Copy)]
-pub(crate) struct LootPickupSound {
-    pub(crate) display_id: u32,
-}
-
-/// Play the per-item pickup kit for each looted row; with a catalog missing the queue is dropped.
-fn play_loot_pickup_sounds(
-    mut reqs: MessageReader<LootPickupSound>,
-    displays: Option<Res<ItemDisplays>>,
-    sounds: Option<Res<ItemSounds>>,
-    kits: Option<ResMut<SoundKits>>,
-    assets: Option<Res<WorldAssets>>,
-    mut out: NonSendMut<SoundOutput>,
-    config: Res<SoundConfig>,
-) {
-    if reqs.is_empty() {
-        return;
-    }
-    let (Some(displays), Some(sounds), Some(mut kits), Some(assets)) =
-        (displays, sounds, kits, assets)
-    else {
-        reqs.clear();
-        return;
-    };
-    for req in reqs.read() {
-        play_item_gesture(
-            req.display_id,
-            ItemGesture::Pickup,
-            &displays,
-            &sounds,
-            &mut kits,
-            &assets,
-            &mut out,
-            &config,
-        );
-    }
+/// A taken loot row's pickup sound inside the take (`0x5892df`, `0x58936c`, `0x58907f`).
+pub(crate) fn play_item_pickup(world: &mut World, display_id: u32) {
+    play_item_sound(world, display_id, ItemGesture::Pickup);
 }
 
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
-    app.add_message::<LootPickupSound>()
-        .add_systems(Startup, load_item_sounds.after(AssetSet::Open))
-        .add_systems(
-            Update,
-            // After the drain that writes them, the takes' sounds the same frame (`0x58907f`).
-            play_loot_pickup_sounds
-                .in_set(crate::game_loop::LayerDrain::Idle)
-                .after(crate::windows::loot::drain_loot),
-        );
+    app.add_systems(Startup, load_item_sounds.after(AssetSet::Open));
 }
 
 /// The UI sounds, music verbs and restarts in the order the engine took them, for the tests; per

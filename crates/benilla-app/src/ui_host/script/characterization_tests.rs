@@ -11,7 +11,7 @@ use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
 use bevy::prelude::*;
 use crossbeam_channel::Sender;
 
-use crate::host::local_state::test_env::{EnvGuard, ENV_LOCK};
+use crate::runtime::local_state::test_env::{EnvGuard, ENV_LOCK};
 use benilla_session::net::NetEvents;
 
 /// Our character's guid.
@@ -688,10 +688,12 @@ impl Rig {
             .init_asset::<benilla_assets::WdtIndex>();
         // The reference's relative moves, one per window message, on every host: the macOS poll
         // would read this machine's mouse.
-        app.insert_resource(crate::host::bindings::RelativeMoves::Messages);
+        app.insert_resource(crate::runtime::bindings::RelativeMoves::Messages);
         // A UI load in one slice however long it takes: the game's 250 ms of wall clock would spread
         // it over as many frames as the machine is slow, and a rig counts frames.
-        app.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::MAX));
+        app.insert_resource(crate::frames::lifecycle::EntryLoadSlice(
+            std::time::Duration::MAX,
+        ));
         let (tx, rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetEvents(rx));
         if let Some(tap) = tap {
@@ -727,6 +729,12 @@ impl Rig {
                 .resource_mut::<benilla_session::char_select::Roster>()
                 .chars = vec![crate::glue::char_select::test_character(ME, "Probesix")];
         }
+        // The glue's call, its raise ahead of the commit.
+        rig.app
+            .world_mut()
+            .resource_mut::<benilla_session::char_select::Roster>()
+            .pending_pick = Some(ME);
+        crate::ui_host::loading_screen::raise_for_entry(rig.app.world_mut());
         rig.app
             .world_mut()
             .write_message(benilla_session::char_select::WorldEntryCommitted { guid: ME });
@@ -2941,7 +2949,7 @@ fn the_death_verbs_read_the_world_between_frames() {
     let (spell, effect) = rig
         .app
         .world()
-        .resource::<crate::windows::action::Spells>()
+        .resource::<crate::frames::action::Spells>()
         .catalog
         .iter()
         .find_map(|(id, d)| {
@@ -3028,7 +3036,7 @@ fn the_death_verbs_read_the_world_between_frames() {
     // A 2v2 queue word, active on Nagrand Arena, map 559.
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::battlefield::BattlefieldQueue>()
+        .resource_mut::<crate::frames::battlefield::BattlefieldQueue>()
         .apply(
             BattlefieldStatus {
                 slot: 0,
@@ -3876,7 +3884,7 @@ fn the_inspect_honor_reply_signals_from_its_handler() {
     };
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::inspect::InspectGuid>()
+        .resource_mut::<crate::frames::inspect::InspectGuid>()
         .set(0x56);
     let reply = |guid| {
         SessionEvent::InspectHonorStats(benilla_protocol::messages::InspectHonorStats {
@@ -3955,7 +3963,7 @@ fn the_inspect_arena_team_reply_signals_from_its_handler() {
     };
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::inspect::InspectGuid>()
+        .resource_mut::<crate::frames::inspect::InspectGuid>()
         .set(0x56);
     let team = |guid| {
         SessionEvent::InspectArenaTeam(benilla_protocol::messages::InspectArenaTeam {
@@ -4236,7 +4244,7 @@ fn close_and_accept_finish_the_window_inside_their_call() {
         assert!(rig
             .app
             .world()
-            .non_send_resource::<crate::windows::quest::QuestGiver>()
+            .non_send_resource::<crate::frames::quest::QuestGiver>()
             .is_open());
         let read =
             super::live::with_live_world(rig.app.world_mut(), |s| s.eval::<String>(&chunk(verb)))
@@ -4246,7 +4254,7 @@ fn close_and_accept_finish_the_window_inside_their_call() {
         assert!(!rig
             .app
             .world()
-            .non_send_resource::<crate::windows::quest::QuestGiver>()
+            .non_send_resource::<crate::frames::quest::QuestGiver>()
             .is_open());
         // The next frames drain the log: the call's own `QUEST_FINISHED`, and no second one.
         rig.run(2);
@@ -4388,7 +4396,7 @@ fn close_bank_frame_closes_inside_its_call() {
     assert!(!rig
         .app
         .world()
-        .non_send_resource::<crate::windows::bank::BankOpen>()
+        .non_send_resource::<crate::frames::bank::BankOpen>()
         .is_open());
 }
 
@@ -4468,7 +4476,7 @@ fn purchase_slot_gates_refuses_and_sends_at_its_call() {
 fn rig_price(rig: &Rig, n: u8) -> u32 {
     rig.app
         .world()
-        .get_resource::<crate::windows::bank::BankPrices>()
+        .get_resource::<crate::frames::bank::BankPrices>()
         .and_then(|p| p.0.next_slot_price(n))
         .expect("BankBagSlotPrices.dbc")
 }
@@ -4514,7 +4522,7 @@ fn another_window_taking_the_interact_target_closes_the_bank() {
     assert!(!rig
         .app
         .world()
-        .non_send_resource::<crate::windows::bank::BankOpen>()
+        .non_send_resource::<crate::frames::bank::BankOpen>()
         .is_open());
     let seen = rig.packets(vec![SessionEvent::ShowBank { banker: BANKER }], 2);
     assert_eq!(
@@ -4547,7 +4555,7 @@ fn another_window_taking_the_interact_target_closes_the_bank() {
 /// A window opened on the banker itself keeps the interact target: the setter zeroes it before the bank's leg runs (`0x512e89`), so the bank's close finds no target and closes nothing else (`0x57b8f1`); the gossip menu then closes at the next bank open (`0x51fce0` -> `0x512ef6`).
 #[test]
 fn a_window_on_the_banker_itself_stays_open_after_the_bank_closes() {
-    use crate::windows::session::NpcSession;
+    use crate::frames::session::NpcSession;
     use benilla_protocol::messages::GossipMenu;
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
@@ -4555,7 +4563,7 @@ fn a_window_on_the_banker_itself_stays_open_after_the_bank_closes() {
     let gossip_npc = |rig: &Rig| {
         rig.app
             .world()
-            .resource::<crate::windows::gossip::GossipState>()
+            .resource::<crate::frames::gossip::GossipState>()
             .npc
     };
     rig.packets(
@@ -4616,7 +4624,7 @@ fn a_window_on_the_banker_itself_stays_open_after_the_bank_closes() {
     assert_eq!(
         rig.app
             .world()
-            .resource::<crate::windows::merchant::MerchantOpen>()
+            .resource::<crate::frames::merchant::MerchantOpen>()
             .npc(),
         Some(BANKER)
     );
@@ -4638,7 +4646,7 @@ fn only_an_open_reaching_the_setter_closes_the_bank() {
         assert!(rig
             .app
             .world()
-            .non_send_resource::<crate::windows::bank::BankOpen>()
+            .non_send_resource::<crate::frames::bank::BankOpen>()
             .is_open());
     };
     let closes = |seen: &[Seen], before: &str| -> bool {
@@ -4702,7 +4710,7 @@ fn only_an_open_reaching_the_setter_closes_the_bank() {
                 .clone(),
         );
         world
-            .non_send_resource_mut::<crate::windows::guild_bank::GuildBankState>()
+            .non_send_resource_mut::<crate::frames::guild_bank::GuildBankState>()
             .talk(BANKER + 5, &net);
     }
     let seen = rig.packets(vec![list()], 2);
@@ -4733,7 +4741,7 @@ fn only_an_open_reaching_the_setter_closes_the_bank() {
     assert!(closes(&seen, "NPC_PVPQUEUE_ANYWHERE"));
     open(&mut rig);
 
-    crate::windows::mail::talk_to_mailbox(rig.app.world_mut(), BANKER + 7);
+    crate::frames::mail::talk_to_mailbox(rig.app.world_mut(), BANKER + 7);
     let seen = rig.packets(Vec::new(), 2);
     assert!(
         closes(&seen, "MAIL_SHOW"),
@@ -4743,7 +4751,7 @@ fn only_an_open_reaching_the_setter_closes_the_bank() {
     assert!(!rig
         .app
         .world()
-        .non_send_resource::<crate::windows::bank::BankOpen>()
+        .non_send_resource::<crate::frames::bank::BankOpen>()
         .is_open());
 }
 
@@ -4790,7 +4798,7 @@ fn the_interact_target_clears_close_the_bank() {
     let forms: Vec<(u32, u32)> = rig
         .app
         .world()
-        .get_resource::<crate::windows::action::Spells>()
+        .get_resource::<crate::frames::action::Spells>()
         .map(|s| s.forms.iter().map(|(&id, f)| (id, f.flags)).collect())
         .unwrap_or_default();
     let keeps = forms.iter().find(|(id, f)| *id < 256 && f & 0x9 != 0);
@@ -4903,7 +4911,7 @@ fn the_banker_flag_lost_closes_the_bank_from_the_flag_watch() {
     assert!(!rig
         .app
         .world()
-        .non_send_resource::<crate::windows::bank::BankOpen>()
+        .non_send_resource::<crate::frames::bank::BankOpen>()
         .is_open());
 }
 
@@ -5197,7 +5205,7 @@ fn hunter_pet(happiness: u32, xp: u32) -> SessionEvent {
             // The pet flags' abandon bit (`UNIT_FIELD_BYTES_2` byte 2).
             (
                 FIELD_UNIT_BYTES_2,
-                u32::from(crate::windows::pet::PET_FLAG_ABANDON) << 16,
+                u32::from(crate::frames::pet::PET_FLAG_ABANDON) << 16,
             ),
         ])
         .into_created(ObjectType::Unit),
@@ -6253,7 +6261,12 @@ fn the_stable_close_fires_inside_the_call_and_the_session_end_closes() {
 
     rig.packets(vec![stable_list()], 3);
     lua(&mut rig, "");
-    let seen = rig.packets(
+    // The handler takes the VM down with the game, so the closes are kept through a `SetCVar`.
+    lua(
+        &mut rig,
+        "RegisterCVar('charzStable', '') local f = CreateFrame('Frame') f:RegisterEvent('PET_STABLE_CLOSED') f:SetScript('OnEvent', function(_, e) SetCVar('charzStable', GetCVar('charzStable') .. e .. ' ' .. tostring(IsAtStableMaster()) .. ' ') end)",
+    );
+    rig.packets(
         vec![SessionEvent::Disconnected {
             reason: "socket".into(),
             end: benilla_protocol::SessionEnd::Lost,
@@ -6261,8 +6274,11 @@ fn the_stable_close_fires_inside_the_call_and_the_session_end_closes() {
         1,
     );
     assert_eq!(
-        pin(&seen, &["PET_STABLE_CLOSED"], &["atstable"]),
-        vec!["PET_STABLE_CLOSED | atstable=false"; 2]
+        rig.app
+            .world()
+            .resource::<crate::runtime::cvars::Cvars>()
+            .get("charzStable"),
+        Some("PET_STABLE_CLOSED false PET_STABLE_CLOSED false ")
     );
 }
 
@@ -6783,7 +6799,7 @@ fn currency_triggers_build_the_list_and_fire_from_their_handlers() {
     let bit = rig
         .app
         .world()
-        .resource::<crate::windows::currency::Currencies>()
+        .resource::<crate::frames::currency::Currencies>()
         .0
         .types
         .iter()
@@ -7246,10 +7262,7 @@ fn an_item_sets_block_reads_its_row_and_names_at_the_call() {
         return;
     };
     let (set_name, members) = {
-        let sets = rig
-            .app
-            .world()
-            .resource::<crate::windows::items::ItemSets>();
+        let sets = rig.app.world().resource::<crate::frames::items::ItemSets>();
         let row = sets.0.set(SET).expect("ItemSet.dbc's row 161");
         (row.name.clone(), row.items.clone())
     };
@@ -7858,9 +7871,9 @@ fn the_banks_open_closes_the_vendor_holding_the_target() {
         2,
     );
     let open = |rig: &App| {
-        use crate::windows::session::NpcSession;
+        use crate::frames::session::NpcSession;
         rig.world()
-            .resource::<crate::windows::merchant::MerchantOpen>()
+            .resource::<crate::frames::merchant::MerchantOpen>()
             .npc()
     };
     assert_eq!(open(&rig.app), Some(VENDOR), "the vendor is open");
@@ -7908,7 +7921,7 @@ fn the_guild_bank_fires_from_its_handlers_with_the_bank_read_at_the_call() {
                 .clone(),
         );
         world
-            .non_send_resource_mut::<crate::windows::guild_bank::GuildBankState>()
+            .non_send_resource_mut::<crate::frames::guild_bank::GuildBankState>()
             .talk(VAULT, &net);
     }
     let slot = |slot: u8, item_id: u32, count: u32| GuildBankSlot {
@@ -8165,7 +8178,7 @@ fn one_records_callbacks_run_in_ask_order_across_subsystems() {
                 .clone(),
         );
         world
-            .non_send_resource_mut::<crate::windows::guild_bank::GuildBankState>()
+            .non_send_resource_mut::<crate::frames::guild_bank::GuildBankState>()
             .talk(VAULT, &net);
     }
     let list = |entry: u32, tabs: Option<Vec<GuildBankTab>>| {
@@ -8246,7 +8259,7 @@ fn one_records_callbacks_run_in_ask_order_across_subsystems() {
     let bit = rig
         .app
         .world()
-        .resource::<crate::windows::currency::Currencies>()
+        .resource::<crate::frames::currency::Currencies>()
         .0
         .types
         .iter()
@@ -8312,7 +8325,7 @@ fn the_walk_away_watchdog_closes_both_banks_with_their_events() {
                 .clone(),
         );
         world
-            .non_send_resource_mut::<crate::windows::guild_bank::GuildBankState>()
+            .non_send_resource_mut::<crate::frames::guild_bank::GuildBankState>()
             .talk(VAULT, &net);
     }
     let list = SessionEvent::GuildBankList(GuildBankList {
@@ -8425,7 +8438,7 @@ fn every_window_open_takes_the_interact_target_from_the_vendor_holding_it() {
     let target = |rig: &Rig| {
         rig.app
             .world()
-            .resource::<crate::windows::session::InteractTarget>()
+            .resource::<crate::frames::session::InteractTarget>()
             .0
     };
     type Open = fn(&World) -> bool;
@@ -8439,7 +8452,7 @@ fn every_window_open_takes_the_interact_target_from_the_vendor_holding_it() {
             "QUEST_GREETING",
             NEW,
             |w| {
-                w.non_send_resource::<crate::windows::quest::QuestGiver>()
+                w.non_send_resource::<crate::frames::quest::QuestGiver>()
                     .is_open()
             },
         ),
@@ -8453,7 +8466,7 @@ fn every_window_open_takes_the_interact_target_from_the_vendor_holding_it() {
             "AUCTION_HOUSE_SHOW",
             NEW,
             |w| {
-                w.resource::<crate::windows::auction::AuctionOpen>()
+                w.resource::<crate::frames::auction::AuctionOpen>()
                     .auctioneer
                     .is_some()
             },
@@ -8468,8 +8481,8 @@ fn every_window_open_takes_the_interact_target_from_the_vendor_holding_it() {
             "PET_STABLE_SHOW",
             NEW,
             |w| {
-                use crate::windows::session::NpcSession;
-                w.resource::<crate::windows::stable::StableOpen>()
+                use crate::frames::session::NpcSession;
+                w.resource::<crate::frames::stable::StableOpen>()
                     .npc()
                     .is_some()
             },
@@ -8480,7 +8493,7 @@ fn every_window_open_takes_the_interact_target_from_the_vendor_holding_it() {
             "MAIL_SHOW",
             NEW,
             |w| {
-                w.resource::<crate::windows::mail::MailOpen>()
+                w.resource::<crate::frames::mail::MailOpen>()
                     .mailbox
                     .is_some()
             },
@@ -8495,7 +8508,7 @@ fn every_window_open_takes_the_interact_target_from_the_vendor_holding_it() {
             "BATTLEFIELDS_SHOW",
             NEW,
             |w| {
-                w.resource::<crate::windows::battlefield::Battlefield>()
+                w.resource::<crate::frames::battlefield::Battlefield>()
                     .battlemaster()
                     .is_some()
             },
@@ -8507,10 +8520,7 @@ fn every_window_open_takes_the_interact_target_from_the_vendor_holding_it() {
             },
             "TRADE_SHOW",
             PARTNER,
-            |w| {
-                w.resource::<crate::windows::trade::TradeSession>()
-                    .is_open()
-            },
+            |w| w.resource::<crate::frames::trade::TradeSession>().is_open(),
         ),
     ];
     for (what, open, show, holder, is_open) in opens {
@@ -8519,7 +8529,7 @@ fn every_window_open_takes_the_interact_target_from_the_vendor_holding_it() {
         if what == "trade" {
             rig.app
                 .world_mut()
-                .resource_mut::<crate::windows::trade::TradeSession>()
+                .resource_mut::<crate::frames::trade::TradeSession>()
                 .begin(PARTNER);
         }
         let seen = rig.packets(vec![open], 3);
@@ -8598,7 +8608,7 @@ fn a_creature_givers_next_panel_finishes_the_last_and_a_gameobjects_does_not() {
         assert_eq!(
             rig.app
                 .world()
-                .resource::<crate::windows::session::InteractTarget>()
+                .resource::<crate::frames::session::InteractTarget>()
                 .0,
             Some(giver)
         );
@@ -8806,7 +8816,7 @@ fn a_live_learn_names_what_the_registrar_names() {
         let book = rig
             .app
             .world()
-            .resource::<crate::windows::spellbook::SpellBook>();
+            .resource::<crate::frames::spellbook::SpellBook>();
         let ids = book.live.book.unlisted.iter().map(|s| s.spell_id);
         ids.collect::<Vec<_>>()
     };
@@ -8961,7 +8971,7 @@ fn a_learns_bar_placement_drops_a_held_item() {
 /// The rank replace re-points a bar macro on the old rank, by supersede (`0x6e7e46`) and live learn (`0x6e7b46`), with no slot signal (`0x5ab0f3`).
 #[test]
 fn the_rank_replace_repoints_a_bar_macro() {
-    use crate::windows::macros::MacroBoundSpells;
+    use crate::frames::macros::MacroBoundSpells;
     use benilla_protocol::messages::{ActionButton, ACTION_KIND_MACRO};
     use benilla_ui::frames::macros::run::BoundSpell;
     const FIREBALL_3: u32 = 145;
@@ -9042,7 +9052,7 @@ fn fire(rig: &mut Rig, event: &str, args: &[&str]) {
 /// an item that arrives after the macro resolves it from the bar's item update (`0x5aa5c0`).
 #[test]
 fn a_use_macro_binds_its_item_by_name_slot_and_bag() {
-    use crate::windows::macros::MacroBoundSpells;
+    use crate::frames::macros::MacroBoundSpells;
     use benilla_protocol::field::{
         FIELD_ITEM_CONTAINED, FIELD_ITEM_OWNER, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
         FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_PACK_SLOT_1,
@@ -9214,7 +9224,7 @@ fn a_use_macro_binds_its_item_by_name_slot_and_bag() {
 /// frame's pass (`0x566660`) follows the step as the stock sequence advances and resets.
 #[test]
 fn a_castsequence_macro_follows_its_step() {
-    use crate::windows::macros::MacroBoundSpells;
+    use crate::frames::macros::MacroBoundSpells;
     use benilla_protocol::messages::{ActionButton, ACTION_BUTTONS_SET, ACTION_KIND_MACRO};
     use benilla_ui::frames::macros::run::BoundSpell;
     const FROST_ARMOR: u32 = 168;
@@ -9369,7 +9379,7 @@ fn stopcasting_a_running_cast_stops_a_waiting_craft_repeat() {
     rig.packets(vec![own_start(FIREBALL, 1, 3000)], 2);
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::tradeskill::TradeSkillOpen>()
+        .resource_mut::<crate::frames::tradeskill::TradeSkillOpen>()
         .list
         .set_recast(3275, 2);
     lua(&mut rig, "SpellStopCasting()");
@@ -9935,7 +9945,7 @@ fn a_trade_fires_from_its_handlers_with_the_offer_read_at_the_call() {
     const VERBS: &[&str] = &["npc", "tt1", "tt1n", "tt3", "tgold", "pgold"];
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::trade::TradeSession>()
+        .resource_mut::<crate::frames::trade::TradeSession>()
         .begin(PARTNER);
     let open = rig.packets(
         vec![SessionEvent::TradeStatus {
@@ -10068,7 +10078,7 @@ fn a_loot_window_fires_from_its_handlers_with_the_rows_read_at_the_call() {
     const VERBS: &[&str] = &["lootn", "l1", "l2", "l3", "l3q", "coin1", "item2"];
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::loot::LootLatch>()
+        .resource_mut::<crate::frames::loot::LootLatch>()
         .0 = Some(CORPSE);
     let row = |slot: u8, item_id: u32, count: u32| LootItem {
         slot,
@@ -10207,7 +10217,7 @@ fn the_loot_verbs_act_and_raise_inside_their_call() {
     let open = |rig: &mut Rig, gold: u32, items: Vec<LootItem>| {
         rig.app
             .world_mut()
-            .resource_mut::<crate::windows::loot::LootLatch>()
+            .resource_mut::<crate::frames::loot::LootLatch>()
             .0 = Some(CORPSE);
         let seen = rig.packets(
             vec![SessionEvent::LootResponse {
@@ -10341,7 +10351,7 @@ fn the_comparison_unit_resolves_its_token_at_the_call() {
     let book = &rig
         .app
         .world()
-        .resource::<crate::windows::achievement::PlayerAchievements>()
+        .resource::<crate::frames::achievement::PlayerAchievements>()
         .0;
     assert_eq!(book.inspect_guid(), ME);
 }
@@ -10909,12 +10919,8 @@ fn the_faction_list_answers_at_the_logout_events() {
     })
     .expect("a VM")
     .unwrap();
-    rig.app
-        .world_mut()
-        .resource_mut::<NextState<benilla_session::char_select::ClientState>>()
-        .set(benilla_session::char_select::ClientState::CharSelect);
-    rig.run(2);
-    let cvars = rig.app.world().resource::<crate::host::cvars::Cvars>();
+    crate::game_destroy::destroy_game(rig.app.world_mut(), crate::game_destroy::GameEnd::Logout);
+    let cvars = rig.app.world().resource::<crate::runtime::cvars::Cvars>();
     let rows = cvars.get("charzRepLeaving").unwrap_or_default();
     assert!(rows.contains("Stormwind"), "{rows}");
     assert_eq!(rows.split(',').count(), 3, "{rows}");
@@ -10922,7 +10928,7 @@ fn the_faction_list_answers_at_the_logout_events() {
     assert_eq!(
         rig.app
             .world()
-            .resource::<crate::windows::reputation::ReputationList>()
+            .resource::<crate::frames::reputation::ReputationList>()
             .0
             .len(),
         0,
@@ -10992,7 +10998,7 @@ fn a_loot_close_sets_its_chest_ready_inside_the_call() {
         ));
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::loot::LootLatch>()
+        .resource_mut::<crate::frames::loot::LootLatch>()
         .0 = Some(CHEST);
     rig.packets(
         vec![SessionEvent::LootResponse {
@@ -11180,7 +11186,7 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
     );
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::loot::LootLatch>()
+        .resource_mut::<crate::frames::loot::LootLatch>()
         .0 = Some(CORPSE);
     let opened = rig.packets(
         vec![
@@ -11236,7 +11242,7 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
     let open_panels = |rig: &mut Rig, publish: bool| {
         let world = rig.app.world_mut();
         {
-            let mut g = world.resource_mut::<crate::windows::gossip::GossipState>();
+            let mut g = world.resource_mut::<crate::frames::gossip::GossipState>();
             g.npc = Some(GOSSIPER);
             g.read_menu(benilla_protocol::messages::GossipMenu {
                 npc: GOSSIPER,
@@ -11254,10 +11260,10 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
             });
         }
         world
-            .non_send_resource_mut::<crate::windows::quest::QuestGiver>()
+            .non_send_resource_mut::<crate::frames::quest::QuestGiver>()
             .open(
                 GIVER,
-                crate::windows::quest::QuestView::Greeting(
+                crate::frames::quest::QuestView::Greeting(
                     benilla_protocol::messages::QuestGiverList {
                         npc: GIVER,
                         greeting: "Charz greeting".into(),
@@ -11266,7 +11272,7 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
                 ),
             );
         if publish {
-            crate::windows::quest::publish_panel(world, None);
+            crate::frames::quest::publish_panel(world, None);
         } else {
             // Published with no `QUEST_GREETING`, so the stock `PLAYER_ENTERING_WORLD` hide (`0x5281a6`, ahead of the quest part) finds no frame shown to close.
             crate::ui_host::script::live::with_live_world(world, |s| {
@@ -11283,7 +11289,7 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
         let mut quest = rig
             .app
             .world_mut()
-            .non_send_resource_mut::<crate::windows::quest::QuestGiver>();
+            .non_send_resource_mut::<crate::frames::quest::QuestGiver>();
         quest.close_on_cancel = 1;
         quest.chosen_reward = 7;
     }
@@ -11291,7 +11297,7 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
         let q = rig
             .app
             .world()
-            .non_send_resource::<crate::windows::quest::QuestGiver>();
+            .non_send_resource::<crate::frames::quest::QuestGiver>();
         (q.close_on_cancel, q.chosen_reward)
     };
     let port = |map_id, needs_ack| SessionEvent::Worldport {
@@ -11342,7 +11348,7 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
     open_panels(&mut rig, false);
     rig.app
         .world_mut()
-        .non_send_resource_mut::<crate::windows::quest::QuestGiver>()
+        .non_send_resource_mut::<crate::frames::quest::QuestGiver>()
         .chosen_reward = 7;
     let entered = rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
     assert_eq!(latch(&rig), (0, 0), "the world entry zeroes it");
@@ -11353,7 +11359,7 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
     let quest = rig
         .app
         .world()
-        .non_send_resource::<crate::windows::quest::QuestGiver>();
+        .non_send_resource::<crate::frames::quest::QuestGiver>();
     assert!(
         quest.npc.is_none() && quest.view.is_none(),
         "the entry zeroes the giver and the panel"
@@ -12992,7 +12998,7 @@ fn a_server_message_adds_its_line_in_its_handler() {
 /// hears nothing.
 #[test]
 fn a_defense_broadcast_adds_its_channel_line_in_its_handler() {
-    use crate::windows::chat::edit::{ChannelSlot, ChannelState};
+    use crate::frames::chat::edit::{ChannelSlot, ChannelState};
     use benilla_ui::frames::chat::edit::SlotState;
     const ELWYNN: u32 = 12;
     let Some(mut rig) = Rig::login(&[]) else {
@@ -13470,7 +13476,9 @@ fn the_inspect_talent_packet_raises_inspect_talent_ready_for_the_target_alone() 
         2,
     );
     let paladin = first_talent(1, 2);
-    let moved = super::live::with_world_view(rig.app.world_mut(), |l| l.notify_inspect(OTHER));
+    let moved = crate::frames::lua_api::live::with_world_view(rig.app.world_mut(), |l| {
+        l.notify_inspect(OTHER)
+    });
     assert!(moved);
     assert_eq!(
         rig.live_now().line(&["itabs", "iunspent"]),
@@ -14317,7 +14325,7 @@ fn a_reload_closes_the_trade_skill_list_and_the_opener_opens_it_again() {
     // A repeat of two waiting for its cast start (`0x5d9fa0`).
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::tradeskill::TradeSkillOpen>()
+        .resource_mut::<crate::frames::tradeskill::TradeSkillOpen>()
         .list
         .set_recast(LINEN_BANDAGE, 2);
     super::live::with_live_world(rig.app.world_mut(), |s| {
@@ -14340,7 +14348,7 @@ fn a_reload_closes_the_trade_skill_list_and_the_opener_opens_it_again() {
     let order = rig
         .app
         .world()
-        .resource::<crate::host::cvars::Cvars>()
+        .resource::<crate::runtime::cvars::Cvars>()
         .get("charzTsShutdown")
         .unwrap_or_default();
     assert_eq!(
@@ -14355,7 +14363,7 @@ fn a_reload_closes_the_trade_skill_list_and_the_opener_opens_it_again() {
     let list = &rig
         .app
         .world()
-        .resource::<crate::windows::tradeskill::TradeSkillOpen>()
+        .resource::<crate::frames::tradeskill::TradeSkillOpen>()
         .list;
     assert_eq!((list.line, list.opener), (0, 0));
     rig.take();
@@ -14406,7 +14414,7 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
     // A repeat of two waiting for its cast start (`0x5d9fa0`).
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::tradeskill::TradeSkillOpen>()
+        .resource_mut::<crate::frames::tradeskill::TradeSkillOpen>()
         .list
         .set_recast(LINEN_BANDAGE, 2);
     super::live::with_live_world(rig.app.world_mut(), |s| {
@@ -14422,7 +14430,7 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
     .expect("a VM")
     .unwrap();
     // An armed follow, which the player's destroy idles silently (`0x734c06`).
-    let now = crate::host::async_clock::now(rig.app.world());
+    let now = crate::runtime::async_clock::now(rig.app.world());
     rig.app
         .world_mut()
         .resource_mut::<crate::player::FollowState>()
@@ -14431,7 +14439,7 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
     let order = rig
         .app
         .world()
-        .resource::<crate::host::cvars::Cvars>()
+        .resource::<crate::runtime::cvars::Cvars>()
         .get("charzTsLogout")
         .unwrap_or_default();
     assert_eq!(
@@ -14446,7 +14454,7 @@ fn a_logout_closes_the_trade_skill_list_before_the_game_shutdown_resets_it() {
     let list = &rig
         .app
         .world()
-        .resource::<crate::windows::tradeskill::TradeSkillOpen>()
+        .resource::<crate::frames::tradeskill::TradeSkillOpen>()
         .list;
     assert_eq!((list.line, list.opener, list.filtered()), (0, 0, 0));
 }
@@ -14554,7 +14562,7 @@ fn a_close_inside_the_opens_update_leaves_no_last_line() {
         );
         rig.app
             .world()
-            .resource::<crate::host::cvars::Cvars>()
+            .resource::<crate::runtime::cvars::Cvars>()
             .get("charzTsLevels")
             .unwrap_or_default()
             .to_string()
@@ -14581,7 +14589,7 @@ fn a_close_inside_the_opens_update_leaves_no_last_line() {
     let list = &rig
         .app
         .world()
-        .resource::<crate::windows::tradeskill::TradeSkillOpen>()
+        .resource::<crate::frames::tradeskill::TradeSkillOpen>()
         .list;
     assert_eq!((list.line, list.opener), (0, 0));
     run(&mut rig, "CastSpellByName('First Aid')");
@@ -15127,12 +15135,8 @@ fn the_channels_answer_at_the_logout_events() {
     })
     .expect("a VM")
     .unwrap();
-    rig.app
-        .world_mut()
-        .resource_mut::<NextState<benilla_session::char_select::ClientState>>()
-        .set(benilla_session::char_select::ClientState::CharSelect);
-    rig.run(2);
-    let cvars = rig.app.world().resource::<crate::host::cvars::Cvars>();
+    crate::game_destroy::destroy_game(rig.app.world_mut(), crate::game_destroy::GameEnd::Logout);
+    let cvars = rig.app.world().resource::<crate::runtime::cvars::Cvars>();
     assert_eq!(cvars.get("charzChanLeaving"), Some("1:1,Charz"));
     assert_eq!(cvars.get("charzChanLogout"), Some("1:1,Charz"));
 }
@@ -15170,7 +15174,7 @@ fn a_dropped_session_keeps_the_channels_for_the_ui_shutdown() {
         .resource_mut::<NextState<benilla_session::char_select::ClientState>>()
         .set(benilla_session::char_select::ClientState::InWorld);
     rig.run(2);
-    let cvars = rig.app.world().resource::<crate::host::cvars::Cvars>();
+    let cvars = rig.app.world().resource::<crate::runtime::cvars::Cvars>();
     assert_eq!(cvars.get("charzChanDropped"), Some("1,Charz"));
 }
 
@@ -15550,7 +15554,7 @@ fn a_join_verb_and_the_walks_rename_claim_records_with_no_relist() {
     let mut chain = benilla_formats::open_chain(&data).expect("open chain");
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::chat::ChannelState>()
+        .resource_mut::<crate::frames::chat::ChannelState>()
         .channels =
         benilla_formats::load_chat_channels_catalog(&mut chain).expect("ChatChannels.dbc");
     let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("AreaTable.dbc");
@@ -15583,15 +15587,15 @@ fn a_join_verb_and_the_walks_rename_claim_records_with_no_relist() {
         fired(&rig.take(), &["CHANNEL_UI_UPDATE"]).is_empty(),
         "the join verb relists nothing"
     );
-    crate::windows::chat::apply_walk(
-        &[crate::windows::chat::WalkStep::Rename {
+    crate::frames::chat::apply_walk(
+        &[crate::frames::chat::WalkStep::Rename {
             old: "General - Elwynn Forest".into(),
             new: "General - Westfall".into(),
         }],
         &mut rig
             .app
             .world_mut()
-            .resource_mut::<crate::windows::chat::ChannelState>(),
+            .resource_mut::<crate::frames::chat::ChannelState>(),
         &benilla_session::net::NetCommands(crossbeam_channel::unbounded().0),
     );
     rig.run(2);
@@ -16202,7 +16206,7 @@ fn our_own_round_ends_the_follow_between_its_feedback_and_its_log() {
     lua(&mut rig, "CombatTextSetActiveUnit('target')");
     let events = &["UNIT_COMBAT", "COMBAT_TEXT_UPDATE", "AUTOFOLLOW_END"];
     rig.packets(vec![swing_by(ME, MOB, 5)], 2);
-    let now = crate::host::async_clock::now(rig.app.world());
+    let now = crate::runtime::async_clock::now(rig.app.world());
     rig.app
         .world_mut()
         .resource_mut::<crate::player::FollowState>()
@@ -16237,7 +16241,7 @@ fn a_round_on_us_signals_its_select_before_its_log_and_the_next_rounds_follow_en
         &mut rig,
         "CombatTextSetActiveUnit('player')          local f = CreateFrame('Frame')          for _, e in ipairs({ 'PLAYER_TARGET_CHANGED', 'COMBAT_TEXT_UPDATE', 'AUTOFOLLOW_END' }) do            f:RegisterEvent(e) end          f:SetScript('OnEvent', function(_, e)            STABLE_LOG = STABLE_LOG or {}            STABLE_LOG[#STABLE_LOG + 1] = e .. ' ' .. tostring(UnitExists('target')) end)",
     );
-    let now = crate::host::async_clock::now(rig.app.world());
+    let now = crate::runtime::async_clock::now(rig.app.world());
     rig.app
         .world_mut()
         .resource_mut::<crate::player::FollowState>()
@@ -16275,7 +16279,7 @@ fn a_round_on_us_cancels_the_repeat_after_its_select_signals() {
     {
         let world = rig.app.world_mut();
         world
-            .resource_mut::<crate::windows::action::Spells>()
+            .resource_mut::<crate::frames::action::Spells>()
             .catalog = SpellCatalog::from_displays(std::collections::HashMap::from([(
             SHOOT,
             SpellDisplay {
@@ -16286,7 +16290,7 @@ fn a_round_on_us_cancels_the_repeat_after_its_select_signals() {
             },
         )]));
         world
-            .resource_mut::<crate::windows::action::ActionSlots>()
+            .resource_mut::<crate::frames::action::ActionSlots>()
             .buttons
             .insert(
                 0,
@@ -16297,7 +16301,7 @@ fn a_round_on_us_cancels_the_repeat_after_its_select_signals() {
                 },
             );
         world
-            .resource_mut::<crate::windows::action::PlayerActions>()
+            .resource_mut::<crate::frames::action::PlayerActions>()
             .spells = [SHOOT].into();
         world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
         world.insert_resource(crate::target::StopAttackOnTargetChange(true));
@@ -16554,7 +16558,7 @@ fn a_repeated_spell_failure_within_3s_of_the_last_is_silent() {
     let at = |rig: &mut Rig, ms: u32| {
         rig.app
             .world_mut()
-            .resource_mut::<crate::windows::action::LastFailure>()
+            .resource_mut::<crate::frames::action::LastFailure>()
             .set_clock_ms(ms);
     };
     let fail = |reason: u8| SessionEvent::CastResult {
@@ -16824,9 +16828,9 @@ fn a_party_members_death_line_names_an_out_of_view_image_caster_with_its_realm()
                 &[(0, IMAGE_SPELL, 0x1)],
             ));
         let mut spells = world
-            .get_resource::<crate::windows::action::Spells>()
+            .get_resource::<crate::frames::action::Spells>()
             .cloned()
-            .unwrap_or_else(crate::windows::action::Spells::empty_for_tests);
+            .unwrap_or_else(crate::frames::action::Spells::empty_for_tests);
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [(
                 IMAGE_SPELL,
@@ -17029,10 +17033,10 @@ fn a_units_lootable_bit_triggers_looting_inside_its_update() {
 }
 
 /// Our own descriptor's tutorial watches trigger inside the update, ahead of the next packet's
-/// events: the resting bit set gives Resting then Hearthstones (`0x6e1115`, `0x6e111c`); the PvP
-/// byte moved with its `0x1` bit set gives PvP (`0x724dcd`, `0x724dd6`); the rest state moved to 1
-/// gives `UPDATE_EXHAUSTION`, its line, then Rested (`0x6da63a`, `0x6da67e`, `0x6da693`). The PvP
-/// flag of `UNIT_FIELD_FLAGS` triggers nothing.
+/// events: the resting bit set gives Resting then Hearthstones (`0x6e1115`, `0x6e111c`), ahead of
+/// `PLAYER_UPDATE_RESTING` (`0x6e112d`); the PvP byte moved with its `0x1` bit set gives PvP
+/// (`0x724dcd`, `0x724dd6`); the rest state moved to 1 gives `UPDATE_EXHAUSTION`, its line, then
+/// Rested (`0x6da63a`, `0x6da67e`, `0x6da693`). The PvP flag of `UNIT_FIELD_FLAGS` triggers nothing.
 #[test]
 fn our_descriptor_triggers_its_tutorials_inside_the_update() {
     use benilla_protocol::field::{
@@ -17047,6 +17051,7 @@ fn our_descriptor_triggers_its_tutorials_inside_the_update() {
     };
     let events = &[
         "TUTORIAL_TRIGGER",
+        "PLAYER_UPDATE_RESTING",
         "PLAYER_CONTROL_LOST",
         "PLAYER_CONTROL_GAINED",
     ];
@@ -17059,6 +17064,7 @@ fn our_descriptor_triggers_its_tutorials_inside_the_update() {
         vec![
             "TUTORIAL_TRIGGER 30",
             "TUTORIAL_TRIGGER 31",
+            "PLAYER_UPDATE_RESTING",
             "PLAYER_CONTROL_LOST"
         ],
         "resting set"
@@ -18430,7 +18436,7 @@ fn a_far_sight_subject_turns_the_map_the_compass_and_the_ping_alike() {
 /// back, the next draw rebuilds them.
 #[test]
 fn a_draw_with_no_mask_keeps_the_last_blip_lists() {
-    use crate::windows::minimap::blips::MinimapBlipLists;
+    use crate::frames::minimap::blips::MinimapBlipLists;
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -18847,9 +18853,9 @@ fn the_inebriation_line_names_an_image_holder_by_its_caster() {
                 &[(0, IMAGE_SPELL, 0x1)],
             ));
         let mut spells = world
-            .get_resource::<crate::windows::action::Spells>()
+            .get_resource::<crate::frames::action::Spells>()
             .cloned()
-            .unwrap_or_else(crate::windows::action::Spells::empty_for_tests);
+            .unwrap_or_else(crate::frames::action::Spells::empty_for_tests);
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [(
                 IMAGE_SPELL,
@@ -18929,9 +18935,9 @@ fn the_inebriation_line_names_an_out_of_view_caster_with_its_realm() {
                 &[(0, IMAGE_SPELL, 0x1)],
             ));
         let mut spells = world
-            .get_resource::<crate::windows::action::Spells>()
+            .get_resource::<crate::frames::action::Spells>()
             .cloned()
-            .unwrap_or_else(crate::windows::action::Spells::empty_for_tests);
+            .unwrap_or_else(crate::frames::action::Spells::empty_for_tests);
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [(
                 IMAGE_SPELL,
@@ -19436,10 +19442,10 @@ fn a_shared_quest_open_across_a_port_declines_to_the_sharer() {
     rig.packets(vec![player_create_with(SHARER, &[])], 2);
     rig.app
         .world_mut()
-        .non_send_resource_mut::<crate::windows::quest::QuestGiver>()
+        .non_send_resource_mut::<crate::frames::quest::QuestGiver>()
         .open(
             SHARER,
-            crate::windows::quest::QuestView::Detail(QuestDetails {
+            crate::frames::quest::QuestView::Detail(QuestDetails {
                 npc: SHARER,
                 sharer: SHARER,
                 quest_id: QUEST,
@@ -19477,7 +19483,7 @@ fn new_world() -> SessionEvent {
     }
 }
 
-/// `SMSG_NEW_WORLD` only arms the load on a zero timer (`0x403dcb` -> `0x403b70`), which runs once the poll has handled every packet queued with it (`0x6334f0`): a line behind the port fires in its own handler, ahead of the whole leave, whose `PLAYER_LEAVING_WORLD` is the leave's last step (`0x528edc`), right behind its lock stop (`0x528ebb`).
+/// `SMSG_NEW_WORLD` only arms the load on a zero timer (`0x403dcb` -> `0x403b70`), which runs at the next pass's timers (`0x481100`): a line behind the port fires in its own handler, ahead of the whole leave, whose `PLAYER_LEAVING_WORLD` is the leave's last step (`0x528edc`), right behind its lock stop (`0x528ebb`).
 #[test]
 fn a_line_behind_a_port_fires_ahead_of_the_whole_leave() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -19834,7 +19840,7 @@ fn record_into_cvar(rig: &mut Rig, name: &str, events: &[&str], probe: &str) {
 fn recorded(rig: &Rig, name: &str) -> String {
     rig.app
         .world()
-        .resource::<crate::host::cvars::Cvars>()
+        .resource::<crate::runtime::cvars::Cvars>()
         .get(name)
         .unwrap_or_default()
         .to_string()
@@ -20039,7 +20045,7 @@ fn the_game_shutdown_resets_the_mirror_records_past_a_spent_leave() {
     assert!(
         !rig.app
             .world()
-            .resource::<crate::windows::mirror::MirrorRecords>()
+            .resource::<crate::frames::mirror::MirrorRecords>()
             .is_empty(),
         "the start wrote its record"
     );
@@ -20051,7 +20057,7 @@ fn the_game_shutdown_resets_the_mirror_records_past_a_spent_leave() {
     assert!(rig
         .app
         .world()
-        .resource::<crate::windows::mirror::MirrorRecords>()
+        .resource::<crate::frames::mirror::MirrorRecords>()
         .is_empty());
 }
 
@@ -20234,7 +20240,7 @@ fn an_engage_between_a_ports_leave_and_its_entry_is_dropped() {
     let engaged = |rig: &Rig| {
         rig.app
             .world()
-            .resource::<crate::windows::instance::EncounterUnits>()
+            .resource::<crate::frames::instance::EncounterUnits>()
             .boss(0)
     };
     rig.packets(vec![new_world()], 3);
@@ -20308,7 +20314,7 @@ fn select_held(rig: &mut Rig, guid: u64) {
     let entity = world.resource::<benilla_session::net::GuidIndex>().0[&guid];
     let mut selection = world.resource_mut::<crate::target::Selection>();
     (selection.target, selection.guid) = (Some(entity), Some(guid));
-    crate::windows::unit::target_set_tail(world);
+    crate::frames::unit::target_set_tail(world);
     crate::ui_host::script::live::fire_handler_events(world);
 }
 
@@ -20430,11 +20436,12 @@ fn a_death_cancels_our_casts_and_drops_the_target_ahead_of_unit_health() {
         vec![
             "cancel 116 4",
             "cancel 78 5",
-            // `0x71eec4`, then the setter's teardown stops again (`0x5242b4`).
+            // `0x71eec4`, then the setter's teardown stops again (`0x5242b4`) ahead of its
+            // selection (`0x524311`).
             "stop",
             "norepeat",
-            "select 0x0",
             "stop",
+            "select 0x0",
         ]
     );
     assert_eq!(pending_casts(&rig), [(FROSTBOLT, 6)]);
@@ -20633,8 +20640,9 @@ fn a_target_that_stands_dead_is_dropped_once_and_keeps_our_cast() {
     file_cast(&mut rig, FROSTBOLT, 4, DYING);
     rx.try_iter().count();
     rig.packets(vec![stands_dead(DYING, 0)], 2);
-    // `0x71eec4`, then the setter's teardown stops again (`0x5242b4`).
-    assert_eq!(death_wire(&rx), ["stop", "norepeat", "select 0x0", "stop"]);
+    // `0x71eec4`, then the setter's teardown stops again (`0x5242b4`) ahead of its selection
+    // (`0x524311`).
+    assert_eq!(death_wire(&rx), ["stop", "norepeat", "stop", "select 0x0"]);
     assert_eq!(selected_guid(&rig), None);
     assert_eq!(pending_casts(&rig), [(FROSTBOLT, 4)]);
 
@@ -20799,7 +20807,7 @@ fn a_group_list_and_a_host_set_signal_the_threat_warning() {
         .expect("the record clears");
     rig.app
         .world_mut()
-        .resource_mut::<crate::host::cvars::Cvars>()
+        .resource_mut::<crate::runtime::cvars::Cvars>()
         .set("threatWarning", "0");
     rig.packets(Vec::new(), 3);
     assert_eq!(

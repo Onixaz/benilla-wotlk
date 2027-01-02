@@ -42,7 +42,7 @@ impl HandProps {
 /// The unit's aura spells whose state kit is a held prop, in slot order (`0x720490`-`0x720541`).
 fn prop_spells(
     auras: &UnitAuras,
-    spells: &crate::windows::action::Spells,
+    spells: &crate::frames::action::Spells,
     visuals: &SpellVisualCatalog,
 ) -> Vec<u32> {
     let mut slots: Vec<(u8, u32)> = auras
@@ -72,7 +72,7 @@ pub(crate) fn gate_held_props(
         Option<&VisualSheath>,
     )>,
     visuals: Option<Res<SpellVisuals>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     mut props: ResMut<HandProps>,
     mut fx: MessageWriter<SpellKitFx>,
     mut procs: MessageWriter<AuraProc>,

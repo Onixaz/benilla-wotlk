@@ -510,11 +510,6 @@ pub(super) fn set_shown(lua: &Lua, h: FrameHandle, shown: bool) {
     event::set_shown(lua, h, shown);
 }
 
-/// The default line colour, gold `0xffffd200`. The zone tooltip's
-/// `AddLine(text, "", 1.0, 1.0, 1.0)` (`Minimap.lua:40`) renders in it: the `""` r-slot drops the
-/// whole colour, and the last `1.0` lands in the wrap slot.
-pub(in crate::script) const DEFAULT_TEXT_GOLD: [f32; 4] = [1.0, 210.0 / 255.0, 0.0, 1.0];
-
 /// The client's duration formatter: days, hours, minutes or seconds by threshold, each dividing by
 /// its own unit. `round_up` ceils every arm but seconds, which truncates, so 61 s reads "2 minutes"
 /// and 3 599 999 ms "60 minutes". The text is the player's own `GlobalStrings.lua` through `get`; a
@@ -598,8 +593,10 @@ fn color_num(v: Option<&Value>) -> Option<f32> {
     }
 }
 
-/// An `AddLine`-family colour, gated on the r-slot alone (`lua_isnumber`), else
-/// [`DEFAULT_TEXT_GOLD`]; past the gate a non-number g or b reads 0, and alpha is always opaque.
+/// An `AddLine`-family colour, gated on the r-slot alone (`lua_isnumber`), else the default line
+/// colour, the tooltip gold; past the gate a non-number g or b reads 0, and alpha is always opaque.
+/// The zone tooltip's `AddLine(text, "", 1.0, 1.0, 1.0)` (`Minimap.lua:40`) renders in the gold:
+/// the `""` r-slot drops the whole colour, and the last `1.0` lands in the wrap slot.
 fn parse_line_color(r: Option<&Value>, g: Option<&Value>, b: Option<&Value>) -> [f32; 4] {
     match color_num(r) {
         Some(r) => [
@@ -608,7 +605,7 @@ fn parse_line_color(r: Option<&Value>, g: Option<&Value>, b: Option<&Value>) -> 
             color_num(b).unwrap_or(0.0),
             1.0,
         ],
-        None => DEFAULT_TEXT_GOLD,
+        None => super::palette::GOLD,
     }
 }
 

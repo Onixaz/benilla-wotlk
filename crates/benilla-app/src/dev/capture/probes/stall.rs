@@ -5,7 +5,7 @@
 //! Losing focus alone costs nothing (bevy's default `WinitSettings::game()` keeps an unfocused
 //! window at 60 Hz); a fully covered macOS window blocks ~1 s in `CAMetalLayer.nextDrawable` every
 //! frame. A ten-second tab-away is therefore `WOW_STALL="1000,20,60,10"`, and `WOW_STALL="0"` is
-//! the monitor alone. Distinct from `WOW_STALL_INJECT` (`crate::host::perf::stall`), one watchdog
+//! the monitor alone. Distinct from `WOW_STALL_INJECT` (`crate::runtime::perf::stall`), one watchdog
 //! sleep.
 //!
 //! `STALL_HIT` prints three clocks: `wall_dt`, [`Instant`] across the main-schedule pass (the

@@ -796,7 +796,7 @@ pub(super) struct ArrivalOut<'w, 's> {
     clips: Query<'w, 's, &'static benilla_assets::ModelAnimations>,
     /// Where a beam spell's flag-0x1 targeting kit waits, and what it needs to tell.
     waits: Option<ResMut<'w, crate::units::creature_anim::BeamKitWaits>>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     kinds: Query<'w, 's, &'static benilla_session::net::NetEntity>,
     time: Res<'w, Time>,
     /// A listed guid's unit, looked up where the missile meets it.
@@ -1845,7 +1845,7 @@ fn launch_go(
 pub(super) fn mark_forced_missiles(
     mut commands: Commands,
     missiles: Query<(Entity, &Missile), Added<Missile>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
 ) {
     for (entity, missile) in &missiles {
         if super::spell_fx::spell_forces_projection(spells.as_deref(), missile.spell_id) {
@@ -2522,7 +2522,7 @@ pub(super) struct TrajectoryWorld<'w, 's> {
     names: Option<Res<'w, crate::units::names::NameCache>>,
     factions: Option<Res<'w, crate::target::Factions>>,
     reputations: Option<Res<'w, benilla_session::net::Reputations>>,
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
     net: Option<Res<'w, benilla_session::net::NetCommands>>,
 }
 
@@ -4901,7 +4901,7 @@ mod tests {
                 },
             ),
         ));
-        app.insert_resource(crate::windows::action::Spells::empty_for_tests());
+        app.insert_resource(crate::frames::action::Spells::empty_for_tests());
         let caster = caster(&mut app, Vec3::ZERO);
         let target = app
             .world_mut()
@@ -5011,7 +5011,7 @@ mod tests {
             )]),
             HashMap::from([(EFFECT, "Spells\\Mark.mdx".to_string())]),
         )));
-        app.insert_resource(crate::windows::action::Spells::empty_for_tests());
+        app.insert_resource(crate::frames::action::Spells::empty_for_tests());
         let caster = caster(&mut app, Vec3::ZERO);
         let target = app
             .world_mut()
@@ -5174,7 +5174,7 @@ mod tests {
             ]),
         )));
         let spawn0 = go(Entity::PLACEHOLDER, Entity::PLACEHOLDER, false);
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays(HashMap::from([(
                 spawn0.spell_id,
                 SpellDisplay {
@@ -5182,7 +5182,7 @@ mod tests {
                     ..Default::default()
                 },
             )])),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let caster = caster(&mut app, Vec3::ZERO);
         let target = app
@@ -5282,7 +5282,7 @@ mod tests {
         let at = Vec3::new(24.0, 0.0, 0.0);
         let mut spawn = ground_go(caster, at);
         spawn.shape.targeting_kit = KIT;
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays(HashMap::from([(
                 spawn.spell_id,
                 SpellDisplay {
@@ -5290,7 +5290,7 @@ mod tests {
                     ..Default::default()
                 },
             )])),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let spell_id = spawn.spell_id;
         app.world_mut().write_message(spawn);
@@ -5438,7 +5438,7 @@ speedAbs = 48"
             HashMap::from([(77, VisualStages::default())]),
             HashMap::new(),
         )));
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays(HashMap::from([(
                 133,
                 SpellDisplay {
@@ -5446,7 +5446,7 @@ speedAbs = 48"
                     ..Default::default()
                 },
             )])),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         app
     }
@@ -5545,7 +5545,7 @@ speedAbs = 48"
         assert_eq!(words, vec![(b, 3)]);
 
         app.world_mut()
-            .resource_mut::<crate::windows::action::Spells>()
+            .resource_mut::<crate::frames::action::Spells>()
             .catalog = benilla_formats::SpellCatalog::from_displays(HashMap::new());
         app.world_mut().write_message(located(caster, at, units));
         let (_, _, words) = fly_out(&mut app);

@@ -75,8 +75,18 @@ fn insert_char(lua: &Lua, h: FrameHandle, c: char) {
     }
 }
 
-/// A named key: only Enter, Escape and Tab act, and a focused box consumes every key.
+/// The one key a focused box declines: its key-down returns unconsumed for code `0x212` before it
+/// flushes or takes the focus (`0x96777d`), so the frames behind it get PRINTSCREEN.
+pub(super) fn declines_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("PRINTSCREEN")
+}
+
+/// A named key: only Enter, Escape and Tab act, and a focused box consumes every key but
+/// [`declines_key`]'s.
 pub(super) fn key_input(lua: &Lua, key: &str) -> bool {
+    if declines_key(key) {
+        return false;
+    }
     let Some(h) = route(lua) else {
         return false;
     };

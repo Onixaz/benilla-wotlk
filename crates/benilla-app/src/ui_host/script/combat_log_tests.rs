@@ -5,7 +5,7 @@ use benilla_ui::script::{
     Damage, Drain, Heal, Miss, MissType, UiScript,
 };
 
-use crate::host::local_state::test_env::ENV_LOCK;
+use crate::runtime::local_state::test_env::ENV_LOCK;
 
 const ME: u64 = 0x3ee;
 const MOB: u64 = 0xf130_0000_060c_281e;

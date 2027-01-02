@@ -1025,7 +1025,7 @@ fn ctrl_and_shift_on_a_vendor_row_take_the_modified_click_and_never_buy() {
                 num_available: -1,
                 item_id: 159,
                 stats: None,
-                // As `windows::merchant` builds it from the row's item template.
+                // As `frames::merchant` builds it from the row's item template.
                 link: Some(WATER_LINK.into()),
                 max_stack: Some(1),
                 extended_cost: None,

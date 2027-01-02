@@ -16,9 +16,9 @@ use benilla_protocol::messages::{ItemSpellEntry, ItemUseSpell, ObjectType};
 use benilla_protocol::{ItemInfo, ObjectFields};
 use benilla_ui::script::UiScript;
 
+use crate::frames::action::Spells;
 use crate::items::{Enchants, Items};
 use crate::spell::Cooldowns;
-use crate::windows::action::Spells;
 use benilla_session::net::{Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 /// Our player.
@@ -151,7 +151,7 @@ impl Rig {
             .init_resource::<GuidIndex>()
             .init_resource::<crate::units::names::NameCache>()
             .init_resource::<Cooldowns>()
-            .init_resource::<crate::windows::inspect::InspectGuid>()
+            .init_resource::<crate::frames::inspect::InspectGuid>()
             .init_resource::<crate::target::Selection>()
             .insert_resource(spells)
             .insert_resource(Enchants(enchants, GemPropertiesCatalog::default()))
@@ -197,14 +197,14 @@ impl Rig {
     /// The pending-bind tables that a move or an equip step reads, for the tests that place items.
     pub(super) fn ready_moves(&mut self) {
         self.app
-            .init_resource::<crate::windows::bind_confirm::PendingEquips>()
-            .init_resource::<crate::windows::bind_confirm::PendingBindOnUse>();
+            .init_resource::<crate::frames::bind_confirm::PendingEquips>()
+            .init_resource::<crate::frames::bind_confirm::PendingBindOnUse>();
     }
 
     /// A banker set, as the bank window's open sets it (`0xbeb9a0`).
     pub(super) fn open_bank(&mut self) {
         self.app
-            .insert_non_send_resource(crate::windows::bank::BankOpen { banker: Some(0x30) });
+            .insert_non_send_resource(crate::frames::bank::BankOpen { banker: Some(0x30) });
     }
 
     fn target(&mut self, guid: u64) {
@@ -228,7 +228,7 @@ impl Rig {
     fn inspect(&mut self, guid: u64) {
         self.app
             .world_mut()
-            .resource_mut::<crate::windows::inspect::InspectGuid>()
+            .resource_mut::<crate::frames::inspect::InspectGuid>()
             .set(guid);
     }
 
@@ -550,7 +550,7 @@ fn a_bank_slot_reads_only_with_the_bank_open() {
     rig.arm(SPELL);
     assert_eq!(rig.read("'player', 40"), (3, 0.0, 0), "bank closed");
     rig.app
-        .insert_non_send_resource(crate::windows::bank::BankOpen { banker: Some(0x30) });
+        .insert_non_send_resource(crate::frames::bank::BankOpen { banker: Some(0x30) });
     assert_eq!(rig.read("'player', 40"), (3, 30.0, 1), "bank open");
 }
 

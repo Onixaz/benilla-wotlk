@@ -5,9 +5,9 @@ use benilla_assets::MapCatalogRes;
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
+use crate::frames::party::GroupState;
+use crate::frames::transfer::MapDifficulties;
 use crate::game_world::go_templates::GameObjectTemplates;
-use crate::windows::party::GroupState;
-use crate::windows::transfer::MapDifficulties;
 use benilla_session::net::Guid;
 use benilla_world::world_map::CurrentMap;
 use benilla_world::world_unit::ObjectHidden;

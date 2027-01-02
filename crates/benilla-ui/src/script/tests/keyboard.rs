@@ -417,3 +417,35 @@ fn a_template_enables_only_its_own_keyboard_event() {
     assert!(s.key_input("K"));
     assert!(!s.char_input("k"));
 }
+
+/// A focused box declines PRINTSCREEN (`0x96777d`), so the glue screen's `OnKeyDown` behind its
+/// autofocused account box hears it; every other key stays the box's.
+#[test]
+fn a_focused_box_declines_print_screen() {
+    let mut s = script();
+    s.run(
+        r#"
+        seen = ""
+        local f = CreateFrame("Frame")
+        f:EnableKeyboard(true)
+        f:SetScript("OnKeyDown", function(_, key) seen = seen .. key .. ";" end)
+        box = CreateFrame("EditBox", nil, f)
+        box:SetFocus()
+    "#,
+    )
+    .unwrap();
+    for key in ["K", "ENTER"] {
+        assert!(s.key_input(key), "{key}");
+    }
+    assert!(!s.frame_key_input("BACKSPACE"));
+    assert_eq!(s.eval::<String>("return seen").unwrap(), "");
+    assert!(s.frame_key_input("PRINTSCREEN"));
+    assert!(s.key_input("PRINTSCREEN"));
+    assert_eq!(
+        s.eval::<String>("return seen").unwrap(),
+        "PRINTSCREEN;PRINTSCREEN;"
+    );
+    assert!(s
+        .eval::<bool>("return box:HasFocus() and true or false")
+        .unwrap());
+}

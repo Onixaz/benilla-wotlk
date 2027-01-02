@@ -158,6 +158,7 @@ fn starting_pants_decode_whole() {
             scaling_stat_distribution: 0,
             scaling_stat_value: 0,
             armor_damage_modifier: 0.0,
+            holiday: 0,
         }))
     );
 }
@@ -251,4 +252,13 @@ fn the_scaling_fields_decode_after_the_stat_run() {
     assert_eq!(info.scaling_stat_distribution, 5);
     assert_eq!(info.scaling_stat_value, 0x101);
     assert_eq!(info.armor, 2, "the fields after them still line up");
+}
+
+#[test]
+fn the_holiday_id_is_the_last_word() {
+    let mut body = hx(PANTS);
+    let at = body.len() - 4;
+    body[at..].copy_from_slice(&372u32.to_le_bytes());
+    let (_, info) = parse_wotlk(&body);
+    assert_eq!(info.expect("a template").holiday, 372);
 }

@@ -250,9 +250,12 @@ fn in_rig_subtree(parents: &[i16], mut bone: usize, root: usize) -> bool {
 
 /// Step every live player's clocks (freeze shift, outgoing expiration, vehicle key-bone ride
 /// resume) even on rigs without a [`RigPose`] or parked rigs (`0x82f0f0`).
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub fn step_anim_players(
     clock: Res<AnimClock>,
-    mut players: Query<(&mut AnimPlayer, Option<&ModelAnimations>)>,
+    // A model frame's scene that stands gets no time advance (`0x81c9c0` is its frame's update
+    // alone, `0x960313`), until [`super::resume_scene`] moves its clocks on.
+    mut players: Query<(&mut AnimPlayer, Option<&ModelAnimations>), Without<super::SceneStopped>>,
 ) {
     let now_ms = clock.now_ms;
     players.par_iter_mut().for_each(|(mut player, anims)| {
@@ -265,17 +268,32 @@ pub fn step_anim_players(
 }
 
 /// Pose every live rig from its [`AnimPlayer`] and [`PoseSource`] (`0x82f0f0`).
+///
+/// A rig of a model frame's standing scene poses at the time its scene stood
+/// ([`super::SceneStopped`]): 12340 poses a frame's models at their scene's time, which stands
+/// while the frame is hidden and is zero in a round portrait (`0x6196bb`, never advanced).
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub fn evaluate_rig_poses(
     clock: Res<AnimClock>,
-    mut rigs: Query<(&AnimPlayer, &ModelAnimations, &mut RigPose), Without<AnimParked>>,
+    mut rigs: Query<
+        (
+            &AnimPlayer,
+            &ModelAnimations,
+            &mut RigPose,
+            Option<&super::SceneStopped>,
+        ),
+        Without<AnimParked>,
+    >,
 ) {
     let now_ms = clock.now_ms;
-    rigs.par_iter_mut().for_each(|(player, anims, mut rig)| {
-        if rig.unlinked {
-            return;
-        }
-        pose_one(player, anims, now_ms, &mut rig);
-    });
+    rigs.par_iter_mut()
+        .for_each(|(player, anims, mut rig, stopped)| {
+            if rig.unlinked {
+                return;
+            }
+            let at = stopped.map_or(now_ms, super::SceneStopped::since_ms);
+            pose_one(player, anims, at, &mut rig);
+        });
 }
 
 /// Pose one rig from its [`AnimPlayer`] at `now_ms` (`0x82f0f0`, `0x828680`).
@@ -541,6 +559,81 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    /// A rig of a standing frame scene poses at the time its scene stood, the world's at the
+    /// world's time: 12340 poses a frame's models at their scene's time (`0x832260` reads it),
+    /// which stands while the frame is hidden and is zero in a round portrait (`0x6196bb`).
+    #[test]
+    fn a_standing_scenes_rig_poses_at_the_time_it_stood() {
+        let mut ramp = benilla_assets::PoseClip::default();
+        ramp.push(benilla_assets::PoseBone {
+            bone: 0,
+            translation: benilla_assets::PoseTrack::new(&[
+                (0.0, Vec3::ZERO),
+                (2.0, Vec3::new(20.0, 0.0, 0.0)),
+            ]),
+            rotation: benilla_assets::PoseTrack::default(),
+            scale: benilla_assets::PoseTrack::default(),
+        });
+        let mut clip = crate::rig_anim::scene_stop_test_clip(2.0);
+        clip.seq_index = 0;
+        let anims = ModelAnimations {
+            clips: vec![clip],
+            pose: std::sync::Arc::new(benilla_assets::PoseSource {
+                clips: vec![ramp],
+                bone_parents: vec![-1],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut player = AnimPlayer::default();
+        player.arm_bone(
+            0,
+            0,
+            &anims.clips[0],
+            crate::rig_anim::ArmParams::default(),
+            &AnimClock::at(10_000),
+        );
+        let mut app = App::new();
+        app.insert_resource(AnimClock::at(15_000))
+            .add_systems(Update, evaluate_rig_poses);
+        let sk = skeleton(&[-1]);
+        let standing = app
+            .world_mut()
+            .spawn((
+                anims.clone(),
+                player.clone(),
+                RigPose::new(Entity::PLACEHOLDER, &sk),
+                crate::rig_anim::SceneStopped::at(std::time::Duration::from_millis(11_300)),
+            ))
+            .id();
+        let running = app
+            .world_mut()
+            .spawn((
+                anims.clone(),
+                player.clone(),
+                RigPose::new(Entity::PLACEHOLDER, &sk),
+            ))
+            .id();
+        app.update();
+        let x = |e: Entity| {
+            app.world().get::<RigPose>(e).unwrap().locals[0]
+                .translation
+                .x
+        };
+        // Armed outside the walk, the sequence starts at 10,001 (`0x826bde`): the standing rig
+        // is 1,299 ms in at 11,300, the running one 4,999 ms in at 15,000, 999 ms into its pass.
+        assert!(
+            (x(standing) - 12.99).abs() < 1e-3,
+            "1.299 s in: {}",
+            x(standing)
+        );
+        assert!(
+            (x(running) - 9.99).abs() < 1e-3,
+            "the world's 4.999 s, 0.999 s into its pass: {}",
+            x(running)
+        );
     }
 
     /// Two-slot smoothstep blend on bone 0 interpolates between current and outgoing poses with

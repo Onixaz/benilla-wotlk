@@ -18,15 +18,10 @@ use mlua::{Lua, MultiValue, Table, Value};
 
 use super::binding_abi::IntCast;
 use super::object::frame_handle_of;
+use super::palette::{GOLD, GRAY, GREEN, RED, WHITE};
 use super::tooltip::{append_line, clear_content, fire_cleared, tip_mut};
 use super::{Model, TrainerTooltip};
 use crate::widget::FrameHandle;
-
-const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-/// The rank column's gray, `0xff808080`.
-const GRAY: [f32; 4] = [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0];
-/// The description gold, `0xffffd200`.
-const GOLD: [f32; 4] = [1.0, 210.0 / 255.0, 0.0, 1.0];
 
 /// One spell's tooltip, every string resolved by the app.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -193,11 +188,6 @@ pub(super) enum TalentHint {
     RemovePreview,
 }
 
-/// The talent learn hint's green, `0xff00ff00`.
-const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
-/// The unmet-requirement red, `0xffff2020` (the item builder's red).
-const RED: [f32; 4] = [1.0, 32.0 / 255.0, 32.0 / 255.0, 1.0];
-
 /// The spell builder's options; `Default` is the plain spell hover.
 #[derive(Clone, Copy, Default)]
 pub(super) struct SpellRenderOpts {
@@ -261,13 +251,14 @@ fn set_action_item(
     slot: u32,
     item_id: u32,
     held: bool,
+    macro_item: bool,
 ) -> mlua::Result<bool> {
     let cooldown_ms = if held {
         action_cooldown_ms(lua, slot)
     } else {
         0
     };
-    super::tooltip_item::render_action_item(lua, this, item_id, cooldown_ms)?;
+    super::tooltip_item::render_action_item(lua, this, item_id, cooldown_ms, macro_item)?;
     Ok(cooldown_ms > 0)
 }
 
@@ -559,7 +550,7 @@ fn set_action_macro(lua: &Lua, this: &Table, slot: u32, index: u32) -> mlua::Res
             let model = crate::script::model_mut_of(lua);
             super::item_search::holds(&model, shown.item, false)
         };
-        return Ok(set_action_item(lua, this, slot, shown.item, held)? || shown.dynamic);
+        return Ok(set_action_item(lua, this, slot, shown.item, held, true)? || shown.dynamic);
     }
     if let Ok(spell_id @ 1..) = u32::try_from(shown.spell) {
         return Ok(set_action_spell(lua, this, slot, spell_id)? || shown.dynamic);
@@ -960,7 +951,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                             .is_some_and(|t| t.inventory_type != 0);
                         super::item_search::holds(&model, a.action, equippable)
                     };
-                    set_action_item(lua, &this, slot, a.action, held)?
+                    set_action_item(lua, &this, slot, a.action, held, false)?
                 }
                 0x40 => set_action_macro(lua, &this, slot, a.action)?,
                 // A pet-action slot (`0x631000`'s pet leg): the pet bar's spell at the slot's
@@ -1007,11 +998,9 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "SetTrainerService",
         lua.create_function(|lua, (this, index): (Table, Value)| {
             const INVALID: &str = "Invalid trainer service in SetTrainerService(index)";
-            let index = match index {
-                Value::Integer(i) => i,
-                Value::Number(n) => n as i64,
-                _ => return Err(mlua::Error::runtime(INVALID)),
-            };
+            // `lua_isnumber` (`0x62e935`), so a numeric string is its number, then `_ftol2`
+            // (`0x62e94d`).
+            let index = i64::from(super::binding_abi::ftol_arg(lua, index, INVALID)?);
             let Some(subject) = super::trainer::service_tooltip(lua, index) else {
                 return Err(mlua::Error::runtime(INVALID));
             };
