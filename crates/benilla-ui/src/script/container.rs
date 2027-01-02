@@ -1011,7 +1011,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // GetContainerItemID(bag, slot) (`0x5d7d00`): the entry, or no value for an empty
-    // or unresolved slot.
+    // or unresolved slot (it returns 0 values, not a nil: `0x5d7d7d`).
     lua.globals().set(
         "GetContainerItemID",
         lua.create_function(|lua, (bag, slot): (Value, Value)| {
@@ -1425,6 +1425,38 @@ mod tests {
             .unwrap());
         assert!(s
             .eval::<bool>("return GetContainerItemInfo(0, 2) == nil")
+            .unwrap());
+    }
+
+    /// `GetContainerItemID` (`0x5d7d00`) pushes the entry and returns 1 value only when the slot
+    /// resolves (`0x5d7380`) to an item object (`0x754390`); any other slot returns 0 values, not
+    /// a nil, so `tostring` of it raises.
+    #[test]
+    fn getcontaineritemid_gives_12340s_no_value_for_an_empty_slot() {
+        let mut s = UiScript::new().unwrap();
+        s.set_container(0, Some(backpack()));
+        for (args, n) in [
+            ("0, 1", 1),
+            ("0, 4", 1),
+            ("0, 2", 0),
+            ("0, 3", 0),
+            ("0, 99", 0),
+            ("7, 1", 0),
+            ("0, 2^32 + 1", 0),
+        ] {
+            assert_eq!(
+                s.eval::<i64>(&format!("return select('#', GetContainerItemID({args}))"))
+                    .unwrap(),
+                n,
+                "GetContainerItemID({args})"
+            );
+        }
+        assert_eq!(
+            s.eval::<i64>("return GetContainerItemID(0, 1)").unwrap(),
+            117
+        );
+        assert!(s
+            .eval::<bool>("return not pcall(tostring, GetContainerItemID(0, 2))")
             .unwrap());
     }
 
