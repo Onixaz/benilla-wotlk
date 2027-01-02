@@ -93,8 +93,7 @@ pub(super) fn install_tooltip_method(lua: &Lua, m: &mlua::Table) -> mlua::Result
             };
             super::tooltip::clear_content(&mut super::model_mut_of(lua), h);
             super::tooltip::fire_cleared(lua, h);
-            let white = [1.0, 1.0, 1.0, 1.0];
-            let gold = [1.0, 210.0 / 255.0, 0.0, 1.0];
+            let (white, gold) = (super::palette::WHITE, super::palette::GOLD);
             super::tooltip::append_line(
                 lua,
                 &this,

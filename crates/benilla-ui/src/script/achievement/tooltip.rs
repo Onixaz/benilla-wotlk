@@ -5,15 +5,13 @@
 use mlua::{Lua, Table};
 
 use crate::script::object::{frame_handle_of, frame_wrapper};
+use crate::script::palette::{GOLD, GREEN, SKILL_COLOURS, WHITE};
 use crate::script::tooltip::{append_line, clear_content, fire_cleared, hide_tooltip, set_shown};
 use crate::strings::{fill, global, Arg};
 
-const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-const GOLD: [f32; 4] = [1.0, 210.0 / 255.0, 0.0, 1.0];
-const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 /// The reference's skill colours 1 and 0: a met and an unmet criterion.
-const MET: [f32; 4] = [64.0 / 255.0, 192.0 / 255.0, 64.0 / 255.0, 1.0];
-const UNMET: [f32; 4] = [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0];
+const MET: [f32; 4] = SKILL_COLOURS[1];
+const UNMET: [f32; 4] = SKILL_COLOURS[0];
 
 /// The fields after `achievement:` (`0x62de20`-`0x62df63`): id, owner guid in hex, completed,
 /// month, day and year as written, and four criteria words; a missing field is 0.
