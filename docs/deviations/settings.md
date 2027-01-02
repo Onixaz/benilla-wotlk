@@ -35,4 +35,4 @@ drifts.
 | What | 12340 | benilla |
 |---|---|---|
 | The agreement screens (`crates/benilla-app/src/glue/glue_mgr.rs`) | are shown until accepted | are skipped. The CVars that record an acceptance are left alone |
-| The view distance, `farclip` (`crates/benilla-app/src/runtime/cvars/table.rs`) | is 777 on a processor it reads as faster than 1.5 GHz and 450 on any other (`0x76ba67`-`0x76ba96`). It misreads many newer ones as slow | is 777 on all, and the speed is not measured. A distance the player sets is kept in both |
+| The view distance, `farclip` (`crates/benilla-app/src/runtime/cvars/table.rs`) | is 777 on a processor it reads as faster than 1.5 GHz and 450 on any other (`0x76ba67`-`0x76ba96`). It can take a new one for slow | is 777 on all, and the speed is not measured. A distance the player sets is kept in both |
