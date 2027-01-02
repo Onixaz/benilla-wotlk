@@ -411,19 +411,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // ── colour, and the alpha that is its fourth channel ────────────────────────────────────
-    // Shape C on r, g, b (`SetTextColor`): nil or a non-number is 0, never a raise.
+    // `SetTextColor` (`0x4a4500`): the colour read `0x960420` ([`super::binding_abi::colour_rgba`]), so
+    // nil or a non-number is 0, never a raise, and each channel is clamped.
     m.set(
         "SetTextColor",
         lua.create_function(
-            |lua, (this, r, g, b, a): (Table, Value, Value, Value, Option<f32>)| {
-                let (r, g, b) = (
-                    super::binding_abi::as_f32(&r),
-                    super::binding_abi::as_f32(&g),
-                    super::binding_abi::as_f32(&b),
-                );
+            |lua, (this, r, g, b, a): (Table, Value, Value, Value, Value)| {
+                // Missing alpha defaults to 1.0, not the previous alpha.
+                let c = super::binding_abi::colour_rgba(lua, &r, &g, &b, &a);
                 edit(lua, &this, |fo| {
-                    // Missing alpha defaults to 1.0 (`0x4a3c50`), not the previous alpha.
-                    fo.color = Some([r, g, b, a.unwrap_or(1.0)]);
+                    fo.color = Some(c);
                 })
             },
         )?,
@@ -455,19 +452,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "SetShadowColor",
         lua.create_function(
-            // Shape C on r, g, b (`Font:SetShadowColor`): never raises.
-            |lua, (this, r, g, b, a): (Table, Value, Value, Value, Option<f32>)| {
-                let (r, g, b) = (
-                    crate::script::binding_abi::as_f32(&r),
-                    crate::script::binding_abi::as_f32(&g),
-                    crate::script::binding_abi::as_f32(&b),
-                );
+            // `Font:SetShadowColor` (`0x4a45e0`): the colour read `0x960420`, never raises.
+            |lua, (this, r, g, b, a): (Table, Value, Value, Value, Value)| {
+                let color = super::binding_abi::colour_rgba(lua, &r, &g, &b, &a);
                 edit(lua, &this, |fo| {
                     let offset = fo.shadow.map_or([0.0, 0.0], |s| s.offset);
-                    fo.shadow = Some(FontShadow {
-                        offset,
-                        color: [r, g, b, a.unwrap_or(1.0)],
-                    });
+                    fo.shadow = Some(FontShadow { offset, color });
                 })
             },
         )?,
