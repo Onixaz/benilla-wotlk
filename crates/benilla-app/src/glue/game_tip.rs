@@ -235,7 +235,7 @@ pub(crate) struct GameTipPlugin;
 /// The tip CVars' change callback. A hand-edited cursor lands verbatim; [`raise`] clamps it, as the
 /// reference does.
 pub(crate) fn on_cvar(
-    ev: On<crate::host::cvars::CvarChanged>,
+    ev: On<crate::runtime::cvars::CvarChanged>,
     mut setting: ResMut<GameTipSetting>,
 ) {
     match ev.key().as_str() {
@@ -292,7 +292,7 @@ pub(crate) fn pick_for_entry(world: &mut World) {
     if let Some(mut setting) = world.get_resource_mut::<GameTipSetting>() {
         setting.next = i64::from(next);
     }
-    if let Some(mut cvars) = world.get_resource_mut::<crate::host::cvars::Cvars>() {
+    if let Some(mut cvars) = world.get_resource_mut::<crate::runtime::cvars::Cvars>() {
         cvars.set("gameTip", &next.to_string());
     }
 }
@@ -505,7 +505,7 @@ mod tests {
     fn the_entry_picks_its_tip_and_moves_the_cursor_inside_the_call() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
-        app.init_resource::<crate::host::cvars::Cvars>();
+        app.init_resource::<crate::runtime::cvars::Cvars>();
         app.init_resource::<GameTipSetting>();
         app.insert_resource(tips(&["|cffffd100Tip:|r Talk to the innkeeper.\r\n"]));
         app.init_resource::<crate::glue::loading_screen::LoadingScreen>();
@@ -528,7 +528,7 @@ mod tests {
         assert_eq!(app.world().resource::<GameTipSetting>().next, 1);
         assert_eq!(
             app.world()
-                .resource::<crate::host::cvars::Cvars>()
+                .resource::<crate::runtime::cvars::Cvars>()
                 .get("gameTip"),
             Some("1")
         );

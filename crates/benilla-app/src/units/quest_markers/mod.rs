@@ -38,9 +38,9 @@ use bevy::prelude::*;
 use benilla_assets::{BillboardInfo, M2Model};
 use benilla_formats::BoneScaleAnim;
 
+use crate::frames::quest::QuestStatuses;
 use crate::units::entities::BoneAttach;
 use crate::units::nameplates::Nameplates;
-use crate::windows::quest::QuestStatuses;
 use benilla_assets::m2_url;
 use benilla_assets::WorldAssets;
 use benilla_session::net::GuidIndex;
@@ -169,7 +169,7 @@ fn despawn_marker(commands: &mut Commands, roots: &Query<&QuestMarkerRoot>, root
 
 /// Spawns, swaps and despawns marker roots to match two sources for the one overhead slot: the
 /// questgiver status, and the flight master's green `!` while its node is unknown
-/// ([`crate::windows::taxi::FlightMasterStatus`]).
+/// ([`crate::frames::taxi::FlightMasterStatus`]).
 ///
 /// Deviation: a quest marker outranks the green, where the reference's two handlers race
 /// last-write-wins on the slot, because a fixed order is deterministic; the two meet only on a
@@ -179,7 +179,7 @@ fn sync_markers(
     quest: Res<QuestStatuses>,
     fm_status: Query<(
         &benilla_session::net::Guid,
-        &crate::windows::taxi::FlightMasterStatus,
+        &crate::frames::taxi::FlightMasterStatus,
     )>,
     index: Res<GuidIndex>,
     asset_server: Res<AssetServer>,
@@ -189,7 +189,7 @@ fn sync_markers(
     anchors: Query<&BoneAttach>,
     mounts: Query<(), With<crate::units::entities::mount::MountChild>>,
     mut live: Local<HashMap<u64, MarkerInst>>,
-    trivial: Option<Res<crate::windows::quest::TrivialQuestTracking>>,
+    trivial: Option<Res<crate::frames::quest::TrivialQuestTracking>>,
 ) {
     if assets.is_none() {
         return; // no client data: nothing could build
@@ -664,7 +664,7 @@ impl Plugin for QuestMarkersPlugin {
                 // `"questnpc"`.
                 query_statuses
                     .in_set(crate::game_loop::NetStep::Handlers)
-                    .before(crate::windows::unit::UnitFeed),
+                    .before(crate::frames::unit::UnitFeed),
                 // After the UI's calls land, as the booths: the markers draw what the tick read, in
                 // the objects' display (`0x4d4b30` at `0x4faa74`).
                 (

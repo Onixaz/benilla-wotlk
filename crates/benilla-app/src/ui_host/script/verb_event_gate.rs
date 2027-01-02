@@ -58,13 +58,13 @@ const ELSEWHERE: &[(&str, &str, &str)] = &[
     (
         "SetRaidTarget",
         "RAID_TARGET_UPDATE",
-        "benilla-app/src/windows/party/feed.rs",
+        "benilla-app/src/frames/party/feed.rs",
     ),
     // The item drain runs the use: a glyph fires the event ahead of it (`0x5d8ad3`).
     (
         "UseContainerItem",
         "USE_GLYPH",
-        "benilla-app/src/windows/items/drain.rs",
+        "benilla-app/src/frames/items/drain.rs",
     ),
 ];
 

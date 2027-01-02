@@ -7,7 +7,7 @@
 //! retry; the stock screen shows it ([`crate::ui_host::script::glue_mgr`]).
 //!
 //! A lost session is over, as in `GlueParent.lua`: `DISCONNECTED_FROM_SERVER` returns to login.
-//! Only an unattended run ([`crate::run_mode::unattended`]) reconnects, because a client that
+//! Only an unattended run ([`crate::runtime::run_mode::unattended`]) reconnects, because a client that
 //! re-authenticates takes the account back from whoever displaced it.
 
 use std::sync::atomic::Ordering;
@@ -228,7 +228,7 @@ fn drive_policy(
         // A login kicks whoever holds the account, so the automated path logs in only as an
         // account the checkout declares (`.probe-identity`) and no other run on this machine
         // holds; a typed login is not gated.
-        if let Some(decision) = crate::run_mode::fast_path() {
+        if let Some(decision) = crate::runtime::run_mode::fast_path() {
             match decision {
                 Ok(fast) => {
                     let entry = fast
@@ -245,7 +245,7 @@ fn drive_policy(
                 Err(why) => {
                     error!("login: REFUSING the env fast path — {why}");
                     // The refusal is deterministic, so the run can never get past this screen.
-                    if crate::run_mode::fatal_when_driverless(
+                    if crate::runtime::run_mode::fatal_when_driverless(
                         "the account guard refused the only credentials this run has",
                     ) {
                         exit.write(AppExit::error());
@@ -275,7 +275,7 @@ fn drive_policy(
             warn!("login: {}", msg.reason);
             attempt.intent.clear();
             if may_end_the_run
-                && crate::run_mode::fatal_when_driverless(&format!(
+                && crate::runtime::run_mode::fatal_when_driverless(&format!(
                     "terminal login failure with nobody at the keyboard ({})",
                     msg.reason
                 ))
@@ -291,7 +291,7 @@ fn drive_policy(
                 warn!("login: refused ({refusal:?}, {byte:#04x}) — {}", msg.reason);
                 attempt.intent.clear();
                 if may_end_the_run
-                    && crate::run_mode::fatal_when_driverless(&format!(
+                    && crate::runtime::run_mode::fatal_when_driverless(&format!(
                         "refused ({refusal:?}, {byte:#04x}) and no resubmit can change it"
                     ))
                 {
@@ -661,17 +661,17 @@ mod tests {
     /// a run that declares `WOW_UNATTENDED` does.
     #[test]
     fn a_typed_password_refusal_never_exits() {
-        let _lock = crate::host::local_state::test_env::ENV_LOCK.lock();
+        let _lock = crate::runtime::local_state::test_env::ENV_LOCK.lock();
 
         // A person's own launch line (as `.cargo/config.toml`'s example), declaring nobody absent.
-        let _user = crate::host::local_state::test_env::EnvGuard::set("WOW_USER", "player");
-        let _pass = crate::host::local_state::test_env::EnvGuard::set("WOW_PASS", "secret");
-        let _char = crate::host::local_state::test_env::EnvGuard::set("WOW_CHAR", "Hero");
-        let _decl = crate::host::local_state::test_env::EnvGuard::unset("WOW_UNATTENDED");
-        let _cap = crate::host::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
-        let _rig = crate::host::local_state::test_env::EnvGuard::unset("WOW_RIG");
+        let _user = crate::runtime::local_state::test_env::EnvGuard::set("WOW_USER", "player");
+        let _pass = crate::runtime::local_state::test_env::EnvGuard::set("WOW_PASS", "secret");
+        let _char = crate::runtime::local_state::test_env::EnvGuard::set("WOW_CHAR", "Hero");
+        let _decl = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_UNATTENDED");
+        let _cap = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_CAPTURE");
+        let _rig = crate::runtime::local_state::test_env::EnvGuard::unset("WOW_RIG");
         assert!(
-            crate::run_mode::env_login() && !crate::run_mode::unattended(),
+            crate::runtime::run_mode::env_login() && !crate::runtime::run_mode::unattended(),
             "the fixture must be a player's env: credentials, nobody declared away",
         );
         assert!(
@@ -680,7 +680,7 @@ mod tests {
         );
 
         // A run that declares itself driverless.
-        let _decl = crate::host::local_state::test_env::EnvGuard::set("WOW_UNATTENDED", "1");
+        let _decl = crate::runtime::local_state::test_env::EnvGuard::set("WOW_UNATTENDED", "1");
         assert!(
             refusal_exits(false),
             "an attempt nobody typed, in a run nobody is in, still exits non-zero",

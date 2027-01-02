@@ -401,13 +401,18 @@ fn log_grunt_state(state: i32, result: i32) {
         .ok()
         .and_then(|i| LOGIN_RESULT_KEYS.get(i).copied())
         .unwrap_or("UNKNOWN");
-    crate::host::client_logs::log_grunt(state_key, result_key, "");
+    crate::runtime::client_logs::log_grunt(state_key, result_key, "");
 }
 
 impl Operation {
     fn begin(kind: OpKind, status: u8) -> Self {
         let code = log_status_code(status);
-        crate::host::client_logs::log_client_connection("Initiating", kind.log_name(), &code, "");
+        crate::runtime::client_logs::log_client_connection(
+            "Initiating",
+            kind.log_name(),
+            &code,
+            "",
+        );
         Operation {
             kind,
             status,
@@ -421,7 +426,7 @@ impl Operation {
         self.ok = ok;
         self.done = true;
         let code = log_status_code(status);
-        crate::host::client_logs::log_client_connection(
+        crate::runtime::client_logs::log_client_connection(
             "Completed",
             self.kind.log_name(),
             &code,
@@ -1018,7 +1023,7 @@ impl GlueMgr {
         if !self.scripted_read {
             self.scripted_read = true;
             // A rig picks its own body, which it may have to create first (`capture::probe_rig`).
-            self.scripted_pick = crate::run_mode::fast_path_character()
+            self.scripted_pick = crate::runtime::run_mode::fast_path_character()
                 .filter(|name| !name.is_empty() && std::env::var_os("WOW_RIG").is_none());
         }
         self.stage(s, tables);
@@ -1685,17 +1690,17 @@ pub(crate) fn on_char_service(In(ev): In<benilla_protocol::SessionEvent>, world:
 /// A renamed character's local state moves with it (`0x4e2870`): its
 /// `WTF\Account\<ACCOUNT>\<Realm>\<Name>` folder and the realm-less `WTF\Account\<ACCOUNT>\<Name>`.
 fn move_character_state(realm: Option<&RealmInfo>, old: &str, new: &str) {
-    let (Some(account), Some(realm)) = (crate::host::local_state::account(), realm) else {
+    let (Some(account), Some(realm)) = (crate::runtime::local_state::account(), realm) else {
         return;
     };
     let moves = [
         (
-            crate::host::local_state::character_dir(&account, &realm.name, old),
-            crate::host::local_state::character_dir(&account, &realm.name, new),
+            crate::runtime::local_state::character_dir(&account, &realm.name, old),
+            crate::runtime::local_state::character_dir(&account, &realm.name, new),
         ),
         (
-            crate::host::local_state::character_legacy_dir(&account, old),
-            crate::host::local_state::character_legacy_dir(&account, new),
+            crate::runtime::local_state::character_legacy_dir(&account, old),
+            crate::runtime::local_state::character_legacy_dir(&account, new),
         ),
     ];
     for (from, to) in moves {
@@ -1893,7 +1898,7 @@ fn apply_request(
         GlueRequest::StatusDialogClick => mgr.status_dialog_click(logins),
         // `Config.wtf`'s `accountName` (`0x401ba7`), which `SetSavedAccountName` sets (`0x4dbec0`).
         GlueRequest::SetSavedAccountName(name) => {
-            if let Some(mut cvars) = world.get_resource_mut::<crate::host::cvars::Cvars>() {
+            if let Some(mut cvars) = world.get_resource_mut::<crate::runtime::cvars::Cvars>() {
                 cvars.set(crate::glue::login::CVAR_ACCOUNT_NAME, &name);
             }
         }
@@ -1987,7 +1992,10 @@ fn apply_request(
         }
         // `0x4dc520`: the capture's request, with the glue's callback (`0x4d8540`).
         GlueRequest::Screenshot => {
-            crate::host::screenshot::request_capture(world, crate::host::screenshot::Asker::Glue);
+            crate::runtime::screenshot::request_capture(
+                world,
+                crate::runtime::screenshot::Asker::Glue,
+            );
         }
     }
 }
@@ -2031,7 +2039,7 @@ fn enter_world_step(world: &mut World, mgr: &mut GlueMgr, s: &mut UiScript) {
             }
             // The raise (`0x4d9ecd`), ahead of this pass's paint, which leaves the glue out under it.
             crate::glue::loading_screen::raise_for_entry(world);
-            crate::host::cvars::save_config_now(world);
+            crate::runtime::cvars::save_config_now(world);
             if let Some(mut m) = world
                 .get_resource_mut::<Messages<benilla_session::char_select::WorldEntryCommitted>>()
             {
@@ -2062,10 +2070,10 @@ pub(crate) fn enter_world_at(world: &mut World, roster: Vec<Character>, row: i32
 /// verb's next read answers from (`0x4d7e49`), so the VM's row takes it before the verb returns;
 /// the VM's own row alone where no table stands.
 fn set_cvar(world: &mut World, s: &mut UiScript, name: &str, value: &str) {
-    match world.get_resource_mut::<crate::host::cvars::Cvars>() {
+    match world.get_resource_mut::<crate::runtime::cvars::Cvars>() {
         Some(mut cvars) => {
             cvars.set(name, value);
-            crate::host::cvars::after_host_step(world, s.lua());
+            crate::runtime::cvars::after_host_step(world, s.lua());
         }
         None => s.set_cvar_host(name, value),
     }
@@ -2085,11 +2093,11 @@ struct Head {
 fn head(
     mut mgr: ResMut<GlueMgr>,
     vm: Option<NonSend<UiScript>>,
-    cvars: Option<Res<crate::host::cvars::Cvars>>,
+    cvars: Option<Res<crate::runtime::cvars::Cvars>>,
     mut roster: Option<ResMut<benilla_session::char_select::Roster>>,
     realms: Option<Res<benilla_session::realm_select::Realms>>,
     create: Option<Res<crate::units::entities::CharCreate>>,
-    classes: Option<Res<crate::host::chr_classes::ChrClassTable>>,
+    classes: Option<Res<crate::runtime::chr_classes::ChrClassTable>>,
     state: Option<Res<State<benilla_session::char_select::ClientState>>>,
     addon_reply: Option<Res<benilla_session::net::AddonInfoReply>>,
     factions: Option<Res<crate::target::ring::Factions>>,
@@ -2561,7 +2569,7 @@ fn fire(world: &mut World, vm: &UiScript, out: Outgoing) {
                 .get_resource::<crate::units::entities::CharCreate>()
                 .map(|c| &c.0),
             classes: world
-                .get_resource::<crate::host::chr_classes::ChrClassTable>()
+                .get_resource::<crate::runtime::chr_classes::ChrClassTable>()
                 .map(|c| &c.0),
             creatures: world.get_resource::<crate::units::entities::Creatures>(),
         };
@@ -2725,14 +2733,14 @@ pub(super) fn seat_glue_vm(world: &mut World, script: &mut UiScript) {
     let tables = CreateTables {
         create: create.map(|c| &c.0),
         classes: world
-            .get_resource::<crate::host::chr_classes::ChrClassTable>()
+            .get_resource::<crate::runtime::chr_classes::ChrClassTable>()
             .map(|c| &c.0),
         factions: world
             .get_resource::<crate::target::ring::Factions>()
             .map(|f| f.catalog()),
     };
     let saved = world
-        .get_resource::<crate::host::cvars::Cvars>()
+        .get_resource::<crate::runtime::cvars::Cvars>()
         .and_then(|c| {
             c.get(crate::glue::login::CVAR_ACCOUNT_NAME)
                 .map(str::to_string)

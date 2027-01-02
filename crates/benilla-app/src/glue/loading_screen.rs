@@ -889,7 +889,7 @@ pub(crate) fn drive_loading_screen(
     // Real time: a load's long frames count in full, whatever the paced clock does.
     time: Res<Time<Real>>,
     // The cover holds until the warm pass has compiled its pipelines.
-    warm: Res<crate::host::pipe_warm::WarmPass>,
+    warm: Res<crate::runtime::pipe_warm::WarmPass>,
     // The world-entry UI load runs behind this cover; the reference's reveal always has the UI up.
     // Its progress fills the bar's first part, and a `/reload`'s the whole bar.
     entry_ui: (

@@ -268,7 +268,7 @@ pub(super) fn zone_audio(
     world: benilla_world::world_point::WorldPoint,
     mut slots: ResMut<ZoneSoundSlots>,
     screen_effect: Res<crate::player::death::screen_effect::ActiveScreenEffect>,
-    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
+    movie: Option<Res<crate::frames::movie::MoviePlaying>>,
     ids: Option<Res<crate::game_world::area::ZoneIds>>,
 ) {
     let (Some(areas), Some(mut kits), Some(assets)) = (areas, kits, assets) else {
@@ -1041,11 +1041,11 @@ fn stop_zone_ambience(zone: &mut ZoneAudio) {
 /// group muted (all sound off, the group off or a movie playing) stops its streams before the set
 /// returns (`0x4d15e2`, `0x4d1582`).
 pub(super) fn on_enable_cvar(
-    ev: On<crate::host::cvars::CvarChanged>,
+    ev: On<crate::runtime::cvars::CvarChanged>,
     zone: Option<NonSendMut<ZoneAudio>>,
     mut slots: Option<ResMut<ZoneSoundSlots>>,
     config: Res<SoundConfig>,
-    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
+    movie: Option<Res<crate::frames::movie::MoviePlaying>>,
     time: Res<Time>,
 ) {
     let music = ev.is("Sound_EnableMusic");
@@ -1470,7 +1470,7 @@ fn play_music(
     out: Option<NonSendMut<SoundOutput>>,
     assets: Option<Res<WorldAssets>>,
     config: Option<Res<SoundConfig>>,
-    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
+    movie: Option<Res<crate::frames::movie::MoviePlaying>>,
     mut slots: Option<ResMut<ZoneSoundSlots>>,
 ) {
     let (Some(mut zone), Some(mut out), Some(config)) = (zone, out, config) else {
@@ -1642,7 +1642,7 @@ fn music_context_of(world: &World) -> zone_slots::MusicContext {
             .get_resource::<Time>()
             .map_or(0.0, |t| t.elapsed_secs_f64()),
         world.get_resource::<SoundConfig>(),
-        world.get_resource::<crate::windows::movie::MoviePlaying>(),
+        world.get_resource::<crate::frames::movie::MoviePlaying>(),
     )
 }
 
@@ -1766,7 +1766,7 @@ pub(super) fn stop_for_restart(world: &mut World) {
         .map_or(0.0, |t| t.elapsed_secs_f64());
     let cx = {
         let config = world.get_resource::<SoundConfig>();
-        let movie = world.get_resource::<crate::windows::movie::MoviePlaying>();
+        let movie = world.get_resource::<crate::frames::movie::MoviePlaying>();
         zone_slots::music_context(now, config, movie)
     };
     if let Some(mut slots) = world.get_resource_mut::<ZoneSoundSlots>() {
@@ -3118,7 +3118,7 @@ mod tests {
     }
 
     fn set(app: &mut bevy::prelude::App, name: &str, new: &str) {
-        app.world_mut().trigger(crate::host::cvars::CvarChanged {
+        app.world_mut().trigger(crate::runtime::cvars::CvarChanged {
             name: name.into(),
             old: String::new(),
             new: new.into(),

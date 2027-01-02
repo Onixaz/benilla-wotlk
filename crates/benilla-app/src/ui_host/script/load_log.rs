@@ -29,7 +29,7 @@ fn write_named(file: &str, writes: Vec<LogWrite>) {
     if writes.iter().all(|w| lines(w).is_empty()) {
         return;
     }
-    let Some(dir) = crate::host::local_state::logs_dir() else {
+    let Some(dir) = crate::runtime::local_state::logs_dir() else {
         return; // hermetic capture, or no state folder
     };
     write_under(&dir, file, writes);
@@ -54,7 +54,7 @@ fn write_under(dir: &std::path::Path, file: &str, writes: Vec<LogWrite>) {
         }
         let mut body = String::new();
         for line in &lines {
-            body.push_str(&crate::windows::chat::logging::stamp());
+            body.push_str(&crate::frames::chat::logging::stamp());
             body.push_str("  ");
             body.push_str(line);
             body.push_str("\r\n");

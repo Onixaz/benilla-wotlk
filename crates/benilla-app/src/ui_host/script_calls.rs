@@ -29,7 +29,7 @@ pub(crate) fn apply_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     // The CVar writes the step made fire and reach the mirror before the call goes on (`0x7668c0`).
     if applied {
         crate::ui_host::script::safe_world::with_world(|world| {
-            crate::host::cvars::after_host_step(world, lua);
+            crate::runtime::cvars::after_host_step(world, lua);
         });
     }
     applied
@@ -263,33 +263,30 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     use crate::ui_host::script::safe_world::with_world;
     // A CVar write, a registration and `RestartGx` act on the table inside the call (`0x514cd2` -> `0x7668c0`, `0x50ff39`, `0x4dd407`).
     if let ScriptCall::CvarSet { name, value } = call {
-        return with_world(|world| crate::host::cvars::set_in_call(world, lua, &name, &value))
+        return with_world(|world| crate::runtime::cvars::set_in_call(world, lua, &name, &value))
             .is_some();
     }
     if let ScriptCall::CvarRegister { name, default } = call {
-        return with_world(|world| crate::host::cvars::register_in_call(world, &name, &default))
+        return with_world(|world| crate::runtime::cvars::register_in_call(world, &name, &default))
             .is_some();
     }
     if let ScriptCall::RestartGx = call {
-        return with_world(|world| in_call_step(world, crate::host::video::restart_gx_now))
+        return with_world(|world| in_call_step(world, crate::runtime::video::restart_gx_now))
             .is_some();
     }
     // A bag verb's send, its lock and its raises inside the call (`0x6df890`, `0x6dfc40`, `0x5e8d30`, `0x5223cb`).
     if let ScriptCall::Bag(request) = call {
-        return with_world(|world| crate::windows::items::run_bag_request(world, request))
-            .is_some();
+        return with_world(|world| crate::frames::items::run_bag_request(world, request)).is_some();
     }
     // A loot verb acts and raises inside the call (`0x589140`, `0x589300`, `0x5893a0`, `0x523640`).
     if let ScriptCall::Loot(verb) = call {
-        return with_world(|world| {
-            in_call_step(world, |w| crate::windows::loot::run_verb(w, verb))
-        })
-        .is_some();
+        return with_world(|world| in_call_step(world, |w| crate::frames::loot::run_verb(w, verb)))
+            .is_some();
     }
     // A party verb's request: its send, store or line inside the call (`0x51ab20`, `0x51a6e0`, `0x573e10`, `0x50dc10`).
     if let ScriptCall::Party(request) = call {
         return with_world(|world| {
-            in_call_step(world, |w| crate::windows::party::run_request(w, request))
+            in_call_step(world, |w| crate::frames::party::run_request(w, request))
         })
         .is_some();
     }
@@ -297,21 +294,21 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::Social(request) = call {
         return with_world(|world| {
             in_call_step(world, |w| {
-                crate::windows::social::request::run_request(w, request)
+                crate::frames::social::request::run_request(w, request)
             })
         })
         .is_some();
     }
     // A dungeon finder verb's send inside the call (`0x5572d0`, `0x554450`, `0x558ed0`).
     if let ScriptCall::Lfg(request) = call {
-        return with_world(|world| in_call_step(world, |w| crate::windows::lfg::send(w, request)))
+        return with_world(|world| in_call_step(world, |w| crate::frames::lfg::send(w, request)))
             .is_some();
     }
     // A guild verb's send inside the call (`0x5cb810`, `0x522a20`, `0x5cb170`, `0x5cc470`).
     if let ScriptCall::Guild(request) = call {
         return with_world(|world| {
             in_call_step(world, |w| {
-                crate::windows::guild::request::run_request(w, request)
+                crate::frames::guild::request::run_request(w, request)
             })
         })
         .is_some();
@@ -321,7 +318,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     // as the challenger (`0x5cf9a9`).
     if let ScriptCall::Duel(request) = call {
         let Some(challenge) = with_world(|world| {
-            in_call_step(world, |w| crate::windows::duel::run_request(w, request))
+            in_call_step(world, |w| crate::frames::duel::run_request(w, request))
         }) else {
             return false;
         };
@@ -336,7 +333,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
                     },
                 );
             }
-            with_world(|world| crate::windows::duel::store_challenge(world, challenge.guid));
+            with_world(|world| crate::frames::duel::store_challenge(world, challenge.guid));
         }
         return true;
     }
@@ -345,7 +342,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::Battlefield(request) = call {
         return with_world(|world| {
             in_call_step(world, |w| {
-                crate::windows::battlefield::run_request(w, request)
+                crate::frames::battlefield::run_request(w, request)
             })
         })
         .is_some();
@@ -354,21 +351,20 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::ArenaTeam(request) = call {
         return with_world(|world| {
             in_call_step(world, |w| {
-                crate::windows::arena_team::run_request(w, request)
+                crate::frames::arena_team::run_request(w, request)
             })
         })
         .is_some();
     }
     // A quest verb's send inside the call (`0x5e0d19`, `0x5e4f97`, `0x58c955`, `0x5b1be7`), or the tracking load's marker state (`0x57e0e0`).
     if let ScriptCall::Quest(request) = call {
-        return with_world(|world| crate::windows::quest_log::run_request(world, request))
-            .is_some();
+        return with_world(|world| crate::frames::quest_log::run_request(world, request)).is_some();
     }
     // `FollowUnit`'s arm, its lines and its events inside the call (`0x5224c0`).
     if let ScriptCall::Follow(request) = call {
         return with_world(|world| {
             own_turn(world, |w| {
-                crate::windows::follow::follow_unit(w, request.name, request.exact)
+                crate::frames::follow::follow_unit(w, request.name, request.exact)
             })
         })
         .is_some();
@@ -390,20 +386,22 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     // A session verb's send, set or close inside the call (`0x6b1930`, `0x6b18c0`, `0x510a00`, `0x5222e0`).
     if let ScriptCall::Session(request) = call {
         return with_world(|world| {
-            in_call_step(world, |w| crate::windows::logout::run_request(w, request))
+            in_call_step(world, |w| crate::frames::logout::run_request(w, request))
         })
         .is_some();
     }
     // `GameMovieFinished`'s stop inside the call (`0x51d590` -> `0x518870`).
     if let ScriptCall::GameMovieFinished = call {
-        return with_world(|world| in_call_step(world, crate::windows::movie::stop_movie))
-            .is_some();
+        return with_world(|world| in_call_step(world, crate::frames::movie::stop_movie)).is_some();
     }
     // `Screenshot`'s request stored inside the call (`0x5150e0` -> `0x4a8550`).
     if let ScriptCall::Screenshot = call {
         return with_world(|world| {
             in_call_step(world, |w| {
-                crate::host::screenshot::request_capture(w, crate::host::screenshot::Asker::Game)
+                crate::runtime::screenshot::request_capture(
+                    w,
+                    crate::runtime::screenshot::Asker::Game,
+                )
             })
         })
         .is_some();
@@ -411,7 +409,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     // A calendar send inside the call: the wire command, the mailbox re-query, a name ask or a complaint (`0x5bcb41`).
     if let ScriptCall::Calendar(request) = call {
         return with_world(|world| {
-            in_call_step(world, |w| crate::windows::calendar::run_request(w, request))
+            in_call_step(world, |w| crate::frames::calendar::run_request(w, request))
         })
         .is_some();
     }
@@ -493,22 +491,19 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     // Our aura's cancel inside the call (`0x802f80`): the critter's dismiss, the form drop and its listeners, then `CMSG_CANCEL_AURA` (`0x80306b`, `0x80324d`, `0x803458`).
     if let ScriptCall::CancelAura(spell_id) = call {
         return with_world(|world| {
-            in_call_step(world, |w| {
-                crate::windows::aura::cancel_own_aura(w, spell_id)
-            })
+            in_call_step(world, |w| crate::frames::aura::cancel_own_aura(w, spell_id))
         })
         .is_some();
     }
     // `CMSG_CANCEL_TEMP_ENCHANTMENT` inside the call (`0x80224a` -> `0x6d7120`).
     if let ScriptCall::CancelTempEnchant(slot) = call {
-        return with_world(|world| crate::windows::aura::cancel_temp_enchant(world, slot))
-            .is_some();
+        return with_world(|world| crate::frames::aura::cancel_temp_enchant(world, slot)).is_some();
     }
     // An equipment manager send inside the call (`0x5adfe1`, `0x5ae31e`, `0x5addd0`), the bar's copy following the manager's list.
     if let ScriptCall::EquipmentSet(request) = call {
         let held = UiScript::in_call(lua).equipment_sets();
         return with_world(|world| {
-            crate::windows::action::equipment_sets::run_request(world, request, held)
+            crate::frames::action::equipment_sets::run_request(world, request, held)
         })
         .is_some();
     }
@@ -526,16 +521,14 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     // (`0x6082a9`) and a submitted line, each run inside its call as its own turn.
     if let ScriptCall::Emote(request) = call {
         return with_world(|world| {
-            own_turn(world, |w| {
-                crate::windows::chat::input::run_emote(w, request)
-            })
+            own_turn(world, |w| crate::frames::chat::input::run_emote(w, request))
         })
         .is_some();
     }
     if let ScriptCall::Console(line) = call {
         return with_world(|world| {
             own_turn(world, |w| {
-                crate::windows::chat::input::run_console_line(w, line)
+                crate::frames::chat::input::run_console_line(w, line)
             })
         })
         .is_some();
@@ -543,7 +536,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::ChatLine(line) = call {
         return with_world(|world| {
             own_turn(world, |w| {
-                crate::windows::chat::input::run_chat_line(w, &line)
+                crate::frames::chat::input::run_chat_line(w, &line)
             })
         })
         .is_some();
@@ -561,7 +554,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     // A trade verb's gates and send inside the call (`0x522638`, `0x703cf0`, `0x703f50`, `0x7043c0`, `0x7040b0`, `0x704040`).
     if let ScriptCall::Trade(request) = call {
         return with_world(|world| {
-            in_call_step(world, |w| crate::windows::trade::run_request(w, request))
+            in_call_step(world, |w| crate::frames::trade::run_request(w, request))
         })
         .is_some();
     }
@@ -569,7 +562,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::GuildBank(request) = call {
         let Some(verdict) = with_world(|world| {
             world
-                .run_system_cached_with(crate::windows::guild_bank::decide, request)
+                .run_system_cached_with(crate::frames::guild_bank::decide, request)
                 .ok()
         }) else {
             return false;
@@ -581,23 +574,23 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     }
     // `CMSG_SOCKET_GEMS` inside `AcceptSockets` (`0x5c50ab`).
     if let ScriptCall::SocketGems { item, gems } = call {
-        return with_world(|world| crate::windows::socket::send_socket_gems(world, item, gems))
+        return with_world(|world| crate::frames::socket::send_socket_gems(world, item, gems))
             .is_some();
     }
     // `CMSG_ITEM_REFUND` inside `ContainerRefundItemPurchase` (`0x5d92b3`).
     if let ScriptCall::ItemRefund(item) = call {
-        return with_world(|world| crate::windows::socket::send_refund(world, item)).is_some();
+        return with_world(|world| crate::frames::socket::send_refund(world, item)).is_some();
     }
     // `CMSG_SUMMON_RESPONSE` inside `ConfirmSummon` (`0x51b0f1`) or `CancelSummon` (`0x51b17a`).
     if let ScriptCall::SummonAnswer(agree) = call {
-        return with_world(|world| crate::windows::summon::answer(world, agree)).is_some();
+        return with_world(|world| crate::frames::summon::answer(world, agree)).is_some();
     }
     // `UploadSettings()` (`0x511f90` -> `0x6b9c60`) and `DownloadSettings()` (`0x511fa0` -> `0x6b9ca0`).
     if let ScriptCall::UploadSettings = call {
-        return with_world(crate::host::account_data::upload_settings).is_some();
+        return with_world(crate::runtime::account_data::upload_settings).is_some();
     }
     if let ScriptCall::DownloadSettings = call {
-        return with_world(crate::host::account_data::download_settings).is_some();
+        return with_world(crate::runtime::account_data::download_settings).is_some();
     }
     // `ReportBug` (`0x510930`) and `ReportSuggestion` (`0x510980`) -> `CMSG_BUG` (`0x6b22a0`).
     if let ScriptCall::ReportBug {
@@ -607,7 +600,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     } = call
     {
         return with_world(|world| {
-            let account = crate::host::local_state::account().filter(|a| !a.is_empty());
+            let account = crate::runtime::local_state::account().filter(|a| !a.is_empty());
             let map = world
                 .get_resource::<benilla_world::world_map::CurrentMap>()
                 .map(|m| m.0);
@@ -640,7 +633,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::ChangePlayerDifficulty(difficulty) = call {
         let mut vm = UiScript::in_call(lua);
         return with_world(|world| {
-            crate::windows::transfer::change_player_difficulty(world, &mut vm, difficulty)
+            crate::frames::transfer::change_player_difficulty(world, &mut vm, difficulty)
         })
         .is_some();
     }
@@ -652,7 +645,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     if let ScriptCall::UseInventoryItem(id) = call {
         let bound = with_world(|world| {
             crate::spell::targeting::on_held_record(world, |w| {
-                crate::windows::items::worn_item_cursor(w, id)
+                crate::frames::items::worn_item_cursor(w, id)
             })
         });
         if bound == Some(true) {
@@ -661,20 +654,20 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     }
     // `DropItemOnUnit` inside the call (`0x51bdd0`: player equip/trade and pet feed).
     if let ScriptCall::DropItemOnUnit(token) = call {
-        return with_world(|world| crate::windows::action::drop_item::drop_on_unit(world, token))
+        return with_world(|world| crate::frames::action::drop_item::drop_on_unit(world, token))
             .is_some();
     }
     // `SetHyperlink` on `trade:` (`0x62ddf3` -> `0x5de300`): opens the linked recipe book inside
     // the call.
     if let ScriptCall::SetTradeSkillLink(raw) = call {
         return with_world(|world| {
-            in_call_step(world, |w| crate::windows::tradeskill::set_link(w, &raw))
+            in_call_step(world, |w| crate::frames::tradeskill::set_link(w, &raw))
         })
         .is_some();
     }
     // `Dismount()`'s send and the copy's drop or hold inside the call (`0x51d170` -> `0x7412e0`).
     if let ScriptCall::Dismount = call {
-        return with_world(crate::windows::shapeshift::dismount).is_some();
+        return with_world(crate::frames::shapeshift::dismount).is_some();
     }
     // `SummonFriend(unit)` (`0x523260`): send selection to the friend when different (`0x5232cd`),
     // cast the book's summon-friend spell through `0x80da40` (`0x5232e1`), then restore selection
@@ -732,7 +725,7 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
         // The macro's lines run through the chat input, as if typed, each line's call applying
         // as the line runs (`0x564db0`, `0x564e5d`).
         Some(Applied::Macro(index)) => {
-            if !crate::windows::macros::run_macro(&mut UiScript::in_call(lua), index) {
+            if !crate::frames::macros::run_macro(&mut UiScript::in_call(lua), index) {
                 debug!("ui_action: macro {index} is empty");
             }
             true
@@ -814,7 +807,7 @@ pub(crate) fn step_then_fire<R>(
 fn press_verb(world: &mut World, verb: benilla_ui::script::VerbPress) {
     use benilla_ui::script::VerbPress;
     match verb {
-        VerbPress::TradeSkill => crate::windows::tradeskill::press_trade_skill_casts(world),
+        VerbPress::TradeSkill => crate::frames::tradeskill::press_trade_skill_casts(world),
     }
 }
 
@@ -885,7 +878,7 @@ pub(crate) fn answer_in_call(
     // The CVar writes the step made fire and reach the mirror before the call goes on (`0x7668c0`).
     if answer.is_some() {
         crate::ui_host::script::safe_world::with_world(|world| {
-            crate::host::cvars::after_host_step(world, lua);
+            crate::runtime::cvars::after_host_step(world, lua);
         });
     }
     answer
@@ -907,26 +900,26 @@ fn answer_step(
     }
     // The mouse walk's Minimap track update, whose tooltip handlers run with no borrow held.
     if let HostAsk::MinimapTrack(track) = ask {
-        crate::windows::minimap::blips::track_update(lua, *track);
+        crate::frames::minimap::blips::track_update(lua, *track);
         return Some(HostAnswer::Done);
     }
     // The world frame's exit, whose plate fade runs with no borrow held.
     if matches!(ask, HostAsk::WorldFrameExit) {
-        crate::windows::tooltip::world_frame_exit(lua);
+        crate::frames::tooltip::world_frame_exit(lua);
         return Some(HostAnswer::Done);
     }
     crate::ui_host::script::safe_world::with_world(|world| {
         match ask.clone() {
             HostAsk::GuildBank(request) => world
-                .run_system_cached_with(crate::windows::guild_bank::decide, request)
+                .run_system_cached_with(crate::frames::guild_bank::decide, request)
                 .ok()
                 .map(HostAnswer::GuildBank),
             HostAsk::BindSwap(mv) => world
-                .run_system_cached_with(crate::windows::bind_confirm::file_swap, mv)
+                .run_system_cached_with(crate::frames::bind_confirm::file_swap, mv)
                 .ok()
                 .map(HostAnswer::BindIndex),
             HostAsk::BindAutoEquip { bag, slot } => world
-                .run_system_cached_with(crate::windows::bind_confirm::file_auto_equip, (bag, slot))
+                .run_system_cached_with(crate::frames::bind_confirm::file_auto_equip, (bag, slot))
                 .ok()
                 .flatten()
                 .map(HostAnswer::BindIndex),
@@ -936,7 +929,7 @@ fn answer_step(
                 let earlier = world
                     .get_resource_or_init::<crate::ui_host::script::live::UiEvents>()
                     .set_aside();
-                crate::windows::chat::add_chat_line_in_call(world, chat_type, text);
+                crate::frames::chat::add_chat_line_in_call(world, chat_type, text);
                 crate::ui_host::script::live::fire_handler_events(world);
                 world
                     .resource_mut::<crate::ui_host::script::live::UiEvents>()
@@ -977,7 +970,7 @@ fn answer_step(
                 let earlier = world
                     .get_resource_or_init::<crate::ui_host::script::live::UiEvents>()
                     .set_aside();
-                let refused = crate::windows::chat::input::send_chat_message(
+                let refused = crate::frames::chat::input::send_chat_message(
                     world,
                     &UiScript::in_call(lua),
                     send,
@@ -995,7 +988,7 @@ fn answer_step(
                     .set_aside();
                 // The calling VM's handle: the world-entry load runs its addons with the VM out of the
                 // `World`, and their joins claim and send as any other's (`0x507c47`, `0x507cc1`).
-                let went_on = crate::windows::chat::input::run_channel_command(
+                let went_on = crate::frames::chat::input::run_channel_command(
                     world,
                     UiScript::in_call(lua),
                     cmd,
@@ -1013,7 +1006,7 @@ fn answer_step(
             // The join's profanity test on its typed name, its line shown in the call (`0x50d9c7`,
             // `0x50d9d8`).
             HostAsk::ProfaneChannelName(name) => Some(
-                if crate::windows::chat::input::refuse_profane_channel_name(
+                if crate::frames::chat::input::refuse_profane_channel_name(
                     world,
                     &UiScript::in_call(lua),
                     &name,
@@ -1028,7 +1021,7 @@ fn answer_step(
                 let earlier = world
                     .get_resource_or_init::<crate::ui_host::script::live::UiEvents>()
                     .set_aside();
-                crate::windows::chat::set_guild_recruitment_mode(
+                crate::frames::chat::set_guild_recruitment_mode(
                     world,
                     &mut UiScript::in_call(lua),
                     mode,
@@ -1041,7 +1034,7 @@ fn answer_step(
             }
             // `SendAddonMessage`'s packet (`0x50071f`).
             HostAsk::AddonSend(send) => {
-                crate::windows::chat::input::send_addon_message(world, send);
+                crate::frames::chat::input::send_addon_message(world, send);
                 Some(HostAnswer::Done)
             }
             // `InteractUnit(unitToken[, exactMatch])` (`0x527f00` -> `0x5277b0`): resolves the target
@@ -1100,7 +1093,7 @@ fn apply_one(
     In(call): In<ScriptCall>,
     (mut script, merchant, mut ui, player): (
         NonSendMut<UiScript>,
-        Option<Res<crate::windows::merchant::MerchantOpen>>,
+        Option<Res<crate::frames::merchant::MerchantOpen>>,
         ResMut<crate::ui_host::script::live::UiEvents>,
         Option<Res<crate::player::Player>>,
     ),
@@ -1109,10 +1102,10 @@ fn apply_one(
         crate::spell::ScriptCursor,
         crate::spell::SelfCancel,
         crate::spell::ScriptCast,
-        crate::windows::action::ActionPress,
-        crate::windows::items::ScriptItemUse,
-        crate::windows::pet::PetPress,
-        crate::windows::action::AttackPress,
+        crate::frames::action::ActionPress,
+        crate::frames::items::ScriptItemUse,
+        crate::frames::pet::PetPress,
+        crate::frames::action::AttackPress,
     )>,
 ) -> Applied {
     let script = &mut *script;
@@ -1155,13 +1148,13 @@ fn apply_one(
                             appliers.p0().select_for_attack(entity, guid, ui.0);
                             appliers.p7().swing_at_selection(ui);
                         }
-                        None => crate::windows::action::AttackPress::no_attack_target(ui),
+                        None => crate::frames::action::AttackPress::no_attack_target(ui),
                     }
                 }
             }
             ScriptCall::StopAttack => appliers.p7().stop_attack(ui),
             ScriptCall::CancelShapeshiftForm => {
-                crate::windows::shapeshift::cancel_form(&mut appliers.p3());
+                crate::frames::shapeshift::cancel_form(&mut appliers.p3());
             }
             ScriptCall::SpellTargetUnit(token) => {
                 appliers.p1().spell_target_unit(&token, script);
@@ -1185,7 +1178,7 @@ fn apply_one(
                 at,
                 via_book,
             } => {
-                if crate::windows::spellbook::cast_spell(
+                if crate::frames::spellbook::cast_spell(
                     &mut appliers.p3(),
                     spell_id,
                     at,
@@ -1196,7 +1189,7 @@ fn apply_one(
                 }
             }
             ScriptCall::CastShapeshiftForm(spell_id) => {
-                crate::windows::shapeshift::cast_form(&mut appliers.p3(), spell_id);
+                crate::frames::shapeshift::cast_form(&mut appliers.p3(), spell_id);
             }
             ScriptCall::Stuck => {
                 let mut cast = appliers.p3();
@@ -1208,12 +1201,12 @@ fn apply_one(
                     .and_then(|(s, a)| {
                         s.learned_with_effect(
                             &a.spells,
-                            crate::windows::gm_ticket::SPELL_EFFECT_STUCK,
+                            crate::frames::gm_ticket::SPELL_EFFECT_STUCK,
                         )
                     })
                     .unwrap_or(0);
                 if spell_id != 0 {
-                    crate::windows::spellbook::cast_spell(
+                    crate::frames::spellbook::cast_spell(
                         &mut cast,
                         spell_id,
                         benilla_ui::script::CastAt::Selection,
@@ -1223,15 +1216,15 @@ fn apply_one(
                 }
             }
             ScriptCall::UseAction(press) => {
-                match crate::windows::action::use_action(&mut appliers.p4(), script, ui.0, press) {
-                    crate::windows::action::UseOutcome::Done => {}
-                    crate::windows::action::UseOutcome::Macro(index) => {
+                match crate::frames::action::use_action(&mut appliers.p4(), script, ui.0, press) {
+                    crate::frames::action::UseOutcome::Done => {}
+                    crate::frames::action::UseOutcome::Macro(index) => {
                         applied = Applied::Macro(index)
                     }
-                    crate::windows::action::UseOutcome::Attack => appliers.p7().attack_target(ui),
+                    crate::frames::action::UseOutcome::Attack => appliers.p7().attack_target(ui),
                     // A pet-action slot sends the pet bar's action, at no unit (`0x5ac000` →
                     // `0x5d4210`).
-                    crate::windows::action::UseOutcome::PetAction(index) => {
+                    crate::frames::action::UseOutcome::PetAction(index) => {
                         // The pet arm sends a word that holds anything, then runs the bar's
                         // selection signal (`0x5abe32`).
                         let held = appliers
@@ -1248,7 +1241,7 @@ fn apply_one(
                         if held {
                             appliers.p3().ladder.press.defer(ui.0);
                             // The click after the send (`0x5abe25`), ahead of the selection signal.
-                            crate::windows::action::signals::SignalSink::sound(ui, PET_PRESS_KIT);
+                            crate::frames::action::signals::SignalSink::sound(ui, PET_PRESS_KIT);
                             appliers.p3().ladder.ecs.queue(|world: &mut World| {
                                 world
                                     .get_resource_or_init::<crate::ui_host::script::live::UiEvents>(
@@ -1320,11 +1313,9 @@ fn apply_one(
             ScriptCall::UseInventoryItem(id) => appliers.p5().use_inventory_item(ui.0, id),
             ScriptCall::UseItemAt { bag, slot, at } => {
                 let cast = appliers.p3();
-                let aim = cast.targeting.aim(
-                    &cast.tokens,
-                    &at,
-                    crate::windows::unit::VmUnits::of(script),
-                );
+                let aim =
+                    cast.targeting
+                        .aim(&cast.tokens, &at, crate::frames::unit::VmUnits::of(script));
                 appliers.p5().use_item_at(ui.0, bag, slot, aim);
             }
             ScriptCall::EquipItem { bag, slot, dst } => {
@@ -1332,7 +1323,7 @@ fn apply_one(
             }
             ScriptCall::CastPetSpell { spell_id, on_self } => {
                 let out = pet_press(&mut appliers.p6(), ui, |p, s| {
-                    crate::windows::pet_book::cast_pet_spell(p, spell_id, on_self, s)
+                    crate::frames::pet_book::cast_pet_spell(p, spell_id, on_self, s)
                 });
                 cast_as_pet(&mut appliers.p3(), out);
             }
@@ -1358,7 +1349,7 @@ fn apply_one(
                     if pet {
                         // The click after the send, whatever the slot holds (`0x5d68e8`).
                         appliers.p3().ladder.press.defer(ui.0);
-                        crate::windows::action::signals::SignalSink::sound(ui, PET_PRESS_KIT);
+                        crate::frames::action::signals::SignalSink::sound(ui, PET_PRESS_KIT);
                     }
                 }
             }
@@ -1404,7 +1395,7 @@ const PET_PRESS_KIT: &str = "GAMEABILITYACTIVATE";
 /// (`0x5216f0`), to fire once the applier's borrows end.
 pub(crate) struct StepSink<'a>(pub(crate) &'a mut crate::ui_host::script::live::UiEvents);
 
-impl crate::windows::action::signals::SignalSink for StepSink<'_> {
+impl crate::frames::action::signals::SignalSink for StepSink<'_> {
     fn signal(&mut self, event: &'static str) {
         self.0.fire(event, Vec::new());
     }
@@ -1414,32 +1405,32 @@ impl crate::windows::action::signals::SignalSink for StepSink<'_> {
     }
 
     fn unlock_item(&mut self, guid: u64) {
-        crate::windows::action::signals::SignalSink::unlock_item(self.0, guid);
+        crate::frames::action::signals::SignalSink::unlock_item(self.0, guid);
     }
 
     fn ready_game_object(&mut self, guid: u64) {
-        crate::windows::action::signals::SignalSink::ready_game_object(self.0, guid);
+        crate::frames::action::signals::SignalSink::ready_game_object(self.0, guid);
     }
 
     fn loot_repicks(&mut self) {
-        crate::windows::action::signals::SignalSink::loot_repicks(self.0);
+        crate::frames::action::signals::SignalSink::loot_repicks(self.0);
     }
 
     fn sound(&mut self, kit: &'static str) {
-        crate::windows::action::signals::SignalSink::sound(self.0, kit);
+        crate::frames::action::signals::SignalSink::sound(self.0, kit);
     }
 
     fn item_pickup(&mut self, display_id: u32) {
-        crate::windows::action::signals::SignalSink::item_pickup(self.0, display_id);
+        crate::frames::action::signals::SignalSink::item_pickup(self.0, display_id);
     }
 
     fn line(&mut self, line: benilla_ui::frames::action::errors::UiError) {
         self.0
-            .write(move |script| crate::windows::action::signals::SignalSink::line(script, line));
+            .write(move |script| crate::frames::action::signals::SignalSink::line(script, line));
     }
 
     fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
-        crate::windows::action::signals::SignalSink::cancel_auto_repeat_records(
+        crate::frames::action::signals::SignalSink::cancel_auto_repeat_records(
             self.0, spell_id, except,
         )
     }
@@ -1447,14 +1438,14 @@ impl crate::windows::action::signals::SignalSink for StepSink<'_> {
 
 /// A pet press, then the `PET_BAR_UPDATE`s its latch raised (`0x5d4530`) and what its cooldown start made (`0x805d70`): an on-hold start's usable update (`0x805ed1`), then the pet's cooldown flush (`0x805eda`), in turn on `ui` as the press returns; its `CMSG_PET_ACTION` after their listeners (`0x5d4556`).
 pub(crate) fn pet_press(
-    press: &mut crate::windows::pet::PetPress,
+    press: &mut crate::frames::pet::PetPress,
     ui: &mut StepSink,
     f: impl FnOnce(
-        &mut crate::windows::pet::PetPress,
-        &mut dyn crate::windows::action::signals::SignalSink,
-    ) -> crate::windows::pet::PetCast,
-) -> crate::windows::pet::PetCast {
-    let at = |press: &crate::windows::pet::PetPress| {
+        &mut crate::frames::pet::PetPress,
+        &mut dyn crate::frames::action::signals::SignalSink,
+    ) -> crate::frames::pet::PetCast,
+) -> crate::frames::pet::PetCast {
+    let at = |press: &crate::frames::pet::PetPress| {
         let bar = press.bar();
         (bar.bar_signals, bar.cooldowns.generation)
     };
@@ -1464,21 +1455,21 @@ pub(crate) fn pet_press(
     if now_generation != generation {
         press.cooldown_start_in_turn(ui.0);
     }
-    crate::windows::pet::bar_signals_in_turn(ui.0, signals, now_signals);
-    if let crate::windows::pet::PetCast::Send {
+    crate::frames::pet::bar_signals_in_turn(ui.0, signals, now_signals);
+    if let crate::frames::pet::PetCast::Send {
         packed,
         target_guid,
     } = out
     {
         ui.0.world(move |w| {
             if let (Some(bar), Some(c)) = (
-                w.get_resource::<crate::windows::pet::PetBar>(),
+                w.get_resource::<crate::frames::pet::PetBar>(),
                 w.get_resource::<benilla_session::net::NetCommands>(),
             ) {
-                crate::windows::pet::send_pet_action(bar, c, packed, target_guid);
+                crate::frames::pet::send_pet_action(bar, c, packed, target_guid);
             }
         });
-        return crate::windows::pet::PetCast::Done;
+        return crate::frames::pet::PetCast::Done;
     }
     out
 }
@@ -1492,7 +1483,7 @@ pub(crate) fn order_pet_attack(world: &mut World, guid: u64) {
 
 fn order_pet_attack_step(
     In(guid): In<u64>,
-    mut press: crate::windows::pet::PetPress,
+    mut press: crate::frames::pet::PetPress,
     mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     pet_press(&mut press, &mut StepSink(&mut ui), |p, s| {
@@ -1501,8 +1492,8 @@ fn order_pet_attack_step(
 }
 
 /// A pet press that forked to the cast ladder (`0x5d445a`): run it with the pet as caster.
-fn cast_as_pet(cast: &mut crate::spell::ScriptCast, out: crate::windows::pet::PetCast) {
-    if let crate::windows::pet::PetCast::CastAsPet {
+fn cast_as_pet(cast: &mut crate::spell::ScriptCast, out: crate::frames::pet::PetCast) {
+    if let crate::frames::pet::PetCast::CastAsPet {
         pet_guid,
         spell_id,
         target_guid,
@@ -1684,7 +1675,7 @@ mod tests {
         index.insert(NEW, new);
         world.resource_mut::<SelfGuid>().0 = Some(ME);
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .members
             .push(GroupMemberEntry {
                 name: "Bob".into(),
@@ -1694,7 +1685,7 @@ mod tests {
                 roles: 0,
             });
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .reseat_party();
         if selected {
             *world.resource_mut::<Selection>() = Selection {
@@ -1704,7 +1695,7 @@ mod tests {
             };
         }
         let mut script = UiScript::new().expect("a VM");
-        world.insert_resource(crate::windows::spellbook::SpellBook::of(SpellBookState {
+        world.insert_resource(crate::frames::spellbook::SpellBook::of(SpellBookState {
             tabs: vec![SpellTabView {
                 name: "Holy".into(),
                 texture: None,
@@ -1902,11 +1893,11 @@ mod tests {
             implicit_target_a1: 21,
             ..Default::default()
         };
-        world.insert_resource(crate::windows::action::Spells {
+        world.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays([(FORTITUDE, display)].into()),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
-        world.insert_resource(crate::windows::spellbook::SpellBook::of(SpellBookState {
+        world.insert_resource(crate::frames::spellbook::SpellBook::of(SpellBookState {
             tabs: vec![SpellTabView {
                 name: "Priest".into(),
                 texture: None,
@@ -1996,7 +1987,7 @@ mod tests {
             let mut f = frame(true);
             {
                 let world = f.app.world_mut();
-                let mut bar = world.resource_mut::<crate::windows::pet::PetBar>();
+                let mut bar = world.resource_mut::<crate::frames::pet::PetBar>();
                 bar.spells.pet_guid = PET;
                 // The book's one word, the array the verbs read at the call.
                 bar.spells.spells = vec![benilla_protocol::messages::PetActionEntry::from(
@@ -2024,11 +2015,11 @@ mod tests {
             // The spell arm leaves without a `Spell.dbc` record (`0x5d42b4`).
             f.app
                 .world_mut()
-                .insert_resource(crate::windows::action::Spells {
+                .insert_resource(crate::frames::action::Spells {
                     catalog: benilla_formats::SpellCatalog::from_displays(
                         [(GROWL, benilla_formats::SpellDisplay::default())].into(),
                     ),
-                    ..crate::windows::action::Spells::empty_for_tests()
+                    ..crate::frames::action::Spells::empty_for_tests()
                 });
             run(&mut f, lua);
             assert_eq!(
@@ -2079,7 +2070,7 @@ mod tests {
                 ))
                 .id();
             world.resource_mut::<GuidIndex>().0.insert(PET, pet);
-            world.insert_resource(crate::windows::action::Spells {
+            world.insert_resource(crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(
                     [
                         (
@@ -2106,23 +2097,23 @@ mod tests {
                     .into_iter()
                     .collect(),
                 ),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             });
             {
-                let mut bar = world.resource_mut::<crate::windows::pet::PetBar>();
+                let mut bar = world.resource_mut::<crate::frames::pet::PetBar>();
                 bar.spells.pet_guid = PET;
                 bar.spells.bar[0] =
                     PetActionEntry::from(PET_SPELL | (u32::from(PET_ACT_ENABLED) << 24));
             }
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
                     ActionButton {
                         slot: 0,
                         action: 0,
-                        kind: crate::windows::action::ACTION_KIND_PET,
+                        kind: crate::frames::action::ACTION_KIND_PET,
                     },
                 );
             world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
@@ -2235,12 +2226,12 @@ mod tests {
                     ))
                     .id();
                 world.resource_mut::<GuidIndex>().0.insert(PET_GUID, pet_e);
-                let mut bar = world.resource_mut::<crate::windows::pet::PetBar>();
+                let mut bar = world.resource_mut::<crate::frames::pet::PetBar>();
                 bar.spells.pet_guid = PET_GUID;
                 bar.spells.bar[0] =
                     PetActionEntry::from(REFUSED | (u32::from(PET_ACT_ENABLED) << 24));
             }
-            world.insert_resource(crate::windows::action::Spells {
+            world.insert_resource(crate::frames::action::Spells {
                 catalog: SpellCatalog::from_displays(
                     [
                         (
@@ -2267,10 +2258,10 @@ mod tests {
                     .into_iter()
                     .collect(),
                 ),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             });
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
@@ -2278,7 +2269,7 @@ mod tests {
                         slot: 0,
                         action: if pet { 0 } else { REFUSED },
                         kind: if pet {
-                            crate::windows::action::ACTION_KIND_PET
+                            crate::frames::action::ACTION_KIND_PET
                         } else {
                             ACTION_KIND_SPELL
                         },
@@ -2337,14 +2328,14 @@ mod tests {
         chained: u32,
         refused_display: benilla_formats::SpellDisplay,
         chained_display: benilla_formats::SpellDisplay,
-    ) -> crate::windows::action::Spells {
-        crate::windows::action::Spells {
+    ) -> crate::frames::action::Spells {
+        crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [(refused, refused_display), (chained, chained_display)]
                     .into_iter()
                     .collect(),
             ),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         }
     }
 
@@ -2401,7 +2392,7 @@ mod tests {
                 },
             ));
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
@@ -2445,7 +2436,7 @@ mod tests {
         {
             let world = f.app.world_mut();
             world
-                .resource_mut::<crate::windows::action::LearnedAbilities>()
+                .resource_mut::<crate::frames::action::LearnedAbilities>()
                 .auto_ranged = Some(CHAIN_NEXT);
             world.insert_resource(chain_spells(
                 CHAIN_REFUSED,
@@ -2462,7 +2453,7 @@ mod tests {
                 },
             ));
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
@@ -2546,7 +2537,7 @@ mod tests {
                 ))
                 .id();
             world.resource_mut::<GuidIndex>().0.insert(PET_GUID, pet_e);
-            let mut bar = world.resource_mut::<crate::windows::pet::PetBar>();
+            let mut bar = world.resource_mut::<crate::frames::pet::PetBar>();
             bar.spells.pet_guid = PET_GUID;
             bar.spells.bar[0] = PetActionEntry::from(REFUSED | (u32::from(PET_ACT_ENABLED) << 24));
             world.insert_resource(chain_spells(
@@ -2565,14 +2556,14 @@ mod tests {
                 },
             ));
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
                     ActionButton {
                         slot: 0,
                         action: 0,
-                        kind: crate::windows::action::ACTION_KIND_PET,
+                        kind: crate::frames::action::ACTION_KIND_PET,
                     },
                 );
         }
@@ -2654,7 +2645,7 @@ mod tests {
                 ))
                 .id();
             world.resource_mut::<GuidIndex>().0.insert(PET_GUID, pet_e);
-            let mut bar = world.resource_mut::<crate::windows::pet::PetBar>();
+            let mut bar = world.resource_mut::<crate::frames::pet::PetBar>();
             bar.spells.pet_guid = PET_GUID;
             bar.spells.bar[0] = PetActionEntry::from(REFUSED | (u32::from(PET_ACT_ENABLED) << 24));
             world.insert_resource(chain_spells(
@@ -2674,14 +2665,14 @@ mod tests {
                 },
             ));
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
                     ActionButton {
                         slot: 0,
                         action: 0,
-                        kind: crate::windows::action::ACTION_KIND_PET,
+                        kind: crate::frames::action::ACTION_KIND_PET,
                     },
                 );
         }
@@ -2744,7 +2735,7 @@ mod tests {
                 },
             ));
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
@@ -2793,7 +2784,7 @@ mod tests {
                 benilla_formats::SpellDisplay::default(),
             ));
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
@@ -2839,7 +2830,7 @@ mod tests {
     }
 
     /// The Kill Shot/auto-shot chain: a refused spell whose `modalNextSpell` is `CHAIN_NEXT`.
-    fn kill_shot(next_display: benilla_formats::SpellDisplay) -> crate::windows::action::Spells {
+    fn kill_shot(next_display: benilla_formats::SpellDisplay) -> crate::frames::action::Spells {
         chain_spells(
             CHAIN_REFUSED,
             CHAIN_NEXT,
@@ -2892,7 +2883,7 @@ mod tests {
             ))
             .id();
         world.resource_mut::<GuidIndex>().0.insert(pet_guid, pet_e);
-        let mut bar = world.resource_mut::<crate::windows::pet::PetBar>();
+        let mut bar = world.resource_mut::<crate::frames::pet::PetBar>();
         bar.spells.pet_guid = pet_guid;
         bar.spells.bar[0] = PetActionEntry::from(spell | (u32::from(PET_ACT_ENABLED) << 24));
     }
@@ -2923,9 +2914,9 @@ mod tests {
             implicit_target_a1: 6,
             ..Default::default()
         };
-        world.insert_resource(crate::windows::action::Spells {
+        world.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays([(CLAW, claw)].into()),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
     }
 
@@ -3034,11 +3025,11 @@ mod tests {
         };
         f.app
             .world_mut()
-            .insert_resource(crate::windows::action::Spells {
+            .insert_resource(crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(
                     [(SINISTER_STRIKE, strike)].into(),
                 ),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             });
         run(&mut f, "UseAction(1)");
         assert_eq!(strike_wire(&f), vec![]);
@@ -3061,18 +3052,18 @@ mod tests {
                 with_factions(&mut f, FRIEND, &[]);
                 let world = f.app.world_mut();
                 world
-                    .resource_mut::<crate::windows::pet::PetBar>()
+                    .resource_mut::<crate::frames::pet::PetBar>()
                     .spells
                     .bar[0] = PetActionEntry::from(attack);
                 world
-                    .resource_mut::<crate::windows::action::ActionSlots>()
+                    .resource_mut::<crate::frames::action::ActionSlots>()
                     .buttons
                     .insert(
                         0,
                         ActionButton {
                             slot: 0,
                             action: 0,
-                            kind: crate::windows::action::ACTION_KIND_PET,
+                            kind: crate::frames::action::ACTION_KIND_PET,
                         },
                     );
                 if dead {
@@ -3151,7 +3142,7 @@ mod tests {
                 targets: 0x2,
                 ..Default::default()
             }));
-            world.insert_resource(crate::windows::spellbook::SpellBook::of(SpellBookState {
+            world.insert_resource(crate::frames::spellbook::SpellBook::of(SpellBookState {
                 tabs: vec![SpellTabView {
                     name: "Marksmanship".into(),
                     texture: None,
@@ -3422,9 +3413,9 @@ mod tests {
                     .into_iter()
                     .collect(),
                 );
-                world.insert_resource(crate::windows::action::Spells {
+                world.insert_resource(crate::frames::action::Spells {
                     catalog,
-                    ..crate::windows::action::Spells::empty_for_tests()
+                    ..crate::frames::action::Spells::empty_for_tests()
                 });
                 // A running wand repeat the refused click's own attempt tail would cancel
                 // (`0x80d9e3`).
@@ -3850,23 +3841,23 @@ mod tests {
             spawn_mob(&mut f, &[(TEMPLATE, FOE)]);
             f.app
                 .world_mut()
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
                     ActionButton {
                         slot: 0,
-                        action: crate::windows::action::SPELL_ATTACK,
+                        action: crate::frames::action::SPELL_ATTACK,
                         kind: benilla_protocol::messages::ACTION_KIND_SPELL,
                     },
                 );
             // Attack's Spell.dbc row: Effect[0] 78, Attributes 0x10.
             f.app
                 .world_mut()
-                .insert_resource(crate::windows::action::Spells {
+                .insert_resource(crate::frames::action::Spells {
                     catalog: benilla_formats::SpellCatalog::from_displays(
                         [(
-                            crate::windows::action::SPELL_ATTACK,
+                            crate::frames::action::SPELL_ATTACK,
                             benilla_formats::SpellDisplay {
                                 name: "Attack".into(),
                                 effects: [78, 0, 0],
@@ -3877,7 +3868,7 @@ mod tests {
                         .into_iter()
                         .collect(),
                     ),
-                    ..crate::windows::action::Spells::empty_for_tests()
+                    ..crate::frames::action::Spells::empty_for_tests()
                 });
             run(&mut f, lua);
             assert_eq!(selected(&f), Some(MOB), "{lua}");
@@ -4021,15 +4012,15 @@ mod tests {
             on_gcd(plain()),
         ];
         let world = f.app.world_mut();
-        world.insert_resource(crate::windows::action::Spells {
+        world.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(
                 GCD_BAR.into_iter().zip(displays).collect(),
             ),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         for (slot, action) in GCD_BAR.into_iter().enumerate() {
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     slot as u8,
@@ -4187,11 +4178,11 @@ mod tests {
                 ))
                 .id();
             world.resource_mut::<GuidIndex>().0.insert(PET, pet);
-            let mut bar = world.resource_mut::<crate::windows::pet::PetBar>();
+            let mut bar = world.resource_mut::<crate::frames::pet::PetBar>();
             bar.spells.pet_guid = PET;
             bar.spells.bar[0] = PetActionEntry::from(PET_GCD | (u32::from(PET_ACT_ENABLED) << 24));
             world
-                .resource_mut::<crate::windows::action::Spells>()
+                .resource_mut::<crate::frames::action::Spells>()
                 .catalog = benilla_formats::SpellCatalog::from_displays(
                 [
                     (
@@ -4245,7 +4236,7 @@ mod tests {
                 .expect("the macro is made");
             let index: u32 = script.eval("return MACRO_INDEX").expect("an index");
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
@@ -4273,14 +4264,14 @@ mod tests {
             implicit_target_a1: 6,
             ..Default::default()
         };
-        world.insert_resource(crate::windows::action::Spells {
+        world.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [(SINISTER_STRIKE, strike)].into(),
             ),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         world
-            .resource_mut::<crate::windows::action::ActionSlots>()
+            .resource_mut::<crate::frames::action::ActionSlots>()
             .buttons
             .insert(
                 0,
@@ -4346,13 +4337,13 @@ mod tests {
             .expect("the row is declared");
         f.app
             .world_mut()
-            .insert_resource(crate::windows::chat::commands::SlashCommands::default());
+            .insert_resource(crate::frames::chat::commands::SlashCommands::default());
         f.app
             .world_mut()
             .non_send_resource_mut::<UiScript>()
             .run(r#"Seen = nil"#)
             .expect("the chunk runs");
-        crate::windows::chat::input::run_chat_line(
+        crate::frames::chat::input::run_chat_line(
             f.app.world_mut(),
             r#"/script TargetUnit("party1") Seen = UnitExists("target") and 1 or 0"#,
         );
@@ -4432,7 +4423,7 @@ mod tests {
         assert_eq!(casts(&f), vec![]);
         assert_eq!(selected(&f), None);
         assert_eq!(errors(&mut f), vec!["ERR_NO_ATTACK_TARGET"]);
-        assert!(crate::windows::action::take_refusals(f.app.world_mut()).is_empty());
+        assert!(crate::frames::action::take_refusals(f.app.world_mut()).is_empty());
     }
 
     /// The pick's target setter fires inside the attempt before the rungs below it (`0x80d661` -> `0x72bdb0` -> `0x524bf0`, then `0x80d6ad`): a `PLAYER_TARGET_CHANGED` listener reads the strike not current and its select goes out first.
@@ -4653,7 +4644,7 @@ mod tests {
                 benilla_formats::SpellDisplay::default(),
             ));
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
@@ -4700,7 +4691,7 @@ mod tests {
                 .next_count();
             {
                 let world = f.app.world_mut();
-                world.insert_resource(crate::windows::action::Spells {
+                world.insert_resource(crate::frames::action::Spells {
                     catalog: benilla_formats::SpellCatalog::from_displays(
                         [
                             (
@@ -4723,10 +4714,10 @@ mod tests {
                         .into_iter()
                         .collect(),
                     ),
-                    ..crate::windows::action::Spells::empty_for_tests()
+                    ..crate::frames::action::Spells::empty_for_tests()
                 });
                 world
-                    .resource_mut::<crate::windows::action::ActionSlots>()
+                    .resource_mut::<crate::frames::action::ActionSlots>()
                     .buttons
                     .insert(
                         0,
@@ -4737,9 +4728,9 @@ mod tests {
                         },
                     );
             }
-            crate::windows::cast::apply_edge(
+            crate::frames::cast::apply_edge(
                 f.app.world_mut(),
-                crate::windows::cast::CastBarEdge::Start {
+                crate::frames::cast::CastBarEdge::Start {
                     caster: ME,
                     spell_id: running,
                     cast_count: count.wrapping_add_signed(offset),
@@ -4804,17 +4795,17 @@ mod tests {
                 benilla_formats::SpellDisplay::default(),
             ));
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
                     ActionButton {
                         slot: 0,
                         action: 0,
-                        kind: crate::windows::action::ACTION_KIND_PET,
+                        kind: crate::frames::action::ACTION_KIND_PET,
                     },
                 );
-            let mut bar = world.resource_mut::<crate::windows::pet::PetBar>();
+            let mut bar = world.resource_mut::<crate::frames::pet::PetBar>();
             bar.spells.bar[0] = PetActionEntry::from(REFUSED | (u32::from(PET_ACT_ENABLED) << 24));
         }
         run(&mut f, &cast_end_log("UseAction(1)"));
@@ -4852,7 +4843,7 @@ mod tests {
                 },
             ));
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
@@ -4873,9 +4864,9 @@ mod tests {
             .map(|r| r.count)
             .expect("the sent record");
         run(&mut f, "Seen = {}");
-        crate::windows::cast::apply_edge(
+        crate::frames::cast::apply_edge(
             f.app.world_mut(),
-            crate::windows::cast::CastBarEdge::Start {
+            crate::frames::cast::CastBarEdge::Start {
                 caster: ME,
                 spell_id: CASTED,
                 cast_count: count,
@@ -5038,15 +5029,15 @@ mod tests {
                         flags: 0,
                     },
                 );
-                world.insert_resource(crate::windows::action::Spells {
+                world.insert_resource(crate::frames::action::Spells {
                     catalog: benilla_formats::SpellCatalog::from_displays(
                         [(STING, sting), (AUTO_SHOT, auto)].into_iter().collect(),
                     ),
                     ranges: benilla_formats::SpellRangeCatalog::from_rows(ranges),
-                    ..crate::windows::action::Spells::empty_for_tests()
+                    ..crate::frames::action::Spells::empty_for_tests()
                 });
                 world
-                    .resource_mut::<crate::windows::action::ActionSlots>()
+                    .resource_mut::<crate::frames::action::ActionSlots>()
                     .buttons
                     .insert(
                         0,
@@ -5124,7 +5115,7 @@ mod tests {
                         },
                     ));
                     world
-                        .resource_mut::<crate::windows::action::ActionSlots>()
+                        .resource_mut::<crate::frames::action::ActionSlots>()
                         .buttons
                         .insert(
                             0,
@@ -5175,7 +5166,7 @@ mod tests {
         {
             let world = f.app.world_mut();
             world.insert_resource(crate::spell::auto_combat::AutoRangedCombat(false));
-            world.insert_resource(crate::windows::action::Spells {
+            world.insert_resource(crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(HashMap::from([(
                     AUTO_SHOT,
                     benilla_formats::SpellDisplay {
@@ -5185,10 +5176,10 @@ mod tests {
                         ..Default::default()
                     },
                 )])),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             });
             world
-                .resource_mut::<crate::windows::action::PlayerActions>()
+                .resource_mut::<crate::frames::action::PlayerActions>()
                 .spells = [AUTO_SHOT].into();
         }
         slot_one(&mut f, AUTO_SHOT);
@@ -5271,7 +5262,7 @@ mod tests {
                 benilla_formats::SpellDisplay::default(),
             ));
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
@@ -5419,7 +5410,7 @@ mod tests {
         };
         let world = f.app.world_mut();
         world
-            .resource_mut::<crate::windows::action::ActionSlots>()
+            .resource_mut::<crate::frames::action::ActionSlots>()
             .buttons
             .insert(0, button);
     }
@@ -5552,9 +5543,9 @@ mod tests {
             Default::default(),
         ));
         slot_one(&mut f, PINNED);
-        crate::windows::cast::apply_edge(
+        crate::frames::cast::apply_edge(
             f.app.world_mut(),
-            crate::windows::cast::CastBarEdge::Start {
+            crate::frames::cast::CastBarEdge::Start {
                 caster: ME,
                 spell_id: PINNED,
                 cast_count: count + 7,
@@ -5729,18 +5720,18 @@ mod tests {
         let world = f.app.world_mut();
         world.insert_resource(chain_spells(PINNED, PIN_NEXT, refused, next));
         world
-            .resource_mut::<crate::windows::pet::PetBar>()
+            .resource_mut::<crate::frames::pet::PetBar>()
             .spells
             .bar[0] = PetActionEntry::from(PINNED | (u32::from(PET_ACT_ENABLED) << 24));
         world
-            .resource_mut::<crate::windows::action::ActionSlots>()
+            .resource_mut::<crate::frames::action::ActionSlots>()
             .buttons
             .insert(
                 0,
                 ActionButton {
                     slot: 0,
                     action: 0,
-                    kind: crate::windows::action::ACTION_KIND_PET,
+                    kind: crate::frames::action::ACTION_KIND_PET,
                 },
             );
         run(&mut f, &pin_log("UseAction(1)"));
@@ -6307,9 +6298,9 @@ mod tests {
             ));
         }
         run(&mut f, &cast_end_log(""));
-        crate::windows::cast::apply_edge(
+        crate::frames::cast::apply_edge(
             f.app.world_mut(),
-            crate::windows::cast::CastBarEdge::RefusalFinish(crate::spell::RefusalFinish {
+            crate::frames::cast::CastBarEdge::RefusalFinish(crate::spell::RefusalFinish {
                 spell_id: SPELL,
                 cast_count: 0,
                 caster: ME,
@@ -6440,7 +6431,7 @@ mod tests {
                         ..Default::default()
                     },
                 ));
-                world.resource_mut::<crate::windows::loot::LootLatch>().0 = Some(OLD);
+                world.resource_mut::<crate::frames::loot::LootLatch>().0 = Some(OLD);
                 slot_one(&mut f, spell);
             }
             run(&mut f, &log);
@@ -6571,31 +6562,31 @@ mod tests {
             targeting.count_at_commit(5);
         }
         for edge in [
-            crate::windows::cast::CastBarEdge::Failed {
+            crate::frames::cast::CastBarEdge::Failed {
                 caster: NEW,
                 spell_id: STING,
                 cast_count: 5,
                 reason: 0x3c,
             },
-            crate::windows::cast::CastBarEdge::Go {
+            crate::frames::cast::CastBarEdge::Go {
                 caster: NEW,
                 spell_id: STING,
                 cast_count: 5,
                 cast_flags: 0,
             },
-            crate::windows::cast::CastBarEdge::Succeeded {
+            crate::frames::cast::CastBarEdge::Succeeded {
                 caster: NEW,
                 spell_id: STING,
                 cast_count: 5,
             },
-            crate::windows::cast::CastBarEdge::Cancelled {
+            crate::frames::cast::CastBarEdge::Cancelled {
                 caster: NEW,
                 spell_id: STING,
                 cast_count: 5,
                 reason: 0x1b,
             },
         ] {
-            crate::windows::cast::apply_edge(f.app.world_mut(), edge);
+            crate::frames::cast::apply_edge(f.app.world_mut(), edge);
             crate::ui_host::script::live::fire_handler_events(f.app.world_mut());
             assert!(
                 f.app
@@ -6605,9 +6596,9 @@ mod tests {
                 "a foreign caster's end leaves our cursor up"
             );
         }
-        crate::windows::cast::apply_edge(
+        crate::frames::cast::apply_edge(
             f.app.world_mut(),
-            crate::windows::cast::CastBarEdge::Failed {
+            crate::frames::cast::CastBarEdge::Failed {
                 caster: ME,
                 spell_id: STING,
                 cast_count: 5,
@@ -6698,7 +6689,7 @@ mod tests {
             .take_count();
         {
             let world = f.app.world_mut();
-            let mut spells = crate::windows::action::Spells::empty_for_tests();
+            let mut spells = crate::frames::action::Spells::empty_for_tests();
             spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([
                 (
                     CURSOR,
@@ -6897,7 +6888,7 @@ mod tests {
                 Default::default(),
             ));
             world
-                .resource_mut::<crate::windows::action::PlayerActions>()
+                .resource_mut::<crate::frames::action::PlayerActions>()
                 .spells = [AUTO_SHOT].into();
         }
         give_ranged_weapon(&mut f);
@@ -7135,7 +7126,7 @@ mod tests {
     /// Attack's own row beside Heal, and a log of every cast event with its unit.
     fn with_attack(f: &mut Frame) {
         f.app.world_mut().insert_resource(chain_spells(
-            crate::windows::action::SPELL_ATTACK,
+            crate::frames::action::SPELL_ATTACK,
             PIN_NEXT,
             benilla_formats::SpellDisplay {
                 name: "Attack".into(),
@@ -7147,8 +7138,8 @@ mod tests {
         ));
         f.app
             .world_mut()
-            .resource_mut::<crate::windows::action::PlayerActions>()
-            .spells = [crate::windows::action::SPELL_ATTACK].into();
+            .resource_mut::<crate::frames::action::PlayerActions>()
+            .spells = [crate::frames::action::SPELL_ATTACK].into();
         run(
             f,
             r#"Seen = {}
@@ -7510,12 +7501,12 @@ mod tests {
     /// The catalog holds `CLICKED` alone, known in the book, with action button 1 on it.
     fn with_clicked(f: &mut Frame, display: benilla_formats::SpellDisplay) {
         let world = f.app.world_mut();
-        world.insert_resource(crate::windows::action::Spells {
+        world.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays([(CLICKED, display)].into()),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         world
-            .resource_mut::<crate::windows::action::PlayerActions>()
+            .resource_mut::<crate::frames::action::PlayerActions>()
             .spells
             .insert(CLICKED);
     }
@@ -7569,22 +7560,20 @@ mod tests {
                 if lua.starts_with("CastSpell(") {
                     f.app
                         .world_mut()
-                        .insert_resource(crate::windows::spellbook::SpellBook::of(
-                            SpellBookState {
-                                tabs: vec![SpellTabView {
-                                    name: "Holy".into(),
-                                    texture: None,
-                                    offset: 0,
-                                    num_spells: 1,
-                                }],
-                                slots: vec![SpellSlotView {
-                                    spell_id: CLICKED,
-                                    name: "Clicked".into(),
-                                    ..Default::default()
-                                }],
+                        .insert_resource(crate::frames::spellbook::SpellBook::of(SpellBookState {
+                            tabs: vec![SpellTabView {
+                                name: "Holy".into(),
+                                texture: None,
+                                offset: 0,
+                                num_spells: 1,
+                            }],
+                            slots: vec![SpellSlotView {
+                                spell_id: CLICKED,
+                                name: "Clicked".into(),
                                 ..Default::default()
-                            },
-                        ));
+                            }],
+                            ..Default::default()
+                        }));
                     run(&mut f, "");
                 }
                 assert_eq!(clicks(&mut f, &lua), [kit, SENT], "{lua} {attributes:#x}");
@@ -7678,7 +7667,7 @@ mod tests {
                         .press
                         .pending()
                         .iter()
-                        .any(|e| matches!(e, crate::windows::cast::CastBarEdge::CastSound(_))),
+                        .any(|e| matches!(e, crate::frames::cast::CastBarEdge::CastSound(_))),
                     "the cursor's click makes no second click"
                 );
             })
@@ -7711,16 +7700,14 @@ mod tests {
             .id();
         world.resource_mut::<GuidIndex>().0.insert(CHEST, chest);
         world
-            .non_send_resource_mut::<crate::windows::quest::QuestGiver>()
+            .non_send_resource_mut::<crate::frames::quest::QuestGiver>()
             .open(
                 CHEST,
-                crate::windows::quest::QuestView::Detail(
-                    benilla_protocol::messages::QuestDetails {
-                        npc: CHEST,
-                        quest_id: 6,
-                        ..Default::default()
-                    },
-                ),
+                crate::frames::quest::QuestView::Detail(benilla_protocol::messages::QuestDetails {
+                    npc: CHEST,
+                    quest_id: 6,
+                    ..Default::default()
+                }),
             );
         run(&mut f, "DeclineQuest() ClearTarget()");
         let sent: Vec<_> =
@@ -7831,18 +7818,18 @@ mod tests {
             with_controlled_pet(&mut f, PET, 0);
             let world = f.app.world_mut();
             world
-                .resource_mut::<crate::windows::pet::PetBar>()
+                .resource_mut::<crate::frames::pet::PetBar>()
                 .spells
                 .bar[0] = benilla_protocol::messages::PetActionEntry::from(word);
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     1,
                     ActionButton {
                         slot: 1,
                         action: 0,
-                        kind: crate::windows::action::ACTION_KIND_PET,
+                        kind: crate::frames::action::ACTION_KIND_PET,
                     },
                 );
             crate::sound::ui::played::watch(&f.rx);

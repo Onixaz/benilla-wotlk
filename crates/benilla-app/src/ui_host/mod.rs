@@ -17,6 +17,7 @@ pub(crate) mod screen_fade;
 pub(crate) mod screen_layer;
 pub(crate) mod script;
 pub(crate) mod script_calls;
+pub(crate) mod shaders;
 pub(crate) mod smart_rect;
 pub(crate) mod text;
 pub(crate) mod text_filter;

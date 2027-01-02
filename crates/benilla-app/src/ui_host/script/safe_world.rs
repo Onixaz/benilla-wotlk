@@ -23,13 +23,13 @@ pub(crate) fn lend_to<R>(
 ) -> R {
     let lua = script.lua().clone();
     world_loan::set_live_access(live_access);
-    world_loan::set_reputation_access(crate::windows::reputation::live_access);
+    world_loan::set_reputation_access(crate::frames::reputation::live_access);
     benilla_ui::script::set_apply(&lua, crate::ui_host::script_calls::apply_in_call);
     benilla_ui::script::set_world_frame_step(&lua, crate::game_loop::run_world_frame_work);
     benilla_ui::script::set_answer(&lua, crate::ui_host::script_calls::answer_in_call);
-    world.insert_resource(crate::windows::cast::MacroCasts(script.macro_run()));
+    world.insert_resource(crate::frames::cast::MacroCasts(script.macro_run()));
     // The host's CVar writes since Lua last ran are what `GetCVar` answers (one table, `0x7668c0`).
-    crate::host::cvars::reach_vm(world, script);
+    crate::runtime::cvars::reach_vm(world, script);
     // A VM held out of the `World` (the world-entry addon walk, `/reload`) sits in it for the loan,
     // so every verb, step and raise the call reaches finds the VM that called: 12340 has one Lua
     // state (loaded at `0x81acc9`), and a raise runs its listeners inside the call (`0x81b530`).

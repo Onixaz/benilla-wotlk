@@ -436,7 +436,7 @@ pub(crate) struct UiScriptPlugin;
 
 /// `uiScale`'s and `useUiScale`'s change callbacks, into the setting [`resolve_ui_scale`] reads.
 pub(crate) fn on_cvar(
-    ev: On<crate::host::cvars::CvarChanged>,
+    ev: On<crate::runtime::cvars::CvarChanged>,
     mut setting: ResMut<UiScaleSetting>,
 ) {
     if ev.is("uiScale") {
@@ -451,17 +451,17 @@ fn console_reload_ui(world: &mut World, _args: &str) -> Vec<String> {
     if world.get_non_send_resource::<UiScript>().is_none() {
         return vec!["reloadUI: no interface to reload".to_string()];
     }
-    crate::windows::logout::run_request(world, benilla_ui::script::SessionRequest::ReloadUi);
+    crate::frames::logout::run_request(world, benilla_ui::script::SessionRequest::ReloadUi);
     Vec::new()
 }
 
 impl Plugin for UiScriptPlugin {
     fn build(&self, app: &mut App) {
-        use crate::host::console::ConsoleCommandApp;
+        use crate::runtime::console::ConsoleCommandApp;
         app.add_observer(on_cvar);
         app.console_command("reloadUI", "Reload the interface.", console_reload_ui);
         // The quit root runs in `Last`: the close button's `AppExit` is written in `PostUpdate`.
-        crate::shutdown::on_app_exit(app, shutdown_on_exit.into_configs());
+        crate::runtime::shutdown::on_app_exit(app, shutdown_on_exit.into_configs());
         glue_mgr::register(app);
         app.init_resource::<UiScaleCvar>()
             .init_resource::<UiScaleSetting>()
@@ -469,7 +469,7 @@ impl Plugin for UiScriptPlugin {
             // first, so a resize or a row write reaches this frame's seam.
             .add_systems(
                 Startup,
-                resolve_ui_scale.after(crate::host::cvars::CvarLoad),
+                resolve_ui_scale.after(crate::runtime::cvars::CvarLoad),
             )
             .add_systems(PreUpdate, resolve_ui_scale)
             .init_resource::<glue_mgr::GlueMgr>()
@@ -492,7 +492,7 @@ impl Plugin for UiScriptPlugin {
                 Startup,
                 setup_script
                     .after(benilla_assets::AssetSet::Open)
-                    .after(crate::host::cvars::CvarLoad)
+                    .after(crate::runtime::cvars::CvarLoad)
                     .after(resolve_ui_scale),
             )
             // The in-game UI loads on world entry, as the reference's does, once the loading cover
@@ -699,7 +699,7 @@ pub(crate) fn token_printf(template: &str, args: &[benilla_formats::TokenNumber]
 }
 
 /// [`test_ui::load_ui`] for a test module outside `ui_host::script`, such as
-/// `windows::action::feed_tests`.
+/// `frames::action::feed_tests`.
 #[cfg(test)]
 pub(crate) fn load_ui_for_test(script: &benilla_ui::script::UiScript, entry: &str) -> usize {
     test_ui::load_ui(script, entry)

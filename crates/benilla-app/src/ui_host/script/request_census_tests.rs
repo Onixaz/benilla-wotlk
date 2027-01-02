@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::test_support::{rel_path, rust_files, src_dir};
+use crate::game_test_support::{rel_path, rust_files, src_dir};
 
 /// Accessors the engine drains that hold no verb's request: (accessor, the reader's file, the
 /// reader, why it is no queue between Lua and the engine). Sorted.
@@ -72,7 +72,7 @@ const NOT_REQUESTS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "take_macros_dirty",
-        "windows/macros/mod.rs",
+        "frames/macros/mod.rs",
         "save_to_account_data",
         "the macro cache's changed flag, read once at the UI shutdown's account data save (0x528f00)",
     ),
@@ -180,7 +180,7 @@ pub(crate) fn production_files(root: &Path) -> Vec<(PathBuf, String)> {
         })
         .map(|f| {
             let text = std::fs::read_to_string(&f).expect("readable source");
-            let text = crate::test_support::production(&text);
+            let text = crate::game_test_support::production(&text);
             (f, text)
         })
         .collect()
@@ -553,7 +553,7 @@ fn no_borrow_end_hands_on_a_new_field() {
 const MESSAGE_REQUESTS: &[(&str, &str, u32)] = &[
     ("GlueLogin", "glue/login/mod.rs", 1752),
     ("SheathRequest", "units/creature_anim/sheath.rs", 2437),
-    ("StandStateRequest", "player.rs", 1712),
+    ("StandStateRequest", "player/mod.rs", 1712),
 ];
 
 /// The messages that carry none, under the reason each group has: (why, the messages). Each group

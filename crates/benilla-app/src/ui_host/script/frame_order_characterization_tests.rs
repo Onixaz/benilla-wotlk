@@ -984,7 +984,7 @@ fn a_move_key_during_a_cast_sends_its_cancel_in_the_call_and_queues_its_start() 
 struct ControlAfk(Vec<u32>);
 
 fn capture_control_afk(
-    afk: Res<crate::windows::chat::away::AfkMirror>,
+    afk: Res<crate::frames::chat::away::AfkMirror>,
     mut seen: ResMut<ControlAfk>,
 ) {
     seen.0.push(afk.0);
@@ -1005,7 +1005,7 @@ fn an_afk_players_move_key_clears_the_afk_ahead_of_the_move_start() {
     );
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::chat::away::AfkMirror>()
+        .resource_mut::<crate::frames::chat::away::AfkMirror>()
         .0 = 2;
     rig.run(1);
     rx.try_iter().count();
@@ -1271,7 +1271,7 @@ fn the_auto_ranged_reason_keeps_the_line_silent_until_the_teardown() {
     let at = |rig: &mut Rig, ms: u32| {
         rig.app
             .world_mut()
-            .resource_mut::<crate::windows::action::LastFailure>()
+            .resource_mut::<crate::frames::action::LastFailure>()
             .set_clock_ms(ms);
     };
     let lines =
@@ -1316,7 +1316,7 @@ fn the_melee_enter_clears_the_auto_ranged_reason() {
     let at = |rig: &mut Rig, ms: u32| {
         rig.app
             .world_mut()
-            .resource_mut::<crate::windows::action::LastFailure>()
+            .resource_mut::<crate::frames::action::LastFailure>()
             .set_clock_ms(ms);
     };
     // Put the prey `yards` from us along the line it stands on.

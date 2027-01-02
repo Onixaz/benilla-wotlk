@@ -30,7 +30,7 @@ fn lfg_errors(errors: impl IntoIterator<Item = String>) -> Vec<String> {
 fn finder() -> Option<(UiScript, benilla_ui::script::LfgCatalogView)> {
     let data = benilla_formats::wow_data_or_skip!(None);
     let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let catalog = crate::windows::lfg::read_catalog(&mut chain).expect("the dungeon finder tables");
+    let catalog = crate::frames::lfg::read_catalog(&mut chain).expect("the dungeon finder tables");
     let (mut s, _) = super::layer_tests::production_load_seeded(
         "lfd",
         false,
@@ -76,7 +76,7 @@ fn text(s: &UiScript, expr: &str) -> String {
 /// update shows the minimap eye.
 #[test]
 fn the_stock_dungeon_finder_lists_its_types_and_joins() {
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some((mut s, catalog)) = finder() else {
@@ -193,7 +193,7 @@ fn the_stock_dungeon_finder_lists_its_types_and_joins() {
 /// reason, with no script error.
 #[test]
 fn the_specific_list_shows_headers_and_locks() {
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some((mut s, catalog)) = finder() else {
@@ -239,7 +239,7 @@ fn the_specific_list_shows_headers_and_locks() {
 /// popup turns to the members' status; the group's formation hides it.
 #[test]
 fn the_ready_popup_answers_a_proposal() {
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some((mut s, catalog)) = finder() else {

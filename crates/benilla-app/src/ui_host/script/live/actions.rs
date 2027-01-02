@@ -8,7 +8,7 @@ use benilla_protocol::messages::{
 };
 use benilla_ui::script::SpellInfoSource;
 
-use crate::windows::action::ACTION_KIND_PET;
+use crate::frames::action::ACTION_KIND_PET;
 
 use super::LiveView;
 
@@ -43,10 +43,10 @@ impl<'w, 's> LiveView<'w, 's> {
     /// `f` over the usable walk's reads (`0x80b5d0`) as the view holds them at the call.
     pub(super) fn usable_reads<R>(
         &self,
-        f: impl FnOnce(&crate::windows::action::usable_cache::Reads<'_, 'w, 's>) -> R,
+        f: impl FnOnce(&crate::frames::action::usable_cache::Reads<'_, 'w, 's>) -> R,
     ) -> Option<R> {
         let (objects, items, commands) = self.containers.as_ref()?.item_reads();
-        let reads = crate::windows::action::usable_cache::Sources {
+        let reads = crate::frames::action::usable_cache::Sources {
             spells: self.spells.as_deref(),
             actions: self.actions.as_deref(),
             slots: self.slots.as_deref(),
@@ -116,7 +116,7 @@ impl<'w, 's> LiveView<'w, 's> {
         // A template with no on-use spell reads through a worn copy (`0x5a86b0`): its use enchant
         // in the arena leg (`0x51c548`-`0x51c573`) and for the spell (`0x510ef0`).
         let enchants = self.enchants.as_deref();
-        let worn = crate::windows::items::worn_use_copy(&me.0, objects, items, enchants, item_id);
+        let worn = crate::frames::items::worn_use_copy(&me.0, objects, items, enchants, item_id);
         if self.usable_world.in_arena()
             && template.is_some_and(|t| {
                 crate::spell::usable::arena_refuses(
@@ -224,7 +224,7 @@ impl<'w, 's> LiveView<'w, 's> {
         let (objects, items, _) = self.containers.as_ref()?.item_reads();
         let (_, me) = self.me()?;
         let enchants = self.enchants.as_deref();
-        let worn = crate::windows::items::worn_use_copy(&me.0, objects, items, enchants, item_id)?;
+        let worn = crate::frames::items::worn_use_copy(&me.0, objects, items, enchants, item_id)?;
         Some(crate::items::object_use_spell(
             worn,
             items.template_cached(item_id),
@@ -255,8 +255,8 @@ impl<'w, 's> LiveView<'w, 's> {
     /// Run `f` over the call's spell answers.
     fn answers<R>(&self, f: impl FnOnce(&dyn SpellInfoSource) -> R) -> Option<R> {
         let spells = self.spells.as_deref()?;
-        Some(f(&crate::windows::spell_info::Answers {
-            tables: crate::windows::spell_info::Tables {
+        Some(f(&crate::frames::spell_info::Answers {
+            tables: crate::frames::spell_info::Tables {
                 spells,
                 skill_lines: self.skill_lines.as_deref().map(|l| &*l.catalog),
                 talents: self.talents.as_deref().map(|t| &*t.catalog),
@@ -355,7 +355,7 @@ impl<'w, 's> LiveView<'w, 's> {
         let charges = t.spell_charges_0;
         let finite = charges != -1 && charges != 0;
         let find = |equipment_only, live_charges_only| {
-            crate::windows::items::find_item(
+            crate::frames::items::find_item(
                 &me.0,
                 objects,
                 r.item,
@@ -422,7 +422,7 @@ impl<'w, 's> LiveView<'w, 's> {
     }
 
     /// `GetActionTexture`'s icon for a spell, item or pet-action slot (`0x5a97f0`): the spell's
-    /// resolver ([`crate::windows::action::slots::spell_icon`]); an item's `Item.dbc` art; a pet
+    /// resolver ([`crate::frames::action::slots::spell_icon`]); an item's `Item.dbc` art; a pet
     /// action's spell icon or mode or order global.
     pub(super) fn slot_icon(&self, slot: u32) -> Option<Option<benilla_ui::script::ActionIcon>> {
         use benilla_ui::script::ActionIcon;
@@ -436,7 +436,7 @@ impl<'w, 's> LiveView<'w, 's> {
             ACTION_KIND_SPELL => self.spells.as_deref().and_then(|spells| {
                 let d = spells.catalog.get(button.action)?;
                 let me = self.me();
-                crate::windows::action::slots::spell_icon(
+                crate::frames::action::slots::spell_icon(
                     d,
                     self.companions.is_active_spell(button.action, d),
                     spells,
@@ -451,7 +451,7 @@ impl<'w, 's> LiveView<'w, 's> {
             // The `Item.dbc` row's display, else display 0 (`0x5a988e`): no template is read.
             ACTION_KIND_ITEM => Some(ActionIcon::Path(match containers.icons() {
                 Some(icons) => icons.carried_icon(button.action),
-                None => crate::windows::action::slots::MISSING_ITEM_ICON.to_string(),
+                None => crate::frames::action::slots::MISSING_ITEM_ICON.to_string(),
             })),
             // A macro's slot shows the weapon faces its bound spell would (`0x5a97f0`); its own
             // icon is the VM's.
@@ -460,7 +460,7 @@ impl<'w, 's> LiveView<'w, 's> {
                 .filter(|r| r.item == 0)
                 .and_then(|r| self.spells.as_deref()?.catalog.get(r.spell))
                 .and_then(|d| {
-                    crate::windows::action::auto_attack_icon(
+                    crate::frames::action::auto_attack_icon(
                         d,
                         self.me().map(|(_, s)| s),
                         &self.spells.as_deref()?.forms,
@@ -472,7 +472,7 @@ impl<'w, 's> LiveView<'w, 's> {
                 })
                 .map(ActionIcon::Path),
             k if k == ACTION_KIND_PET => self.pet_bar.as_deref().and_then(|bar| {
-                crate::windows::pet::temp_slot_icon(
+                crate::frames::pet::temp_slot_icon(
                     bar,
                     button.action,
                     self.spells.as_deref().map(|s| &s.catalog),
@@ -490,8 +490,8 @@ impl<'w, 's> LiveView<'w, 's> {
         let (_, items, _) = containers.item_reads();
         let display = items.template_cached(item).map_or(0, |t| t.display_info_id);
         Some(
-            crate::windows::items::item_icon(containers.icons(), display)
-                .unwrap_or_else(|| crate::windows::action::slots::MISSING_ITEM_ICON.to_string()),
+            crate::frames::items::item_icon(containers.icons(), display)
+                .unwrap_or_else(|| crate::frames::action::slots::MISSING_ITEM_ICON.to_string()),
         )
     }
 
@@ -519,8 +519,8 @@ impl<'w, 's> LiveView<'w, 's> {
                         _ => self.me().map(|(e, _)| e),
                     };
                     let auras = unit.and_then(|e| self.auras.get(e).ok());
-                    let active = crate::windows::action::toggle::macro_icon_active(spell, d, auras);
-                    crate::windows::action::toggle::shown_icon(d, active)
+                    let active = crate::frames::action::toggle::macro_icon_active(spell, d, auras);
+                    crate::frames::action::toggle::shown_icon(d, active)
                 }),
             _ => None,
         })
@@ -597,7 +597,7 @@ impl<'w, 's> LiveView<'w, 's> {
         let bound = self.bound.as_deref_mut()?;
         let held = self.containers.as_ref().and_then(|c| {
             let (objects, items, commands) = c.item_reads();
-            Some(crate::windows::macros::Held {
+            Some(crate::frames::macros::Held {
                 me: objects.player_object()?,
                 objects,
                 items,
@@ -606,7 +606,7 @@ impl<'w, 's> LiveView<'w, 's> {
             })
         });
         let (changed, resolved) = bound.set_item(index, item, target, held.as_ref());
-        let vm = crate::windows::macros::vm_bindings(&bound.0);
+        let vm = crate::frames::macros::vm_bindings(&bound.0);
         Some((changed, resolved, vm))
     }
 
@@ -625,12 +625,12 @@ impl<'w, 's> LiveView<'w, 's> {
             .pet_bar
             .as_deref()
             .zip(self.spells.as_deref())
-            .map(|(bar, spells)| crate::windows::pet_book::named_slots(bar, spells));
+            .map(|(bar, spells)| crate::frames::pet_book::named_slots(bar, spells));
         let book = self.book.as_deref()?;
         let bound = self.bound.as_deref_mut()?;
         let (changed, resolved) =
             bound.set_spell(index, spell, target, &book.live.book, pet.as_ref());
-        let vm = crate::windows::macros::vm_bindings(&bound.0);
+        let vm = crate::frames::macros::vm_bindings(&bound.0);
         Some((changed, resolved, vm))
     }
 
@@ -641,7 +641,7 @@ impl<'w, 's> LiveView<'w, 's> {
         change: benilla_ui::script::MacroChange,
     ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
         self.with_macros(|table, book, pet, held, bound| {
-            crate::windows::macros::apply_change(table, macros, book, pet, held, bound, change);
+            crate::frames::macros::apply_change(table, macros, book, pet, held, bound, change);
             true
         })
     }
@@ -659,23 +659,23 @@ impl<'w, 's> LiveView<'w, 's> {
     fn with_macros(
         &mut self,
         f: impl FnOnce(
-            &crate::windows::chat::commands::SlashCommands,
+            &crate::frames::chat::commands::SlashCommands,
             &benilla_ui::script::SpellBookState,
             Option<&benilla_ui::script::PetBookState>,
-            Option<&crate::windows::macros::Held>,
-            &mut crate::windows::macros::MacroBoundSpells,
+            Option<&crate::frames::macros::Held>,
+            &mut crate::frames::macros::MacroBoundSpells,
         ) -> bool,
     ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
         let pet = self
             .pet_bar
             .as_deref()
             .zip(self.spells.as_deref())
-            .map(|(bar, spells)| crate::windows::pet_book::named_slots(bar, spells));
+            .map(|(bar, spells)| crate::frames::pet_book::named_slots(bar, spells));
         let (table, book) = (self.macro_table.as_deref()?, self.book.as_deref()?);
         let bound = self.bound.as_deref_mut()?;
         let held = self.containers.as_ref().and_then(|c| {
             let (objects, items, commands) = c.item_reads();
-            Some(crate::windows::macros::Held {
+            Some(crate::frames::macros::Held {
                 me: objects.player_object()?,
                 objects,
                 items,
@@ -684,7 +684,7 @@ impl<'w, 's> LiveView<'w, 's> {
             })
         });
         f(table, &book.live.book, pet.as_ref(), held.as_ref(), bound)
-            .then(|| crate::windows::macros::vm_bindings(&bound.0))
+            .then(|| crate::frames::macros::vm_bindings(&bound.0))
     }
 
     /// Whether macro `index` is dynamic and on no bar slot, so no frame resolves it.
@@ -709,7 +709,7 @@ impl<'w, 's> LiveView<'w, 's> {
         };
         let spells = self.spells.as_deref();
         if r.item != 0 {
-            return crate::windows::action::slots::item_count(
+            return crate::frames::action::slots::item_count(
                 me, objects, items, commands, spells, r.item,
             );
         }
@@ -717,7 +717,7 @@ impl<'w, 's> LiveView<'w, 's> {
             return 0;
         }
         spells.and_then(|s| s.catalog.get(r.spell)).map_or(0, |d| {
-            crate::windows::action::slots::reagent_uses(d, |id| {
+            crate::frames::action::slots::reagent_uses(d, |id| {
                 benilla_ui::frames::items::count_of(
                     &me.0,
                     objects,
@@ -774,7 +774,7 @@ impl<'w, 's> LiveView<'w, 's> {
         caches.sets_usable = sets_usable;
         let changed = self.usable_reads(|r| {
             let mut out = Vec::new();
-            crate::windows::action::usable_cache::bar_pass(r, &mut caches, &mut out);
+            crate::frames::action::usable_cache::bar_pass(r, &mut caches, &mut out);
             !out.is_empty()
         })?;
         *self.usable.as_deref_mut()? = caches;
@@ -787,7 +787,7 @@ impl<'w, 's> LiveView<'w, 's> {
         let Ok(slot) = u8::try_from(slot) else {
             return Some(false);
         };
-        if usize::from(slot) >= crate::windows::action::usable_cache::BAR_SLOTS {
+        if usize::from(slot) >= crate::frames::action::usable_cache::BAR_SLOTS {
             return Some(false);
         }
         let net = self.commands.as_deref()?;

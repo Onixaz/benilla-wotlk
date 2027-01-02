@@ -413,7 +413,7 @@ fn a_shown_ping_pane_asks_for_a_tile_and_places_its_frame() {
     app.init_resource::<crate::ui_host::model_frame::ModelFrameRects>();
     app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
     app.init_resource::<UiModelTiles>();
-    app.init_resource::<crate::windows::minimap::MinimapWidget>();
+    app.init_resource::<crate::frames::minimap::MinimapWidget>();
     app.init_resource::<crate::ui_host::script::UiFrameCost>();
     app.init_resource::<crate::ui_host::script::UiCostWanted>();
     app.init_resource::<Time>();
@@ -525,7 +525,7 @@ fn a_shown_ping_pane_asks_for_a_tile_and_places_its_frame() {
         player.active = true;
         app.world_mut().insert_resource(player);
         app.world_mut()
-            .insert_resource(crate::windows::minimap::MinimapPing {
+            .insert_resource(crate::frames::minimap::MinimapPing {
                 point: (0.25 * diameter, 0.125 * diameter),
             });
         let mut script = app.world_mut().non_send_resource_mut::<UiScript>();

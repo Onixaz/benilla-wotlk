@@ -104,7 +104,7 @@ pub(crate) struct TrackedLive<'w, 's> {
     map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
     names: Option<Res<'w, crate::units::names::NameCache>>,
     net: Option<Res<'w, NetCommands>>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     go_templates: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
 }
 

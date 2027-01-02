@@ -486,7 +486,7 @@ pub(super) fn spawn_fetch(url: String) -> crossbeam_channel::Receiver<Option<Vec
 /// Whether this run may touch the network or the desktop for the alert: not a test, and not a
 /// capture or any other unattended run.
 pub(super) fn allowed() -> bool {
-    !cfg!(test) && !crate::run_mode::unattended()
+    !cfg!(test) && !crate::runtime::run_mode::unattended()
 }
 
 /// Whether the first glue VM of the process has been seen: the reference initialises its glue

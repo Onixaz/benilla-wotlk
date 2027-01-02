@@ -159,7 +159,7 @@ enum Step {
 impl Step {
     fn suffix(self) -> &'static str {
         match self {
-            Step::InputPass => "::host::bindings::run_input_pass",
+            Step::InputPass => "::runtime::bindings::run_input_pass",
             Step::Tick => "::extract::tick_script",
         }
     }
@@ -167,7 +167,7 @@ impl Step {
     fn add(self, schedule: &mut Schedule) {
         match self {
             Step::InputPass => {
-                schedule.add_systems(crate::host::bindings::run_input_pass.in_set(self))
+                schedule.add_systems(crate::runtime::bindings::run_input_pass.in_set(self))
             }
             Step::Tick => {
                 schedule.add_systems(crate::ui_host::script::extract::tick_script.in_set(self))
@@ -325,7 +325,7 @@ impl Rig {
         index.insert(PET, pet);
         world.resource_mut::<SelfGuid>().0 = Some(ME);
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .members
             .push(GroupMemberEntry {
                 name: "Bob".into(),
@@ -335,7 +335,7 @@ impl Rig {
                 roles: 0,
             });
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .reseat_party();
         *world.resource_mut::<Selection>() = Selection {
             target: Some(old),
@@ -348,7 +348,7 @@ impl Rig {
             start_recovery_ms: 1500,
             ..Default::default()
         };
-        world.insert_resource(crate::windows::action::Spells {
+        world.insert_resource(crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays(
                 [
                     (
@@ -370,10 +370,10 @@ impl Rig {
                 ]
                 .into(),
             ),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         {
-            let mut bar = world.resource_mut::<crate::windows::action::ActionSlots>();
+            let mut bar = world.resource_mut::<crate::frames::action::ActionSlots>();
             for (slot, spell) in [(0, BOLT), (1, NOVA)] {
                 bar.buttons.insert(
                     slot,
@@ -385,14 +385,14 @@ impl Rig {
                 );
             }
             world
-                .resource_mut::<crate::windows::action::PlayerActions>()
+                .resource_mut::<crate::frames::action::PlayerActions>()
                 .spells = [BOLT, NOVA].into();
         }
         world
             .resource_mut::<crate::spell::Cooldowns>()
             .start_recovery(NOVA, 30_000, Instant::now() - RAN);
         {
-            let mut bar = world.resource_mut::<crate::windows::pet::PetBar>();
+            let mut bar = world.resource_mut::<crate::frames::pet::PetBar>();
             bar.spells.pet_guid = PET;
             bar.spells.bar[0] = PetActionEntry::from(CLAW | (u32::from(PET_ACT_ENABLED) << 24));
         }
@@ -404,7 +404,7 @@ impl Rig {
         world.spawn((window, PrimaryWindow));
         let mut script = UiScript::new().expect("a VM");
         script.set_now(NOW);
-        world.insert_resource(crate::windows::spellbook::SpellBook::of(SpellBookState {
+        world.insert_resource(crate::frames::spellbook::SpellBook::of(SpellBookState {
             tabs: vec![SpellTabView {
                 name: "General".into(),
                 texture: None,
@@ -741,7 +741,7 @@ fn a_fed_items_clear_lands_before_the_world_clicks_payload_leg() {
             (benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1, 0),
         ])));
     world
-        .resource_mut::<crate::windows::action::LearnedAbilities>()
+        .resource_mut::<crate::frames::action::LearnedAbilities>()
         .feed_pet = Some(FEED_PET);
     rig.vm().set_container(
         0,
@@ -785,10 +785,10 @@ fn a_fed_items_clear_lands_before_the_world_clicks_payload_leg() {
     rig.lua(r#"DropItemOnUnit("pet")"#);
     let world = rig.app.world_mut();
     world
-        .run_system_once(crate::windows::action::drop_item::drop_item_on_unit)
+        .run_system_once(crate::frames::action::drop_item::drop_item_on_unit)
         .unwrap();
     world
-        .run_system_once(crate::windows::action::drop_item::drop_on_world_click)
+        .run_system_once(crate::frames::action::drop_item::drop_on_world_click)
         .unwrap();
     rig.vm().tick(0.01);
     assert!(
@@ -1030,7 +1030,7 @@ fn a_macros_target_then_cast_casts_at_the_new_target() {
     let index: u32 = rig.vm().eval("return MACRO_INDEX").expect("an index");
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::action::ActionSlots>()
+        .resource_mut::<crate::frames::action::ActionSlots>()
         .buttons
         .insert(
             2,
@@ -1067,7 +1067,7 @@ fn a_pet_bar_press_reaches_the_pet_and_its_bar() {
     assert!(
         rig.app
             .world()
-            .resource::<crate::windows::pet::PetBar>()
+            .resource::<crate::frames::pet::PetBar>()
             .cooldowns
             .record_count()
             > 0,
@@ -1126,7 +1126,7 @@ fn the_rune_regen_runs_before_the_tick() {
 #[test]
 fn the_presses_outside_the_feeds_cast_before_the_feed_and_tick() {
     let g = graph_or_skip!();
-    let recast = "::windows::tradeskill::drain_trade_skill";
+    let recast = "::frames::tradeskill::drain_trade_skill";
     assert!(
         g.before(recast, Step::InputPass.suffix()),
         "the recast precedes the frame's keys"
@@ -1668,7 +1668,7 @@ fn a_drop_on_the_pet_feeds_inside_its_call() {
             (benilla_protocol::field::FIELD_UNIT_CREATEDBY + 1, 0),
         ])));
     world
-        .resource_mut::<crate::windows::action::LearnedAbilities>()
+        .resource_mut::<crate::frames::action::LearnedAbilities>()
         .feed_pet = Some(FEED_PET);
     rig.vm().set_container(
         0,
@@ -1870,7 +1870,7 @@ fn cursor_run(
     targeting.enter(spell, commit, 0x40);
     targeting.count_at_commit(5);
     world
-        .resource_mut::<crate::windows::tradeskill::TradeSkillOpen>()
+        .resource_mut::<crate::frames::tradeskill::TradeSkillOpen>()
         .list
         .set_recast(3275, 2);
     rig.lua(TICK_DO);
@@ -2691,7 +2691,7 @@ fn cast_attack_presses_the_attack_icon_without_a_cast_packet() {
         let mut rig = rig_or_skip!(&[Step::Tick]);
         {
             let world = rig.app.world_mut();
-            let mut spells = world.resource_mut::<crate::windows::action::Spells>();
+            let mut spells = world.resource_mut::<crate::frames::action::Spells>();
             spells.catalog = SpellCatalog::from_displays(HashMap::from([(
                 ATTACK,
                 SpellDisplay {
@@ -2702,10 +2702,10 @@ fn cast_attack_presses_the_attack_icon_without_a_cast_packet() {
                 },
             )]));
             world
-                .resource_mut::<crate::windows::action::PlayerActions>()
+                .resource_mut::<crate::frames::action::PlayerActions>()
                 .spells = [ATTACK].into();
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
@@ -2715,7 +2715,7 @@ fn cast_attack_presses_the_attack_icon_without_a_cast_packet() {
                         kind: benilla_protocol::messages::ACTION_KIND_SPELL,
                     },
                 );
-            world.insert_resource(crate::windows::spellbook::SpellBook::of(SpellBookState {
+            world.insert_resource(crate::frames::spellbook::SpellBook::of(SpellBookState {
                 tabs: vec![SpellTabView {
                     name: "General".into(),
                     texture: None,
@@ -2774,7 +2774,7 @@ fn cast_attack_with_no_valid_target_sends_nothing_and_fires_no_event() {
         let mut rig = rig_or_skip!(&[Step::Tick]);
         {
             let world = rig.app.world_mut();
-            let mut spells = world.resource_mut::<crate::windows::action::Spells>();
+            let mut spells = world.resource_mut::<crate::frames::action::Spells>();
             spells.catalog = SpellCatalog::from_displays(HashMap::from([(
                 ATTACK,
                 SpellDisplay {
@@ -2785,10 +2785,10 @@ fn cast_attack_with_no_valid_target_sends_nothing_and_fires_no_event() {
                 },
             )]));
             world
-                .resource_mut::<crate::windows::action::PlayerActions>()
+                .resource_mut::<crate::frames::action::PlayerActions>()
                 .spells = [ATTACK].into();
             world
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     0,
@@ -2798,7 +2798,7 @@ fn cast_attack_with_no_valid_target_sends_nothing_and_fires_no_event() {
                         kind: benilla_protocol::messages::ACTION_KIND_SPELL,
                     },
                 );
-            world.insert_resource(crate::windows::spellbook::SpellBook::of(SpellBookState {
+            world.insert_resource(crate::frames::spellbook::SpellBook::of(SpellBookState {
                 tabs: vec![SpellTabView {
                     name: "General".into(),
                     texture: None,
@@ -2882,7 +2882,7 @@ fn a_worn_items_use_inside_a_stops_end_casts_the_held_record_at_it() {
 #[test]
 fn a_cursors_stop_chains_its_next_spell_before_the_selection_update() {
     let chained = |world: &mut World| {
-        let mut spells = world.resource_mut::<crate::windows::action::Spells>();
+        let mut spells = world.resource_mut::<crate::frames::action::Spells>();
         spells.catalog = SpellCatalog::from_displays(HashMap::from([
             (
                 BOLT,
@@ -2946,7 +2946,7 @@ fn a_pet_cursors_stop_chains_its_next_spell_as_the_pet() {
                 (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
             ]),
         );
-        let mut spells = world.resource_mut::<crate::windows::action::Spells>();
+        let mut spells = world.resource_mut::<crate::frames::action::Spells>();
         spells.catalog = SpellCatalog::from_displays(HashMap::from([
             (
                 BOLT,
@@ -3215,7 +3215,7 @@ fn a_form_cancel_drops_the_form_before_the_server_answers() {
                 )],
             ),
         ));
-        let mut spells = world.resource_mut::<crate::windows::action::Spells>();
+        let mut spells = world.resource_mut::<crate::frames::action::Spells>();
         let bear = SpellDisplay {
             name: "Bear Form".into(),
             shapeshift_form: Some(FORM),
@@ -3281,7 +3281,7 @@ fn a_casts_form_drop_listener_runs_before_the_send() {
                 )],
             ),
         ));
-        let mut spells = world.resource_mut::<crate::windows::action::Spells>();
+        let mut spells = world.resource_mut::<crate::frames::action::Spells>();
         // Bolt, `Attributes & 0x10000`: not while shapeshifted, so the send leaves the form.
         let bolt = SpellDisplay {
             name: "Bolt".into(),
@@ -3339,7 +3339,7 @@ const SHOOT: u32 = 5019;
 /// Shoot on the first action slot and repeating, beside Nova.
 fn shoot_repeating(rig: &mut Rig) {
     let world = rig.app.world_mut();
-    let mut spells = world.resource_mut::<crate::windows::action::Spells>();
+    let mut spells = world.resource_mut::<crate::frames::action::Spells>();
     spells.catalog = SpellCatalog::from_displays(HashMap::from([
         (
             NOVA,
@@ -3359,7 +3359,7 @@ fn shoot_repeating(rig: &mut Rig) {
         ),
     ]));
     world
-        .resource_mut::<crate::windows::action::ActionSlots>()
+        .resource_mut::<crate::frames::action::ActionSlots>()
         .buttons
         .insert(
             0,
@@ -3370,7 +3370,7 @@ fn shoot_repeating(rig: &mut Rig) {
             },
         );
     world
-        .resource_mut::<crate::windows::action::PlayerActions>()
+        .resource_mut::<crate::frames::action::PlayerActions>()
         .spells = [SHOOT, NOVA].into();
     world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(SHOOT);
 }
@@ -3551,7 +3551,7 @@ fn in_bear_form(rig: &mut Rig) {
             )],
         ),
     ));
-    let mut spells = world.resource_mut::<crate::windows::action::Spells>();
+    let mut spells = world.resource_mut::<crate::frames::action::Spells>();
     let bear = SpellDisplay {
         name: "Bear Form".into(),
         active_icon_id: 7,
@@ -3566,7 +3566,7 @@ fn in_bear_form(rig: &mut Rig) {
         .forms
         .insert(FORM, benilla_formats::ShapeshiftForm::default());
     world
-        .resource_mut::<crate::windows::action::ActionSlots>()
+        .resource_mut::<crate::frames::action::ActionSlots>()
         .buttons
         .insert(
             0,
@@ -3577,9 +3577,9 @@ fn in_bear_form(rig: &mut Rig) {
             },
         );
     world
-        .resource_mut::<crate::windows::action::PlayerActions>()
+        .resource_mut::<crate::frames::action::PlayerActions>()
         .spells = [BEAR].into();
-    world.insert_resource(crate::windows::spellbook::SpellBook::of(SpellBookState {
+    world.insert_resource(crate::frames::spellbook::SpellBook::of(SpellBookState {
         tabs: vec![SpellTabView {
             name: "General".into(),
             texture: None,
@@ -3681,7 +3681,7 @@ fn a_cancelled_form_reads_not_active_before_the_server_answers() {
         let mut spells = rig
             .app
             .world_mut()
-            .resource_mut::<crate::windows::action::Spells>();
+            .resource_mut::<crate::frames::action::Spells>();
         let bear = SpellDisplay {
             name: "Bear Form".into(),
             icon: Some("BearIcon".into()),
@@ -3734,7 +3734,7 @@ fn bear_macro_icons(
     in_bear_form(rig);
     let world = rig.app.world_mut();
     world
-        .resource_mut::<crate::windows::action::Spells>()
+        .resource_mut::<crate::frames::action::Spells>()
         .catalog = SpellCatalog::from_displays(bear.into_iter().map(|d| (BEAR, d)).collect());
     rig.lua(TICK_DO);
     rig.lua(&format!(
@@ -3747,7 +3747,7 @@ fn bear_macro_icons(
     let index: u32 = rig.vm().eval("return MACRO_INDEX").expect("an index");
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::macros::MacroBoundSpells>()
+        .resource_mut::<crate::frames::macros::MacroBoundSpells>()
         .0
         .insert(
             index,
@@ -3755,7 +3755,7 @@ fn bear_macro_icons(
         );
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::action::ActionSlots>()
+        .resource_mut::<crate::frames::action::ActionSlots>()
         .buttons
         .insert(
             0,
@@ -3863,7 +3863,7 @@ fn a_macro_on_a_pets_spell_draws_its_active_icon_by_the_pets_aura() {
     bear_macro_icons(&mut rig, "INV_Misc_QuestionMark", bear);
     let world = rig.app.world_mut();
     for bound in world
-        .resource_mut::<crate::windows::macros::MacroBoundSpells>()
+        .resource_mut::<crate::frames::macros::MacroBoundSpells>()
         .0
         .values_mut()
     {
@@ -3918,8 +3918,8 @@ fn a_form_leave_then_use_sends_after_the_drops_listeners() {
     let mut rig = rig_or_skip!(&[Step::Tick]);
     in_bear_form(&mut rig);
     let world = rig.app.world_mut();
-    crate::windows::shapeshift::cancel_aura_step(world, BEAR);
-    crate::windows::shapeshift::send_after_raises(world, ClientCommand::GameObjUse { guid: 0xf1 });
+    crate::frames::shapeshift::cancel_aura_step(world, BEAR);
+    crate::frames::shapeshift::send_after_raises(world, ClientCommand::GameObjUse { guid: 0xf1 });
     assert!(
         rig.sent().is_empty(),
         "nothing goes out before the listeners"
@@ -3967,7 +3967,7 @@ fn an_item_uses_form_drop_listener_sends_before_the_cancel_and_the_use() {
                 (WATER_GUID >> 32) as u32,
             ),
         ])));
-    let mut spells = world.resource_mut::<crate::windows::action::Spells>();
+    let mut spells = world.resource_mut::<crate::frames::action::Spells>();
     let bear = SpellDisplay {
         name: "Bear Form".into(),
         shapeshift_form: Some(5),
@@ -4087,8 +4087,8 @@ fn an_accepted_slotted_equips_lock_listener_sends_before_the_equip() {
     let index = rig
         .app
         .world_mut()
-        .resource_mut::<crate::windows::bind_confirm::PendingEquips>()
-        .add(crate::windows::bind_confirm::PendingEquip::Slot {
+        .resource_mut::<crate::frames::bind_confirm::PendingEquips>()
+        .add(crate::frames::bind_confirm::PendingEquip::Slot {
             bag: 0,
             slot: 1,
             dst: 15,
@@ -4127,7 +4127,7 @@ fn a_macro_lines_cast_reads_back_in_the_next_line() {
     let index: u32 = rig.vm().eval("return MACRO_INDEX").expect("an index");
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::action::ActionSlots>()
+        .resource_mut::<crate::frames::action::ActionSlots>()
         .buttons
         .insert(
             2,
@@ -4169,7 +4169,7 @@ fn self_pressing_macro(stack: usize) -> Option<(u32, u32, String)> {
             let index: u32 = rig.vm().eval("return MACRO_INDEX").expect("an index");
             rig.app
                 .world_mut()
-                .resource_mut::<crate::windows::action::ActionSlots>()
+                .resource_mut::<crate::frames::action::ActionSlots>()
                 .buttons
                 .insert(
                     2,
@@ -4309,7 +4309,7 @@ fn a_spell_failures_end_listener_reads_the_cast_still_pending() {
 fn chained_bolt_rig(rig: &mut Rig) -> u8 {
     {
         let world = rig.app.world_mut();
-        let mut spells = world.resource_mut::<crate::windows::action::Spells>();
+        let mut spells = world.resource_mut::<crate::frames::action::Spells>();
         spells.catalog = SpellCatalog::from_displays(HashMap::from([
             (
                 BOLT,
@@ -4557,7 +4557,7 @@ impl Rig {
                 ItemInfo {
                     inventory_type: 1,
                     class: 4,
-                    bonding: crate::windows::bind_confirm::BIND_WHEN_EQUIPPED,
+                    bonding: crate::frames::bind_confirm::BIND_WHEN_EQUIPPED,
                     ..template("Bound Helm")
                 },
             ),
@@ -4670,7 +4670,7 @@ impl Rig {
         world.resource_mut::<GuidIndex>().0.insert(VENDOR, vendor);
         // The UI watches the worn bag (`0xc23540`).
         world
-            .resource_mut::<crate::windows::items::watch::WatchedBags>()
+            .resource_mut::<crate::frames::items::watch::WatchedBags>()
             .0[0] = BAG_GUID;
         // `Sent()`: how many commands are on the wire, read from inside a chunk.
         let rx = self.rx.clone();
@@ -4927,7 +4927,7 @@ fn a_repair_click_is_sent_inside_its_call() {
     let mut rig = bag_rig!();
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::merchant::MerchantOpen>()
+        .resource_mut::<crate::frames::merchant::MerchantOpen>()
         .open(VENDOR, Vec::new());
     for (call, item_guid) in [
         ("PickupContainerItem(0, 2)", HELM_GUID),
@@ -5127,7 +5127,7 @@ fn imbue_asks(unit_flags: u32, asks: bool) {
             (main_hand + 1, (WEAPON_GUID >> 32) as u32),
         ])));
     // Bolt as Rockbiter's shape: the item word and the main-hand attribute (`Attributes & 0x200`).
-    world.insert_resource(crate::windows::action::Spells {
+    world.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(
             [(
                 BOLT,
@@ -5141,7 +5141,7 @@ fn imbue_asks(unit_flags: u32, asks: bool) {
             )]
             .into(),
         ),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     rig.lua(TICK_DO);
     rig.lua(
@@ -5155,7 +5155,7 @@ fn imbue_asks(unit_flags: u32, asks: bool) {
     let parked = rig
         .app
         .world()
-        .resource::<crate::windows::socket::SpellEnchantConfirm>()
+        .resource::<crate::frames::socket::SpellEnchantConfirm>()
         .parked;
     let sent = rig.sent().iter().any(|c| {
         matches!(
@@ -5186,10 +5186,10 @@ fn stuck_and_summon_friend_cast_through_the_cast_entry_inside_their_calls() {
         let world = rig.app.world_mut();
         // Register custom book spells with `SPELL_EFFECT_STUCK` (84) and
         // `SPELL_EFFECT_SUMMON_RAF_FRIEND` (152) to prove neither verb hardcodes a spell id.
-        let mut spells = world.resource_mut::<crate::windows::action::Spells>();
+        let mut spells = world.resource_mut::<crate::frames::action::Spells>();
         let stuck = SpellDisplay {
             name: "Auto-Unstuck".into(),
-            effects: [crate::windows::gm_ticket::SPELL_EFFECT_STUCK, 0, 0],
+            effects: [crate::frames::gm_ticket::SPELL_EFFECT_STUCK, 0, 0],
             ..Default::default()
         };
         let summon = SpellDisplay {
@@ -5202,7 +5202,7 @@ fn stuck_and_summon_friend_cast_through_the_cast_entry_inside_their_calls() {
             (STUCK_SPELL, stuck),
             (SUMMON_SPELL, summon),
         ]));
-        let mut actions = world.resource_mut::<crate::windows::action::PlayerActions>();
+        let mut actions = world.resource_mut::<crate::frames::action::PlayerActions>();
         actions.spells.insert(STUCK_SPELL);
         actions.spells.insert(SUMMON_SPELL);
         // Mark `party1` (`NEW`) as a linked Refer-a-Friend player on the same faction, alive.

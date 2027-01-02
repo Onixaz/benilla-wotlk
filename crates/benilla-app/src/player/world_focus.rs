@@ -109,7 +109,7 @@ pub(super) fn release_post_snap_hold(
     mut player: ResMut<Player>,
     progress: Option<Res<WorldLoadProgress>>,
     time: Res<Time>,
-    clock: crate::host::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
     mut last_counters: Local<Option<[usize; 6]>>,
     net_cmds: Option<Res<benilla_session::net::NetCommands>>,
 ) {

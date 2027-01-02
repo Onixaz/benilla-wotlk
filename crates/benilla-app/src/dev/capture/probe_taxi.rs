@@ -13,8 +13,8 @@ use benilla_formats::{load_taxi_nodes, load_taxi_path_nodes};
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
+use crate::frames::taxi::TaxiState;
 use crate::player::Player;
-use crate::windows::taxi::TaxiState;
 use benilla_assets::{LockRecover, WorldAssets};
 use benilla_session::net::{ClientCommand, Guid, NetEntity, ObjectStore, SelfPlayer};
 

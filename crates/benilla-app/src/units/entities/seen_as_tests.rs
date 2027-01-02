@@ -246,7 +246,7 @@ fn misc_value_b_limits_the_change_to_players_we_are_hostile_to() {
 fn the_auras_start_and_end_play_its_kit_on_the_units_it_passes() {
     let mut app = cached_world();
     let visual = 9_571;
-    let mut spells = crate::windows::action::Spells::empty_for_tests();
+    let mut spells = crate::frames::action::Spells::empty_for_tests();
     let display = || SpellDisplay {
         visual,
         ..goggles(1)

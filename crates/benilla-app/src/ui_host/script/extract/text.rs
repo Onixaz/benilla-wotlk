@@ -518,7 +518,7 @@ mod caret_tests {
         app.init_resource::<crate::ui_host::model_frame::ModelFrameRects>();
         app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
         app.init_resource::<crate::ui_host::models::UiModelTiles>();
-        app.init_resource::<crate::windows::minimap::MinimapWidget>();
+        app.init_resource::<crate::frames::minimap::MinimapWidget>();
         app.init_resource::<crate::ui_host::script::UiFrameCost>();
         app.init_resource::<crate::ui_host::script::UiCostWanted>();
         app.init_resource::<Time>();

@@ -467,7 +467,7 @@ fn an_accept_reads_the_cvar_its_last_accept_wrote() {
     let _ = benilla_formats::wow_data_or_skip!();
     let (mut app, _rx, _) = stock_app();
     app.world_mut()
-        .insert_resource(crate::host::cvars::Cvars::default());
+        .insert_resource(crate::runtime::cvars::Cvars::default());
     run(
         &mut app,
         "Pin = {} AcceptTOS() AcceptScanning() \
@@ -476,7 +476,7 @@ fn an_accept_reads_the_cvar_its_last_accept_wrote() {
     assert_eq!(pins(&app), strings(&["11"]));
     let table = |app: &App, name: &str| {
         app.world()
-            .resource::<crate::host::cvars::Cvars>()
+            .resource::<crate::runtime::cvars::Cvars>()
             .get(name)
             .map(str::to_string)
     };
