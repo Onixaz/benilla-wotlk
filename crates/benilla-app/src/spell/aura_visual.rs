@@ -521,7 +521,7 @@ pub(crate) fn drain_aura_procs(
     (mut kit_clears, mut list_clears, spells): (
         MessageReader<crate::units::creature_anim::KitEffectClear>,
         MessageReader<crate::units::creature_anim::UnitEffectClear>,
-        Option<Res<crate::windows::action::Spells>>,
+        Option<Res<crate::frames::action::Spells>>,
     ),
     time: Res<Time>,
     mut commands: Commands,
@@ -1085,7 +1085,7 @@ fn skips_harmful_body_colour(
     net: &benilla_session::net::NetEntity,
     store: Option<&benilla_session::net::ObjectStore>,
     names: Option<&crate::units::names::NameCache>,
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
     spell_id: u32,
 ) -> bool {
     use crate::units::names::type_flags::NO_HARMFUL_BODY_COLOUR;
@@ -1113,7 +1113,7 @@ pub(crate) fn play_body_procs(
     )>,
     creatures: Option<Res<crate::units::entities::Creatures>>,
     names: Option<Res<crate::units::names::NameCache>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
 ) {
     let now = time.elapsed_secs();
     let mut fresh: bevy::ecs::entity::EntityHashMap<AuraNodes> = Default::default();

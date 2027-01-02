@@ -137,7 +137,7 @@ fn beam_app_area_flags(area_flags: u32) -> App {
         )
         .with_chain_effect(COMBO_B, lightning()),
     ));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([
             (
                 CHAIN_SPELL,
@@ -161,7 +161,7 @@ fn beam_app_area_flags(area_flags: u32) -> App {
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(Update, spawn_chain_beams);
     app

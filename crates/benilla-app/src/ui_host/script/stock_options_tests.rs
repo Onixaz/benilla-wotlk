@@ -4,7 +4,7 @@
 
 use benilla_ui::script::{ScreenResolution, ScriptValue, UiScript, VideoCaps};
 
-use crate::host::local_state::test_env::ENV_LOCK;
+use crate::runtime::local_state::test_env::ENV_LOCK;
 
 /// The display facts the Video panels' `OnLoad`s read, as the host pushes them.
 fn seed_display(s: &mut UiScript) {

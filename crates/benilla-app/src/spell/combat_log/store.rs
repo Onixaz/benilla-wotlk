@@ -301,7 +301,7 @@ pub(crate) fn send(world: &mut World) {
                 .and_then(|log| Some(log.store.get(id)?.pack(&unknown)));
             if let (Some(line), Some(mut file)) = (
                 line,
-                world.get_resource_mut::<crate::windows::chat::logging::CombatLogFile>(),
+                world.get_resource_mut::<crate::frames::chat::logging::CombatLogFile>(),
             ) {
                 file.record(&line);
             }

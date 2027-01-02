@@ -64,7 +64,7 @@ const LEAVE_SPY: &str = "RegisterCVar('charzLeave', '') local f = CreateFrame('F
 fn leave_log(rig: &Rig) -> &str {
     rig.app
         .world()
-        .resource::<crate::host::cvars::Cvars>()
+        .resource::<crate::runtime::cvars::Cvars>()
         .get("charzLeave")
         .unwrap_or_default()
 }
@@ -219,10 +219,10 @@ fn an_in_game_login_refusal_cancels_a_pending_logout() {
     );
     let world = rig.app.world_mut();
     assert!(!world
-        .resource::<crate::windows::logout::LogoutState>()
+        .resource::<crate::frames::logout::LogoutState>()
         .pending());
     world.resource_mut::<super::live::UiEvents>().set_aside();
-    crate::windows::logout::set_in_game(world, true);
+    crate::frames::logout::set_in_game(world, true);
     let next = world.resource::<super::live::UiEvents>().names();
     assert!(!next.contains(&"LOGOUT_CANCEL"), "{next:?}");
 }
@@ -235,7 +235,7 @@ fn an_in_game_login_refusal_cancels_a_pending_logout() {
 #[test]
 fn a_movie_plays_in_the_trigger_s_turn() {
     // The movie's `.avi` lies loose in the install's locale folder.
-    let _loose = crate::host::loose_files::lay_install();
+    let _loose = crate::runtime::loose_files::lay_install();
     let Some((mut rig, rx)) = logged_in() else {
         return;
     };
@@ -297,12 +297,17 @@ fn the_session_verbs_read_and_set_at_the_call() {
     );
     call(&mut rig, "Screenshot() return ''");
     assert_eq!(
-        crate::host::screenshot::asked(rig.app.world()),
-        Some(crate::host::screenshot::Asker::Game),
+        crate::runtime::screenshot::asked(rig.app.world()),
+        Some(crate::runtime::screenshot::Asker::Game),
         "stored in the call"
     );
     call(&mut rig, "ReloadUI() return ''");
-    assert!(rig.app.world().resource::<super::ReloadUiPending>().0);
+    assert!(
+        rig.app
+            .world()
+            .resource::<crate::frames::lifecycle::ReloadUiPending>()
+            .0
+    );
 }
 
 /// The link's loss clears the pending byte with no event (`0x6b12fd`), so the next login's world
@@ -330,11 +335,11 @@ fn a_lost_link_drops_a_pending_logout_silently() {
     assert!(sent(&rx).is_empty(), "nothing calls the logout off");
     let world = rig.app.world_mut();
     assert!(!world
-        .resource::<crate::windows::logout::LogoutState>()
+        .resource::<crate::frames::logout::LogoutState>()
         .pending());
     world.resource_mut::<super::live::UiEvents>().set_aside();
-    crate::windows::logout::set_in_game(world, false);
-    crate::windows::logout::set_in_game(world, true);
+    crate::frames::logout::set_in_game(world, false);
+    crate::frames::logout::set_in_game(world, true);
     let next = world.resource::<super::live::UiEvents>().names();
     assert!(!next.contains(&"LOGOUT_CANCEL"), "{next:?}");
 }

@@ -45,7 +45,7 @@ pub(crate) fn save_to_cvars(world: &mut World) {
         return;
     };
     world.resource_scope(|world, rig: Mut<CameraControl>| {
-        if let Some(mut cvars) = world.get_resource_mut::<crate::host::cvars::Cvars>() {
+        if let Some(mut cvars) = world.get_resource_mut::<crate::runtime::cvars::Cvars>() {
             save_settings(&rig, Some(pitch), &mut cvars);
         }
     });
@@ -57,7 +57,7 @@ pub(crate) fn save_to_cvars(world: &mut World) {
 pub(super) fn save_settings(
     rig: &CameraControl,
     pitch: Option<f32>,
-    cvars: &mut crate::host::cvars::Cvars,
+    cvars: &mut crate::runtime::cvars::Cvars,
 ) {
     let distance = rig.vehicle_exit_zoom.unwrap_or(rig.target_distance);
     let row = if rig.vehicle_zoom {
@@ -77,7 +77,7 @@ pub(super) fn save_settings(
 pub(crate) fn restore_from_cvars(world: &mut World) {
     let read = |world: &World, name: &str| {
         world
-            .get_resource::<crate::host::cvars::Cvars>()
+            .get_resource::<crate::runtime::cvars::Cvars>()
             .and_then(|c| c.num(name))
             .filter(|v| v.is_finite())
     };

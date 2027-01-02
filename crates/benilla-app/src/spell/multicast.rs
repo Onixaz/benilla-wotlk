@@ -5,8 +5,8 @@ use bevy::prelude::*;
 use benilla_formats::{SpellCatalog, SpellDisplay};
 use benilla_protocol::messages::ACTION_KIND_SPELL;
 
-use crate::host::cvars::Cvars;
-use crate::windows::action::ActionSlots;
+use crate::frames::action::ActionSlots;
+use crate::runtime::cvars::Cvars;
 use benilla_session::net::NetCommands;
 
 /// The calls and Totemic Recall (`0xaccccc`): their learn or unlearn refills the bar.
@@ -133,7 +133,7 @@ pub(crate) fn refill_if_due(world: &mut World) {
             Ok(written) => {
                 // Each written slot signals (`0x5aae80`), in turn with the handler's events.
                 for slot in written {
-                    crate::windows::action::slots::slot_changed(world, slot);
+                    crate::frames::action::slots::slot_changed(world, slot);
                 }
                 crate::ui_host::script::live::fire_handler_events(world);
             }

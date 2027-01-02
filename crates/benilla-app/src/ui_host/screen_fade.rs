@@ -162,7 +162,7 @@ impl Plugin for ScreenFadePlugin {
                 .in_set(FadeCoverLayer)
                 .in_set(crate::ui_host::screen_layer::LayerPaints)
                 .in_set(crate::game_loop::RenderStep::Layers)
-                .after(crate::glue::loading_screen::LoadingCoverLayer)
+                .after(crate::ui_host::loading_screen::LoadingCoverLayer)
                 .before(crate::game_world::cinematic::FadeLayer),
         );
     }

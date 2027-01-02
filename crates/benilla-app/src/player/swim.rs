@@ -302,7 +302,7 @@ pub(super) fn decide(
 ) -> bool {
     let swimming = update_swimming(player, surface_y, unit_flags);
     if swimming && !was {
-        crate::windows::tutorial::swim_start(commands);
+        crate::frames::tutorial::swim_start(commands);
     }
     swimming
 }
@@ -328,7 +328,7 @@ pub(super) fn decide_on_path(
     }
     super::server_ride::mirror_word(player);
     if swimming && !was {
-        crate::windows::tutorial::swim_start(commands);
+        crate::frames::tutorial::swim_start(commands);
     }
     swimming
 }
@@ -372,8 +372,8 @@ pub(super) fn status_edge(commands: &mut Commands, was: bool, status: bool) {
             if let Some(mut n) = world.get_resource_mut::<UsableUpdates>() {
                 n.0 += 1;
             }
-            crate::windows::action::usable_cache::step(
-                crate::windows::action::usable_cache::Pass::Full,
+            crate::frames::action::usable_cache::step(
+                crate::frames::action::usable_cache::Pass::Full,
             )(world);
             crate::ui_host::script::live::fire_handler_events(world);
         });
@@ -867,8 +867,8 @@ mod tests {
         let deep = swim_enter_depth(HUMAN_MALE) as f32 + 1.0;
         let shallow = swim_exit_depth(HUMAN_MALE) - 0.5;
         let run = |mut player: Player, depth: f32| -> String {
-            let mut w = crate::windows::action::usable_cache::tests::world(Vec::new(), &[], &[]);
-            w.insert_resource(crate::windows::tutorial::Tutorials::banked_for_test());
+            let mut w = crate::frames::action::usable_cache::tests::world(Vec::new(), &[], &[]);
+            w.insert_resource(crate::frames::tutorial::Tutorials::banked_for_test());
             let script = benilla_ui::script::UiScript::new().unwrap();
             script
                 .run(

@@ -98,10 +98,10 @@ struct LiveFps {
     threads_at_start: Option<Vec<(usize, String, f64, f64)>>,
     /// The page-fault counters at the window's first frame (`perf::process_faults`).
     faults_at_start: Option<(u64, u64)>,
-    /// Process CPU seconds at the first sampled frame ([`crate::host::perf::process_cpu_secs`]),
+    /// Process CPU seconds at the first sampled frame ([`crate::runtime::perf::process_cpu_secs`]),
     /// the baseline for `cpu_ms`/`cpu_pct`.
     cpu_at_start: Option<f64>,
-    /// Machine-wide CPU ticks at the first sampled frame ([`crate::host::perf::system_cpu_ticks`]),
+    /// Machine-wide CPU ticks at the first sampled frame ([`crate::runtime::perf::system_cpu_ticks`]),
     /// the baseline for `sys_busy_pct`: whether other processes competed for the cores.
     sys_at_start: Option<(u64, u64)>,
     /// Occlusion, from `WindowOccluded`: macOS throttles a fully covered window to ~1 fps.
@@ -113,9 +113,9 @@ struct LiveFps {
 /// The rest of [`drive_live_fps`]'s params, bundled under the 16-SystemParam ceiling.
 type ScreenParams<'w, 's> = (
     Query<'w, 's, &'static bevy::window::Monitor>,
-    Option<Res<'w, crate::host::perf::GpuMsShared>>,
+    Option<Res<'w, crate::runtime::perf::GpuMsShared>>,
     Local<'s, Vec<f32>>,
-    Option<Res<'w, crate::host::perf::WgpuCensusShared>>,
+    Option<Res<'w, crate::runtime::perf::WgpuCensusShared>>,
     // Every camera, for `views=`: active views, each its own pass set.
     Query<'w, 's, &'static Camera>,
     // The UI's live texture-identity runs (`ui_batches=`): one draw each in the custom 2D UI lane.
@@ -137,10 +137,10 @@ type ScreenParams<'w, 's> = (
     MessageReader<'w, 's, AssetEvent<Mesh>>,
     MessageReader<'w, 's, AssetEvent<benilla_assets::materials::WowModelMaterial>>,
     Res<'w, Time<bevy::time::Virtual>>,
-    ResMut<'w, crate::host::perf::MainThreadSplit>,
+    ResMut<'w, crate::runtime::perf::MainThreadSplit>,
     // `blend_mismatch=` (`perf::blend_check`): draws whose bound blend state contradicts their
     // material.
-    Option<Res<'w, crate::host::perf::BlendMismatchShared>>,
+    Option<Res<'w, crate::runtime::perf::BlendMismatchShared>>,
 );
 
 #[derive(SystemParam)]
@@ -252,11 +252,11 @@ fn drive_live_fps(
         }
         LiveFpsPhase::Sampling => {
             if probe.samples.is_empty() {
-                probe.cpu_at_start = crate::host::perf::process_cpu_secs();
-                probe.threads_at_start = crate::host::perf::thread_cpu_table();
-                probe.faults_at_start = crate::host::perf::process_faults();
+                probe.cpu_at_start = crate::runtime::perf::process_cpu_secs();
+                probe.threads_at_start = crate::runtime::perf::thread_cpu_table();
+                probe.faults_at_start = crate::runtime::perf::process_faults();
                 main_split.restart();
-                probe.sys_at_start = crate::host::perf::system_cpu_ticks();
+                probe.sys_at_start = crate::runtime::perf::system_cpu_ticks();
                 // Restart churn with the window so warmup does not read as a ratchet.
                 census.restart_churn();
                 probe.occluded_frames = 0;
@@ -266,7 +266,7 @@ fn drive_live_fps(
             }
             let ms = time.delta_secs() * 1000.0;
             probe.samples.push(ms);
-            let cpu_now = crate::host::perf::process_cpu_secs();
+            let cpu_now = crate::runtime::perf::process_cpu_secs();
             let cpu_ms = match (probe.cpu_prev, cpu_now) {
                 (Some(a), Some(b)) => ((b - a) * 1000.0) as f32,
                 _ => 0.0,
@@ -388,7 +388,7 @@ fn drive_live_fps(
             };
             // Process CPU per frame across every thread (`perf::process_cpu_secs`).
             let v_len = v.len();
-            let cpu = match (probe.cpu_at_start, crate::host::perf::process_cpu_secs()) {
+            let cpu = match (probe.cpu_at_start, crate::runtime::perf::process_cpu_secs()) {
                 (Some(t0), Some(t1)) => {
                     let per_frame_ms = (t1 - t0) * 1000.0 / v.len() as f64;
                     // CPU percentiles, frames over the 60 Hz budget, and the worst six as
@@ -425,7 +425,7 @@ fn drive_live_fps(
                     // Per thread, ms per frame; threads sharing a name (a pool) are summed.
                     let threads = match (
                         &probe.threads_at_start,
-                        crate::host::perf::thread_cpu_table(),
+                        crate::runtime::perf::thread_cpu_table(),
                     ) {
                         (Some(t0), Some(t1)) => {
                             let start: std::collections::HashMap<usize, (f64, f64)> =
@@ -464,7 +464,7 @@ fn drive_live_fps(
                             // zero-filling pages.
                             let faults = match (
                                 probe.faults_at_start,
-                                crate::host::perf::process_faults(),
+                                crate::runtime::perf::process_faults(),
                             ) {
                                 (Some((mi0, ma0)), Some((mi1, ma1))) => format!(
                                     " faults={:.0}/{:.1}",
@@ -489,7 +489,7 @@ fn drive_live_fps(
             };
             // Machine-wide busy share over the window: `cpu_ms` rises under outside load, so legs
             // compare only at similar `sys_busy_pct`. A stamp, not a gate.
-            let sys = match (probe.sys_at_start, crate::host::perf::system_cpu_ticks()) {
+            let sys = match (probe.sys_at_start, crate::runtime::perf::system_cpu_ticks()) {
                 (Some((b0, t0)), Some((b1, t1))) if t1 > t0 => {
                     format!(
                         " sys_busy_pct={:.0}",

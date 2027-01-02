@@ -45,7 +45,7 @@ fn loot_probe(
     player: Res<Player>,
     units: Query<(&Guid, &NetEntity, &ObjectStore, &Transform), Without<SelfPlayer>>,
     net: Res<NetCommands>,
-    mut latch: ResMut<crate::windows::loot::LootLatch>,
+    mut latch: ResMut<crate::frames::loot::LootLatch>,
     mut commands: Commands,
 ) {
     if self_q.is_empty() {

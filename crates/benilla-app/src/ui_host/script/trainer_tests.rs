@@ -830,7 +830,7 @@ fn a_long_row_name_keeps_to_its_column_and_the_rank_to_the_row_end() {
 #[test]
 fn learning_a_spell_keeps_the_filter_and_a_re_open_resets_the_collapse_alone() {
     benilla_formats::wow_data_or_skip!();
-    use crate::windows::trainer::TrainerOpen;
+    use crate::frames::trainer::TrainerOpen;
     const DAZALAR: u64 = 0xabc;
 
     let mut s = trainer_script_base();
@@ -984,7 +984,7 @@ return n";
 #[test]
 fn the_stock_trainer_rows_turn_white_hovered_or_selected() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =

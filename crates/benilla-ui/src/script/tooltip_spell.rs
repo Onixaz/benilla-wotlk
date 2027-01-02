@@ -18,15 +18,10 @@ use mlua::{Lua, MultiValue, Table, Value};
 
 use super::binding_abi::IntCast;
 use super::object::frame_handle_of;
+use super::palette::{GOLD, GRAY, GREEN, RED, WHITE};
 use super::tooltip::{append_line, clear_content, fire_cleared, tip_mut};
 use super::{Model, TrainerTooltip};
 use crate::widget::FrameHandle;
-
-const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-/// The rank column's gray, `0xff808080`.
-const GRAY: [f32; 4] = [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0];
-/// The description gold, `0xffffd200`.
-const GOLD: [f32; 4] = [1.0, 210.0 / 255.0, 0.0, 1.0];
 
 /// One spell's tooltip, every string resolved by the app.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -192,11 +187,6 @@ pub(super) enum TalentHint {
     /// `TALENT_TOOLTIP_REMOVEPREVIEWPOINT`, red: a preview point can come off.
     RemovePreview,
 }
-
-/// The talent learn hint's green, `0xff00ff00`.
-const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
-/// The unmet-requirement red, `0xffff2020` (the item builder's red).
-const RED: [f32; 4] = [1.0, 32.0 / 255.0, 32.0 / 255.0, 1.0];
 
 /// The spell builder's options; `Default` is the plain spell hover.
 #[derive(Clone, Copy, Default)]

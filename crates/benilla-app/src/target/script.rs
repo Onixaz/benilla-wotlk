@@ -17,11 +17,11 @@ pub(crate) struct ScriptSelect<'w, 's> {
     /// The app's unit-token resolver. The VM's own reads the same grammar
     /// ([`benilla_ui::script::parse_unit_token`]), so `TargetUnit("party1target")` and
     /// `CheckInteractDistance("party1target", …)` name the same unit.
-    tokens: crate::windows::unit::UnitTokens<'w, 's>,
+    tokens: crate::frames::unit::UnitTokens<'w, 's>,
     /// `TargetDirection*`'s latch (`[0xbd07d8]`), optional for minimal test worlds.
     directional: Option<ResMut<'w, scan::DirectionalTarget>>,
     /// The player's four totem slots (`[0xbd0b00]`), for `TargetTotem` (`0x5262e0`).
-    totems: Option<Res<'w, crate::windows::totem::Totems>>,
+    totems: Option<Res<'w, crate::frames::totem::Totems>>,
     /// The SetSelection tail shared with the world click, `/target` and `/assist`, classification
     /// included.
     commit: SelectCommit<'w, 's>,
@@ -67,7 +67,7 @@ impl ScriptSelect<'_, '_> {
                 let guid = self.tokens.guid_of(
                     &token,
                     self.commit.selection.as_ref(),
-                    crate::windows::unit::VmUnits::of(script),
+                    crate::frames::unit::VmUnits::of(script),
                 );
                 if let Some(guid) = guid {
                     self.target_if_valid(guid, ui);
@@ -80,7 +80,7 @@ impl ScriptSelect<'_, '_> {
                 let basis = self.tokens.resolve(
                     &token,
                     self.commit.selection.as_ref(),
-                    crate::windows::unit::VmUnits::of(script),
+                    crate::frames::unit::VmUnits::of(script),
                 );
                 match basis {
                     Some((basis, _)) => {
@@ -94,7 +94,7 @@ impl ScriptSelect<'_, '_> {
                         let line =
                             benilla_ui::frames::action::errors::UiError::key(unit_miss_key(&token));
                         ui.write(move |s| {
-                            crate::windows::action::signals::SignalSink::line(s, line)
+                            crate::frames::action::signals::SignalSink::line(s, line)
                         });
                     }
                 }
@@ -153,7 +153,7 @@ impl ScriptSelect<'_, '_> {
         let named = self.tokens.resolve(
             unit,
             self.commit.selection.as_ref(),
-            crate::windows::unit::VmUnits::of(vm),
+            crate::frames::unit::VmUnits::of(vm),
         );
         named.or_else(|| self.by_name.attackable(unit, exact))
     }
@@ -172,7 +172,7 @@ impl ScriptSelect<'_, '_> {
         let token = self.tokens.token_guid_or_unknown(
             unit,
             self.commit.selection.as_ref(),
-            crate::windows::unit::VmUnits::of(vm),
+            crate::frames::unit::VmUnits::of(vm),
         );
         match token {
             Ok(Some(guid)) => Some(guid),
@@ -297,7 +297,7 @@ fn target_by_name_step(
     mut requests: MessageReader<by_name::TargetByNameRequest>,
     scan_params: ByNameScan,
     mut commit: SelectCommit,
-    mut signals: crate::windows::action::signals::QueuedSignals,
+    mut signals: crate::frames::action::signals::QueuedSignals,
 ) -> Option<bool> {
     let request = requests.read().next()?;
     let unheld = by_name::target_named(
@@ -324,7 +324,7 @@ fn assist_step(
     mut requests: MessageReader<by_name::AssistRequest>,
     scan_params: ByNameScan,
     mut commit: SelectCommit,
-    mut signals: crate::windows::action::signals::QueuedSignals,
+    mut signals: crate::frames::action::signals::QueuedSignals,
 ) -> Option<bool> {
     let request = requests.read().next()?;
     let unheld = by_name::assist_named(
@@ -375,10 +375,10 @@ mod tests {
         world.insert_resource(NetCommands(tx));
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::AutoRepeatActive>();
-        world.init_resource::<crate::windows::loot::LootState>();
-        world.init_resource::<crate::windows::loot::LootLatch>();
+        world.init_resource::<crate::frames::loot::LootState>();
+        world.init_resource::<crate::frames::loot::LootLatch>();
         world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
-        world.init_resource::<crate::windows::party::GroupState>();
+        world.init_resource::<crate::frames::party::GroupState>();
         world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<benilla_session::net::Reputations>();
         world.init_resource::<super::super::AssistAttack>();
@@ -386,7 +386,7 @@ mod tests {
         world.init_resource::<scan::LastEnemy>();
         world.init_resource::<scan::LastFriend>();
         world.init_resource::<scan::DirectionalTarget>();
-        world.init_resource::<crate::windows::totem::Totems>();
+        world.init_resource::<crate::frames::totem::Totems>();
         world.init_resource::<crate::units::names::NameCache>();
         world.init_resource::<benilla_world::camera_step::WorldViewRect>();
         world.init_resource::<scan::TabHistory>();
@@ -638,7 +638,7 @@ mod tests {
         index.insert(PET, pet);
         index.insert(MEMBER, member);
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -711,7 +711,7 @@ mod tests {
         const MEMBER: u64 = 0x1234;
         let mut world = script_world();
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -817,7 +817,7 @@ mod tests {
             .0
             .insert(MOB, mob);
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -941,7 +941,7 @@ mod tests {
             .0
             .insert(BASIS, basis);
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -1122,7 +1122,7 @@ mod tests {
         index.insert(THIRD, third);
         index.insert(PET, pet);
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -1137,7 +1137,7 @@ mod tests {
                 None,
                 Some(ME),
             );
-        let mut bar = crate::windows::pet::PetBar::default();
+        let mut bar = crate::frames::pet::PetBar::default();
         bar.spells.pet_guid = PET;
         world.insert_resource(bar);
 
@@ -1225,7 +1225,7 @@ mod tests {
     /// selection stays.
     #[test]
     fn target_and_assist_unit_name_the_interaction_npc() {
-        use crate::windows::session::InteractTarget;
+        use crate::frames::session::InteractTarget;
         use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
@@ -1308,7 +1308,7 @@ mod tests {
     #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
     fn typing_target_unit_npc_in_the_stock_chat_box_selects_the_vendor() {
         benilla_formats::wow_data_or_skip!();
-        use crate::windows::session::InteractTarget;
+        use crate::frames::session::InteractTarget;
         use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
@@ -1396,7 +1396,7 @@ mod tests {
             roles: 0,
         };
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -1857,17 +1857,17 @@ mod tests {
         );
 
         // 4. `break_target` zeroes the latch only when it names the latched guid (`0x52441b`).
-        crate::windows::focus::break_target(&mut world, FWD_ENEMY);
+        crate::frames::focus::break_target(&mut world, FWD_ENEMY);
         assert_eq!(
             world.resource::<scan::DirectionalTarget>().0,
             Some(RIGHT_FRIEND)
         );
-        crate::windows::focus::break_target(&mut world, RIGHT_FRIEND);
+        crate::frames::focus::break_target(&mut world, RIGHT_FRIEND);
         assert_eq!(world.resource::<scan::DirectionalTarget>().0, None);
 
         // 5. `leave_world` zeroes the latch unconditionally (`0x528e86`).
         world.resource_mut::<scan::DirectionalTarget>().0 = Some(FWD_ENEMY);
-        crate::windows::focus::leave_world(&mut world);
+        crate::frames::focus::leave_world(&mut world);
         assert_eq!(world.resource::<scan::DirectionalTarget>().0, None);
 
         // 6. Possessed unit as origin (`0x52532c` -> `0x6dd060`): enemy 55 yd from player (out of
@@ -2040,7 +2040,7 @@ mod tests {
             .insert(TOTEM, totem_e);
 
         // Populate slot 0 (1-based slot 1) via `SMSG_TOTEM_CREATED`.
-        let mut totems = crate::windows::totem::Totems::default();
+        let mut totems = crate::frames::totem::Totems::default();
         totems.set_slot_for_test(0, TOTEM);
         world.insert_resource(totems);
 
@@ -2071,7 +2071,7 @@ mod tests {
         // A totem out of view still goes to the setter, which selects its guid alone.
         const FAR_TOTEM: u64 = 0xF130_0000_0900_0002;
         world
-            .resource_mut::<crate::windows::totem::Totems>()
+            .resource_mut::<crate::frames::totem::Totems>()
             .set_slot_for_test(1, FAR_TOTEM);
         assert_eq!(run_totem(&mut world, "TargetTotem(2)"), Some(FAR_TOTEM));
     }

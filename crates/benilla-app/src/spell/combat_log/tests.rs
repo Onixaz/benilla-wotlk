@@ -48,8 +48,8 @@ fn spell(name: &str, school: u32, cast_row: u32) -> SpellDisplay {
     }
 }
 
-fn spells() -> crate::windows::action::Spells {
-    let mut s = crate::windows::action::Spells::empty_for_tests();
+fn spells() -> crate::frames::action::Spells {
+    let mut s = crate::frames::action::Spells::empty_for_tests();
     s.catalog = SpellCatalog::from_displays(
         [
             (FIREBALL, spell("Fireball", 4, 5)),
@@ -140,7 +140,7 @@ fn rig() -> App {
     let mut app = App::new();
     app.insert_resource(SelfGuid(Some(ME)))
         .init_resource::<GuidIndex>()
-        .init_resource::<crate::windows::party::GroupState>()
+        .init_resource::<crate::frames::party::GroupState>()
         .init_resource::<Reputations>()
         .init_resource::<crate::units::names::NameCache>()
         .init_resource::<crate::units::names::NameWaits>()
@@ -150,7 +150,7 @@ fn rig() -> App {
         .init_resource::<CombatLogClock>()
         .init_resource::<super::entries::CombatLogBackdate>()
         .init_resource::<DamageTextGates>()
-        .init_resource::<crate::windows::chat::ChatLog>()
+        .init_resource::<crate::frames::chat::ChatLog>()
         .init_resource::<crate::ui_host::script::live::UiEvents>()
         .add_message::<CombatTextSpawn>();
     name_text_unit(&mut app, ME);
@@ -349,7 +349,7 @@ fn a_periodic_crit_floats_as_a_crit_under_its_cvar() {
 #[test]
 fn a_flagged_auras_mechanic_floats_by_its_three_cvars() {
     let mut app = rig();
-    app.insert_resource(crate::windows::action::SpellMechanics {
+    app.insert_resource(crate::frames::action::SpellMechanics {
         catalog: benilla_formats::SpellMechanicCatalog::from_names([
             (12, "stunned".to_string()),
             (26, "interrupted".to_string()),
@@ -401,11 +401,11 @@ fn a_flagged_auras_mechanic_floats_by_its_three_cvars() {
 #[test]
 fn a_spell_hidden_in_the_log_floats_no_mechanic() {
     let mut app = rig();
-    app.insert_resource(crate::windows::action::SpellMechanics {
+    app.insert_resource(crate::frames::action::SpellMechanics {
         catalog: benilla_formats::SpellMechanicCatalog::from_names([(12, "stunned".to_string())]),
     });
     app.world_mut()
-        .resource_mut::<crate::windows::action::Spells>()
+        .resource_mut::<crate::frames::action::Spells>()
         .catalog = SpellCatalog::from_displays(
         [(
             STUN,
@@ -470,7 +470,7 @@ fn a_long_periodic_heal_is_measured_at_our_spell_level() {
             },
         )]);
         app.insert_resource(spells)
-            .insert_resource(crate::windows::spellbook::SkillLines {
+            .insert_resource(crate::frames::spellbook::SkillLines {
                 catalog: std::sync::Arc::new(benilla_formats::SkillLineCatalog::from_spell_lines(
                     [(HEAL, 56)],
                 )),

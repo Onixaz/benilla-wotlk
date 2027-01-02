@@ -282,6 +282,7 @@ mod bindings;
 mod cooldown;
 mod law;
 mod mechanics;
+mod palette_harness;
 mod quality;
 mod restrictions;
 mod retrieving;
