@@ -661,11 +661,11 @@ pub(super) fn feed_vehicle_camera(
     zoom: Option<ResMut<VehicleSeatZoom>>,
     focus: Option<ResMut<VehicleFocus>>,
     mut memory: Local<CameraMemory>,
-    (mut rig, time, models, mut cvars, cams, player, heights): (
+    (rig, time, models, mut commands, cams, player, heights): (
         Option<ResMut<CameraControl>>,
         Res<Time<Real>>,
         Query<(&GlobalTransform, &benilla_assets::ModelAnimations)>,
-        Option<ResMut<crate::runtime::cvars::Cvars>>,
+        Commands,
         Query<&FlyCam, With<benilla_world::view::WorldCamera>>,
         Option<Res<crate::player::Player>>,
         Query<&crate::units::entities::CollisionHeight>,
@@ -728,12 +728,13 @@ pub(super) fn feed_vehicle_camera(
         let duration = (end - now).max(0.0) as f32;
         // The vehicle zoom first, animated on, and off unless a seat's own zoom follows or a kept
         // distance is about to be restored.
-        if let (Some(rig), Some(cvars)) = (rig.as_deref_mut(), cvars.as_deref_mut()) {
+        if let Some(rig) = rig.as_deref() {
             let animate = change.vehicle_zoom
                 || (!matches!(change.ask, Some(VehicleZoom::Enter { .. }))
                     && !rig.keeps_exit_zoom());
-            let cam = cams.iter().next();
-            set_vehicle_zoom(rig, (change.vehicle_zoom, duration, animate), cam, cvars);
+            let toggle = (change.vehicle_zoom, duration, animate);
+            let pitch = cams.iter().next().map(|cam| cam.pitch());
+            commands.queue(move |world: &mut World| set_vehicle_zoom(world, toggle, pitch));
         }
         zoom.vehicle = change.vehicle_zoom;
         zoom.range = change.range;

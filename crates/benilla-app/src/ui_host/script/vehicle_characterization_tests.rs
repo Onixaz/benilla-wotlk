@@ -1574,7 +1574,7 @@ fn snapshot_input_queue(mut snap: ResMut<InputQueue>, player: Res<crate::player:
 fn cam_pitch(rig: &mut Rig) -> f32 {
     let world = rig.app.world_mut();
     let mut q = world.query_filtered::<&crate::player::FlyCam, With<Camera>>();
-    q.single(world).expect("the camera").pitch_for_test()
+    q.single(world).expect("the camera").pitch()
 }
 
 /// Each relative move sets the mover's pitch at its own clock read (`0x5fbb94` in the suppressed
