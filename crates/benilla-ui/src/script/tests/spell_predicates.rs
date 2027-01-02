@@ -84,6 +84,7 @@ fn script() -> (UiScript, crate::script::live::TestPetBook) {
         ..Default::default()
     });
     let book = s.set_pet_book(PetBookState {
+        unlisted: Vec::new(),
         token: Some("PET".into()),
         slots: vec![slot(BITE, "Bite")],
     });
@@ -169,6 +170,7 @@ fn the_slot_parser_decides_nil_nothing_or_an_error() {
 fn auto_repeat_is_the_players_book_alone() {
     let (mut s, _book) = script();
     let _book = s.set_pet_book(PetBookState {
+        unlisted: Vec::new(),
         token: Some("PET".into()),
         slots: vec![slot(SHOOT, "Shoot")],
     });
