@@ -288,6 +288,25 @@ impl AnimStore {
         out.into_iter().map(|(_, id)| id).collect()
     }
 
+    /// The spline build's orders (`0x49af20`), over a Path's points as they joined: one unordered, or
+    /// ordered before the last, takes the next order.
+    pub(crate) fn build_spline(&mut self, path: u32) {
+        let mut ids: Vec<u32> = self
+            .points
+            .iter()
+            .filter(|(_, p)| p.path == path)
+            .map(|(&id, _)| id)
+            .collect();
+        ids.sort_unstable();
+        let mut next = 0;
+        for id in ids {
+            if let Some(p) = self.points.get_mut(&id) {
+                p.order = p.order.max(next);
+                next = if p.order < 99 { p.order + 1 } else { 0 };
+            }
+        }
+    }
+
     /// The highest control point order on `path`, -1 with none.
     pub(crate) fn max_point_order(&self, path: u32) -> i32 {
         self.points

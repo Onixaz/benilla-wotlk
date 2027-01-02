@@ -794,3 +794,94 @@ fn an_xml_scale_takes_the_floor() {
         "{low:?}"
     );
 }
+
+/// `0x49bf00`, `0x4987e0`: a Path's curve and control points, each point named, keyed and placed by
+/// its node. No order is read; the post-load numbers them as they stand (`0x49af20`).
+#[test]
+fn an_xml_path_builds_its_curve_and_control_points() {
+    let s = script();
+    let report = load(
+        &s,
+        r#"
+        <ControlPoint name="PointTemplate" virtual="true" parentKey="from" offsetX="9" offsetY="9"/>
+        <Path name="PathTemplate" virtual="true" curve="smooth" duration="1">
+            <ControlPoints><ControlPoint offsetX="1" offsetY="2"/></ControlPoints>
+            <Scripts><OnLoad>orders = select('#', self:GetControlPoints()) .. ":" .. self:GetMaxOrder()</OnLoad></Scripts>
+        </Path>
+        <Frame name="Host"><Animations><AnimationGroup name="$parentAnim">
+            <Path name="$parentPath" inherits="PathTemplate">
+                <ControlPoints>
+                    <ControlPoint name="$parentA" parentKey="a" offsetX="30" offsetY="-40" order="7"/>
+                    <ControlPoint inherits="PointTemplate" offsetX="5"/>
+                    <Nonsense/>
+                </ControlPoints>
+            </Path>
+            <Path curve="wavy"/>
+        </AnimationGroup></Animations></Frame>"#,
+    );
+    assert!(report.errors.is_empty(), "{:#?}", report.errors);
+    assert_eq!(report.warnings.len(), 2, "{:#?}", report.warnings);
+    assert!(report.warnings[0].ends_with("Unknown child node in ControlPoints element: Nonsense"));
+    assert!(report.warnings[1].ends_with("Invalid curve value: wavy"));
+    s.run(
+        r#"
+        local p = HostAnimPath
+        assert(p:GetCurve() == "SMOOTH", "the template's curve stands")
+        local one, two, three, four = p:GetControlPoints()
+        assert(three and not four)
+        assert(two == HostAnimPathA and p.a == two and p.from == three)
+        assert(one:GetOrder() == 1 and two:GetOrder() == 2 and three:GetOrder() == 3)
+        assert(orders == "3:3", "ordered before the OnLoad: " .. tostring(orders))
+        local x, y = one:GetOffset() assert(x == 1 and y == 2)
+        x, y = two:GetOffset() assert(x == 30 and y == -40)
+        x, y = three:GetOffset() assert(x == 5 and y == 0, "the second load clears the template's y")
+        "#,
+    )
+    .unwrap();
+}
+
+/// `CreateControlPoint([name [, inherits [, order]]])` (`0x4a7bf0`).
+#[test]
+fn a_created_control_point_loads_its_template() {
+    let s = script_with(
+        r#"
+        <ControlPoint name="PointTemplate" virtual="true" parentKey="key" offsetX="3" offsetY="4"/>
+        <ControlPoint name="LoopPoint" virtual="true" inherits="LoopPoint" offsetX="6"/>"#,
+    );
+    s.run(
+        r#"
+        P = F:CreateAnimationGroup():CreateAnimation("Path", "ThePath")
+        local a = P:CreateControlPoint("$parentA", "PointTemplate", 4)
+        assert(a == ThePathA and P.key == a and a:GetOrder() == 4)
+        local x, y = a:GetOffset() assert(x == 3 and y == 4)
+        assert(P:CreateControlPoint(nil, "LoopPoint"):GetOffset() == 6, "a loop only warns")
+        local n = select('#', P:GetControlPoints())
+        local ok, e = pcall(P.CreateControlPoint, P, "Never", "Nope")
+        assert(not ok and string.find(tostring(e),
+            [[ThePath:CreateControlPoint(): Couldn't find inherited node "Nope"]], 1, true), tostring(e))
+        assert(Never == nil and select('#', P:GetControlPoints()) == n, "nothing was made")
+        "#,
+    )
+    .unwrap();
+}
+
+/// A name given to a create call expands a leading `$parent` to the first name above (`0x48b540`).
+#[test]
+fn a_created_name_expands_its_parent_token() {
+    let s = script();
+    s.run(
+        r#"
+        local g = F:CreateAnimationGroup("$parentGroup")
+        assert(g == AnimFGroup and g:GetName() == "AnimFGroup")
+        assert(g:CreateAnimation("Alpha", "$PARENTFade") == AnimFGroupFade)
+        local bare = F:CreateTexture():CreateAnimationGroup()
+        assert(bare:CreateAnimation("Alpha", "$parentDeep") == AnimFDeep, "past the unnamed ones")
+        F:CreateTexture("Tex"):CreateAnimationGroup("$parentSpin")
+        assert(TexSpin ~= nil)
+        CreateFrame("Frame"):CreateAnimationGroup("$parentLost")
+        assert(TopLost ~= nil, "no name above")
+        assert(F:CreateAnimationGroup(5):GetName() == "5" and F:CreateAnimationGroup(""):GetName() == nil)
+        "#,
+    )
+    .unwrap();
+}

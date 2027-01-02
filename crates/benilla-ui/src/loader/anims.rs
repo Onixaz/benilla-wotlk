@@ -63,12 +63,11 @@ pub(crate) fn apply_group_template(
     lua: &Lua,
     owner: &Table,
     group: &Table,
-    name: Option<&str>,
     template: &HeldTemplate,
 ) -> mlua::Result<TemplateReport> {
     let gid = crate::script::object::decode_id(group)?;
     let mut loader = Loader::for_template(lua);
-    let base = loader.anim_base(owner, name);
+    let base = anim_lua::name_base(&loader.model(), gid);
     let dbg = format!("CreateAnimationGroup(inherits=\"{}\")", template.name());
     loader.load_group_node(&template.node, owner, group, gid, &base, &dbg)?;
     post_load_group(lua, gid);
@@ -76,22 +75,42 @@ pub(crate) fn apply_group_template(
 }
 
 /// `CreateAnimation`'s template on the animation it just made (`0x4a7e00`): the node's load, then
-/// its `OnLoad` (`0x497e40`).
+/// its post-load.
 pub(crate) fn apply_anim_template(
     lua: &Lua,
     aid: u32,
     anim: &Table,
-    name: Option<&str>,
     template: &HeldTemplate,
 ) -> TemplateReport {
     let mut loader = Loader::for_template(lua);
     let dbg = format!("CreateAnimation(inherits=\"{}\")", template.name());
-    loader.load_anim(&template.node, aid, anim, name.unwrap_or("<unnamed>"), &dbg);
-    anim_lua::fire(lua, aid, "OnLoad", Vec::new());
+    let base = anim_lua::name_base(&loader.model(), aid);
+    loader.load_anim(&template.node, aid, anim, &base, &dbg);
+    post_load_anim(lua, aid);
     TemplateReport::of(loader.report)
 }
 
-/// The group's post-load (`0x49c2a0`): each animation's `OnLoad`, one made by an earlier `OnLoad`
+/// `CreateControlPoint`'s template on the point it just made (`0x4a7bf0`): the node's load alone.
+pub(crate) fn apply_point_template(
+    lua: &Lua,
+    path: &Table,
+    pid: u32,
+    point: &Table,
+    template: &HeldTemplate,
+) -> TemplateReport {
+    let mut loader = Loader::for_template(lua);
+    loader.load_point(&template.node, pid, point, path);
+    TemplateReport::of(loader.report)
+}
+
+/// An animation's post-load (`0x497e40`): its `OnLoad`, after a Path has ordered its control points
+/// (`0x49c040`).
+fn post_load_anim(lua: &Lua, aid: u32) {
+    crate::script::model_mut_of(lua).anims.build_spline(aid);
+    anim_lua::fire(lua, aid, "OnLoad", Vec::new());
+}
+
+/// The group's post-load (`0x49c2a0`): each animation's own, one made by an earlier `OnLoad`
 /// included, then the sort and the group's `OnLoad`.
 fn post_load_group(lua: &Lua, gid: u32) {
     let at = |i: usize| {
@@ -101,7 +120,7 @@ fn post_load_group(lua: &Lua, gid: u32) {
     };
     let mut i = 0;
     while let Some(aid) = at(i) {
-        anim_lua::fire(lua, aid, "OnLoad", Vec::new());
+        post_load_anim(lua, aid);
         i += 1;
     }
     anim_lua::sort(lua, gid);
@@ -155,15 +174,6 @@ impl Loader<'_> {
         self.load_group_node(node, owner, &group, gid, &base, dbg)?;
         post_load_group(lua, gid);
         Ok(())
-    }
-
-    /// The name `$parent` takes in an object `name`d on `owner`: its own, else the nearest above.
-    fn anim_base(&self, owner: &Table, name: Option<&str>) -> String {
-        if let Some(name) = name.filter(|n| !n.is_empty()) {
-            return name.to_string();
-        }
-        let (own, above) = self.frame_names(owner);
-        own.filter(|n| !n.is_empty()).unwrap_or(above)
     }
 
     /// The template `node` inherits, held for its load. A name that gives none warns in the
@@ -249,6 +259,7 @@ impl Loader<'_> {
             self.bind_parent_key(node, &group, anim);
         }
         let mut warnings = Vec::new();
+        let is_path;
         {
             let mut model = crate::script::model_mut_of(lua);
             let offset = |k: &str| num(k).unwrap_or(0.0) as f32;
@@ -284,6 +295,7 @@ impl Loader<'_> {
                 }
                 a.order = order.clamp(0, 99) as i32;
             }
+            is_path = a.kind == Kind::Path;
             a.kind = match a.kind {
                 Kind::Alpha(_) => {
                     let v = num("change").unwrap_or(0.0) as f32;
@@ -320,6 +332,68 @@ impl Loader<'_> {
         self.report.warnings.extend(warnings);
         for scripts in children_named(node, "Scripts") {
             self.load_anim_scripts(scripts, aid, false, base, dbg);
+        }
+        if is_path {
+            self.load_path(node, aid, anim, base, dbg);
+        }
+    }
+
+    /// A Path's own part of its load (`0x49bf00`): the curve where the node has one, and a new
+    /// control point, named (`0x499de0`) and loaded, for each in its first `<ControlPoints>`.
+    fn load_path(&mut self, node: &Element, aid: u32, path: &Table, base: &str, dbg: &str) {
+        if let Some(curve) = node.attr("curve").filter(|c| !c.is_empty()) {
+            match anim::CURVES
+                .iter()
+                .position(|c| c.eq_ignore_ascii_case(curve))
+            {
+                Some(byte) => {
+                    self.model().anims.curves.insert(aid, byte as u8);
+                }
+                None => self
+                    .report
+                    .warnings
+                    .push(format!("{dbg}: Invalid curve value: {curve}")),
+            }
+        }
+        let Some(points) = children_named(node, "ControlPoints").next() else {
+            return;
+        };
+        for child in &points.children {
+            if !child.tag.eq_ignore_ascii_case("ControlPoint") {
+                self.report.warnings.push(format!(
+                    "{dbg}: Unknown child node in ControlPoints element: {}",
+                    child.tag
+                ));
+                continue;
+            }
+            let name = child
+                .name()
+                .filter(|n| !n.is_empty())
+                .map(|raw| framexml::resolve_name(raw, base));
+            match anim_lua::new_point(self.lua, aid, name) {
+                Ok((pid, point)) => self.load_point(child, pid, &point, path),
+                Err(e) => self.report_error(format!("{dbg}: <ControlPoint>: {e}"), &e),
+            }
+        }
+    }
+
+    /// A control point's load of one node (`0x4987e0`): the node it inherits first, then its
+    /// `parentKey` and its offset, which every load writes. It reads no order.
+    fn load_point(&mut self, node: &Element, pid: u32, point: &Table, path: &Table) {
+        let lua = self.lua;
+        if let Some(t) = Self::hold_inherited(lua, node, &mut self.report.warnings) {
+            self.load_point(&t.node, pid, point, path);
+        }
+        self.bind_parent_key(node, path, point);
+        let num = |k: &str| {
+            node.attr(k)
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .unwrap_or(0.0)
+        };
+        let mut model = self.model();
+        let offset = anim::kept_offset(&model, num("offsetX"), num("offsetY"));
+        if let Some(p) = model.anims.points.get_mut(&pid) {
+            p.offset = offset;
         }
     }
 
