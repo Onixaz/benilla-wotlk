@@ -1,4 +1,4 @@
-//! The social window (`FriendsFrame.xml`), fed as `windows::social` feeds it: a pushed
+//! The social window (`FriendsFrame.xml`), fed as `frames::social` feeds it: a pushed
 //! [`SocialState`] snapshot, then the list event.
 
 use benilla_ui::script::{FriendInfo, ScriptCall, SocialRequest, SocialState, UiScript, WhoInfo};
@@ -22,7 +22,7 @@ fn setup() -> UiScript {
 /// The production 3.3.5a interface load, with the environment lock the load needs held for the
 /// test.
 fn who_setup() -> (std::sync::MutexGuard<'static, ()>, UiScript) {
-    let lock = crate::host::local_state::test_env::ENV_LOCK
+    let lock = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, failures) = super::layer_tests::production_load_with("who", false, "", |_| {});

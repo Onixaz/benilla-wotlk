@@ -1,9 +1,9 @@
 //! The region paint methods: what a Texture shows and how it is tinted, blended, cropped and
 //! layered.
 
-use crate::script::binding_abi::as_f32;
 use mlua::{Lua, MultiValue, Table, Value};
 
+use crate::script::binding_abi::{colour_alpha, colour_channel, colour_rgba, number_of};
 use crate::script::object::{draw_layer_from_str, draw_layer_name};
 use crate::script::{BlendMode, RegionData, TexCoords};
 
@@ -280,13 +280,18 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetVertexColor (`0x48c1c0`): `lua_tonumber` colour, and a non-number alpha keeps the current one.
+    // SetVertexColor (`0x48c1c0`, FontString's `0x48cf30`): the colour read `0x960420`, each
+    // channel a clamped `lua_tonumber`, and a non-number alpha keeps the current one (`0x48c218`).
     m.set(
         "SetVertexColor",
         lua.create_function(
             |lua, (this, r, g, b, a): (Table, Value, Value, Value, Value)| {
-                let (r, g, b) = (as_f32(&r), as_f32(&g), as_f32(&b));
-                let alpha = lua.coerce_number(a).ok().flatten().map(|n| n as f32);
+                let (r, g, b) = (
+                    colour_channel(lua, &r),
+                    colour_channel(lua, &g),
+                    colour_channel(lua, &b),
+                );
+                let alpha = colour_alpha(lua, &a);
                 let rh = region_handle_of(lua, &this)?;
                 let mut model = crate::script::model_mut_of(lua);
                 let held = model.region_data.get(&rh);
@@ -329,7 +334,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
 
     // SetGradientAlpha(orientation, r1, g1, b1, a1, r2, g2, b2, a2) (`0x48c310`) and SetGradient
     // without the alphas (`0x48c240`): the four vertex colours. The orientation is `HORIZONTAL` or
-    // `VERTICAL` in any case (`0x815110`); anything else raises the usage error.
+    // `VERTICAL` in any case (`0x815110`); anything else raises the usage error. Each end is one
+    // colour read from argument 3 and then 7 (`0x960420`: an alpha that is no number is 1) or 3
+    // and then 6 (`0x61be50`: opaque).
     for (name, with_alpha, args_usage) in [
         (
             "SetGradientAlpha",
@@ -367,17 +374,15 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                         )));
                     }
                 };
-                let n = if with_alpha { 8 } else { 6 };
-                let mut c = [0.0f32; 8];
-                for slot in c.iter_mut().take(n) {
-                    *slot = it.next().as_ref().map(as_f32).unwrap_or(0.0);
-                }
-                let (start, end) = if with_alpha {
-                    ([c[0], c[1], c[2], c[3]], [c[4], c[5], c[6], c[7]])
-                } else {
+                let mut end_colour = || {
+                    let mut next = || it.next().unwrap_or(Value::Nil);
+                    let (r, g, b) = (next(), next(), next());
+                    let a = if with_alpha { next() } else { Value::Nil };
                     // SetGradient has no alpha stops: both ends are opaque.
-                    ([c[0], c[1], c[2], 1.0], [c[3], c[4], c[5], 1.0])
+                    colour_rgba(lua, &r, &g, &b, &a)
                 };
+                let start = end_colour();
+                let end = end_colour();
                 let mut model = crate::script::model_mut_of(lua);
                 set_region_gradient_direct(&mut model, rh, vertical, start, end);
                 Ok(())
@@ -408,7 +413,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     // writes it.
                     let same_path = matches!((&arg, &data.texture),
                     (Value::String(s), Some(cur)) if s.to_str().is_ok_and(|s| *s == **cur));
-                    let colour_form = matches!(&arg, Value::Number(_) | Value::Integer(_));
+                    // The colour form is the one whose first argument passes `is-number`
+                    // (`0x48c71f`), so a numeric string is a colour, not a path.
+                    let colour_form = number_of(lua, &arg)?.is_some();
                     if !same_path && !colour_form {
                         data.desaturated = false;
                     }
@@ -421,6 +428,14 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     // each clears the other; neither touches the vertex colours (`+0xac`), so a
                     // tint or a gradient outlives its art.
                     let loaded = match &arg {
+                        // The colour form, the only one to read the trailing three, through the
+                        // colour read `0x960420` (`0x48c73e`): a non-number g or b is 0, as a
+                        // missing one is, and an alpha that is no number 1.
+                        _ if colour_form => {
+                            data.fill = Some(colour_rgba(lua, &arg, &g, &b, &a));
+                            data.texture = None;
+                            true
+                        }
                         // "" clears, as nil does (stock `QuestLogFrame.lua:166`), and answers nil
                         // like a failed load; the reference's answer for "" is untraced.
                         Value::String(s) if s.to_str()?.is_empty() => {
@@ -457,23 +472,6 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                                 data.fill = None;
                             }
                             resolvable && had_probe
-                        }
-                        // The colour form, the only one to read the trailing three; a non-number
-                        // there takes the default a missing one does.
-                        Value::Number(_) | Value::Integer(_) => {
-                            let chan = |v: &Value, dflt: f32| match v {
-                                Value::Number(_) | Value::Integer(_) => as_f32(v),
-                                Value::String(s) => s
-                                    .to_str()
-                                    .ok()
-                                    .and_then(|s| s.parse::<f32>().ok())
-                                    .unwrap_or(dflt),
-                                _ => dflt,
-                            };
-                            data.fill =
-                                Some([as_f32(&arg), chan(&g, 0.0), chan(&b, 0.0), chan(&a, 1.0)]);
-                            data.texture = None;
-                            true
                         }
                         // nil clears, so the region draws nothing, and answers 1.
                         Value::Nil => {
@@ -634,41 +632,6 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetTexCoordModifiesRect/GetTexCoordModifiesRect: the setter is the only writer of
-    // `[texture+0x124]`, the getter answers 1 or nil. Stored, not applied: there a set flag makes
-    // `SetTexCoord` re-derive the rect from the UV quad.
-    m.set(
-        "SetTexCoordModifiesRect",
-        lua.create_function(|lua, (this, arg): (Table, Value)| {
-            let rh = region_handle_of(lua, &this)?;
-            // The bool-or-default read with default 1, but a missing argument arrives here as nil
-            // and reads false, where the reference sets the flag.
-            let on = crate::script::binding_abi::bool_or_default(Some(&arg), false);
-            let mut model = crate::script::model_mut_of(lua);
-            model
-                .region_data
-                .entry(rh)
-                .or_default()
-                .tex_coord_modifies_rect = on;
-            Ok(())
-        })?,
-    )?;
-    m.set(
-        "GetTexCoordModifiesRect",
-        lua.create_function(|lua, this: Table| {
-            let rh = region_handle_of(lua, &this)?;
-            let model = lua
-                .app_data_ref::<crate::script::ModelCell>()
-                .expect("model");
-            Ok(crate::script::binding_abi::flag(
-                model
-                    .region_data
-                    .get(&rh)
-                    .is_some_and(|d| d.tex_coord_modifies_rect),
-            ))
-        })?,
-    )?;
-
     // SetDrawLayer(layer) reads the layer name alone, against the five-row table; a further
     // argument is never read, as 1.12 has no sub-level within a layer. A name off the table, or no
     // name, raises the Usage line naming the region, and the layer stays.
@@ -759,34 +722,55 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // `TaxiFrame.lua:223` draws route lines, stored per corner in screen winding.
     m.set(
         "SetTexCoord",
-        // Each coordinate is a bare `lua_tonumber`, so nil or a table is 0; only the count is
-        // gated, 4 or 8.
+        // `0x48e170`: 4 or 8 coordinates, each a bare `lua_tonumber`, all within ±10000 (NaN is
+        // not), or it raises and stores nothing.
         lua.create_function(|lua, (this, args): (Table, mlua::Variadic<Value>)| {
-            let rest: Vec<f32> = args.iter().map(as_f32).collect();
             let rh = region_handle_of(lua, &this)?;
-            let coords = match rest.len() {
-                4 => Some(TexCoords::Rect([rest[0], rest[1], rest[2], rest[3]])),
+            if !matches!(args.len(), 4 | 8) {
+                let name = {
+                    let model = lua
+                        .app_data_ref::<crate::script::ModelCell>()
+                        .expect("model");
+                    crate::script::object::decode_id(&this)
+                        .ok()
+                        .and_then(|id| super::region_name_of(&model, id))
+                };
+                let name = name.as_deref().unwrap_or("<unnamed>");
+                return Err(mlua::Error::runtime(format!(
+                    "Usage: {name}:SetTexCoord(minX, maxX, minY, maxY) or SetTexCoord(ULx, ULy, \
+                     LLx, LLy, URx, URy, LRx, LRy)"
+                )));
+            }
+            let mut rest = [0.0_f32; 8];
+            for (i, arg) in args.iter().enumerate() {
+                let n = lua.coerce_number(arg.clone())?.unwrap_or(0.0);
+                rest[i] = n as f32;
+                // The 4-form compares its first three as stored floats, every other as the double.
+                let tested = if args.len() == 4 && i < 3 {
+                    f64::from(rest[i])
+                } else {
+                    n
+                };
+                if !(-10000.0..=10000.0).contains(&tested) {
+                    return Err(mlua::Error::runtime("TexCoord out of range"));
+                }
+            }
+            let coords = if args.len() == 4 {
+                TexCoords::Rect([rest[0], rest[1], rest[2], rest[3]])
+            } else {
                 // The arguments come UL, LL, UR, LR; `TexCoords::Corners` stores TL, TR, BR, BL.
-                8 => Some(TexCoords::Corners([
+                TexCoords::Corners([
                     [rest[0], rest[1]], // UL → TL
                     [rest[4], rest[5]], // UR → TR
                     [rest[6], rest[7]], // LR → BR
                     [rest[2], rest[3]], // LL → BL
-                ])),
-                // No arguments resets to the full texture, which is not 1.12's: its gate takes 4
-                // or 8.
-                0 => None,
-                n => {
-                    return Err(mlua::Error::runtime(format!(
-                        "SetTexCoord: expected 4 (edges) or 8 (corner pairs) args, got {n}"
-                    )))
-                }
+                ])
             };
             crate::script::model_mut_of(lua)
                 .region_data
                 .entry(rh)
                 .or_default()
-                .tex_coords = coords;
+                .tex_coords = Some(coords);
             Ok(())
         })?,
     )?;

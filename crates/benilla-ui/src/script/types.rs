@@ -369,6 +369,9 @@ pub struct ExtractedQuad {
     pub z: u64,
     /// `None` when the owning frame's anchors do not resolve; a renderer skips it.
     pub rect: Option<Rect>,
+    /// Where an animation turned or flipped the quad: `rect`'s top left, top right, bottom right
+    /// and bottom left corners are drawn here, y up. `rect` then stays the quad at rest.
+    pub corners: Option<Box<[[f32; 2]; 4]>>,
     /// The effective alpha of the frame, or of a region's owner; a region's own is in `content`.
     pub alpha: f32,
     pub content: QuadContent,
@@ -474,9 +477,6 @@ pub(crate) struct RegionData {
     /// as `DrawRouteLine`'s rotated quad relies on (`TaxiFrame.lua`). A same-path `SetTexture`
     /// keeps it, as the same-file check (`0x4b53a0`) returns before creating.
     pub(crate) wrap: (bool, bool),
-    /// `SetTexCoordModifiesRect`, the reference's `+0x124`. Stored, not applied: there a set flag
-    /// makes `SetTexCoord` re-derive the rect from the UV quad; no stock or corpus code sets it.
-    pub(crate) tex_coord_modifies_rect: bool,
     /// Rotation about the centre, radians counterclockwise; always 0: 1.12 has no Texture setter.
     pub(crate) rotation: f32,
     /// A backdrop slot's sampler wrap, which also keeps it on the backdrop's one-atlas quad path.

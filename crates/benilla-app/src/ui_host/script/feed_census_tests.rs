@@ -5,10 +5,7 @@
 /// The feeds left: each system in [`super::UiFeed`] (or a set inside it), whatever it holds, by
 /// its system name, with the issue that deletes it. Sorted. `scripts/census-owners.sh` fails while
 /// an owner is closed.
-const FEEDS: &[(&str, u32)] = &[(
-    "benilla_app::windows::action::track_learned_abilities",
-    1245,
-)];
+const FEEDS: &[(&str, u32)] = &[("benilla_app::frames::action::track_learned_abilities", 1245)];
 
 /// Systems in [`super::UiFeed`] that stay, each with why: state 12340 does not read live, or no
 /// state at all. A piece of #1245 moves a feed here only with its reason.

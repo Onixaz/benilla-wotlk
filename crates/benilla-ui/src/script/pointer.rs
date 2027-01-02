@@ -1135,17 +1135,20 @@ impl UiScript {
             editbox::drag_end(&self.lua);
         }
         if let Some(id) = click_id {
-            // Shared with `Click()`: gated on the Button being enabled; a CheckButton toggles
-            // before `OnClick` fires.
+            // A disabled Button gets no click, not even a CheckButton's toggle.
             super::taint::with_hardware_event(&self.lua, || {
-                button::click_button(&self.lua, id, button, down);
+                button::input_click(&self.lua, id, button, down);
             });
         }
         // `OnDoubleClick(self, button)` in place of `OnClick`, with the same click sound: its firer
         // is the twin of `OnClick`'s and passes only the button name of the completing release.
         if let Some(id) = double_id {
-            let fired = super::taint::with_hardware_event(&self.lua, || {
-                event::fire_widget_handler(&self.lua, id, "OnDoubleClick", vec![btn])
+            let mut fired = Ok(());
+            super::taint::with_hardware_event(&self.lua, || {
+                button::run_click(&self.lua, id, button, || {
+                    fired = event::fire_widget_handler(&self.lua, id, "OnDoubleClick", vec![btn])
+                        .map(drop);
+                });
             });
             if let Err(e) = fired {
                 self.push_error(e);

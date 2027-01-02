@@ -7,14 +7,14 @@ use std::path::Path;
 
 use benilla_ui::script::UiScript;
 
-/// A 3.3.5a item link as the client writes one (`windows/loot/push.rs`): the id, then enchant, four
+/// A 3.3.5a item link as the client writes one (`frames/loot/push.rs`): the id, then enchant, four
 /// gems, suffix, unique id and link level. Bagnon_Forever's short-link parse wants all eight
 /// numbers after the id (`Bagnon_Forever/db.lua:42`).
 pub(super) fn item_link(color: &str, item_id: u32, name: &str) -> String {
     format!("|c{color}|Hitem:{item_id}:0:0:0:0:0:0:0:0|h[{name}]|h|r")
 }
 
-/// A roster with a pending pick, for [`super::seat_from_roster`] itself to seat.
+/// A roster with a pending pick, for [`crate::frames::lifecycle::seat_from_roster`] itself to seat.
 pub(super) fn roster() -> benilla_session::char_select::Roster {
     let row = benilla_protocol::Character {
         guid: 7,
@@ -37,6 +37,7 @@ pub(super) fn roster() -> benilla_session::char_select::Roster {
         },
         flags: 0,
         customize_flags: 0,
+        first_login: 0,
         equipment: [benilla_protocol::CharEnumItem::default(); 19],
         bags: [benilla_protocol::CharEnumItem::default(); 4],
         pet_display_id: 0,
@@ -82,19 +83,20 @@ pub(super) fn seat(
 
     s.set_realm_name("Harness");
     // `GetSpellInfo(id)` answers off the spell DBC from the UI load on, as the live client seeds it.
-    if let Some(spells) = crate::addon_harness::installed_spells() {
-        s.set_spell_info_source(crate::windows::spell_info::installed_spell_source(spells));
+    if let Some(spells) = crate::dev::addon_harness::installed_spells() {
+        s.set_spell_info_source(crate::frames::spell_info::installed_spell_source(spells));
     }
-    // The world map catalog, held from load (`windows::world_map::seed_world_map_catalog`).
-    if let Some(catalog) = crate::addon_harness::installed_world_map_catalog() {
+    // The world map catalog, held from load (`frames::world_map::seed_world_map_catalog`).
+    if let Some(catalog) = crate::dev::addon_harness::installed_world_map_catalog() {
         s.set_world_map_catalog(catalog);
     }
     // The auction browse tree, read at addon file scope with no auction session
-    // (`windows::auction::seed_auction_categories_for_vm`): Bagnon's quest-item search names class
+    // (`frames::auction::seed_auction_categories_for_vm`): Bagnon's quest-item search names class
     // 12 (`Bagnon/components/item.lua:562`).
-    s.set_auction_item_classes(crate::addon_harness::auction_item_classes());
-    s.set_video_caps(crate::host::video::video_caps());
-    let player = super::seat_from_roster(&roster()).expect("a pending pick seats a player");
+    s.set_auction_item_classes(crate::dev::addon_harness::auction_item_classes());
+    s.set_video_caps(crate::runtime::video::video_caps());
+    let player = crate::frames::lifecycle::seat_from_roster(&roster())
+        .expect("a pending pick seats a player");
     // The roster row goes in ahead of the UI load, as the app seats it: a `"player"` push with a
     // name also seeds the player record, so `UnitName("player")` answers at addon file scope.
     s.set_unit("player", Some(player.clone()));

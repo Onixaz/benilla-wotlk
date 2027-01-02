@@ -73,7 +73,7 @@ pub(super) fn drive_self_ride(world: &mut World, idle_ms: u32) {
 /// (`0x73c8e0` from `0x73f64e`): its path is on the block from then on (`0x6eb680`), which the
 /// mover setter's gate reads (`0x7290c1`-`0x7290d8`), and its sync runs (`0x73d18b`).
 pub(crate) fn build_ride_at_receipt(world: &mut World) {
-    let now_ms = crate::host::async_clock::now(world);
+    let now_ms = crate::runtime::async_clock::now(world);
     build_held(world, now_ms);
     // A path that did not start leaves no walk beside it, only the facing it gave the block.
     let facing = world
@@ -343,8 +343,9 @@ fn take_held(
 }
 
 /// A monster move on the unit we drive (`0x73c8e0`): the packet's transport forced on
-/// (`0x73c926`), the path built against the block and started, or the block put at its end; a
-/// path that does not start is dropped from our block and owed back at once (`0x6f11b0` ->
+/// (`0x73c926`), a change told at once, from the block as the change leaves it and ahead of the
+/// path (`0x6f0cd7`), then the path built against the block and started, or the block put at its
+/// end; a path that does not start is dropped from our block and owed back at once (`0x6f11b0` ->
 /// `0x6eae70`). With no mover it syncs none (`0x73d161`) and owes none, the ended path staying
 /// marked `0x400` (`0x6eaecb`). Returns the syncs it owes.
 fn take_move(
@@ -356,8 +357,16 @@ fn take_move(
     target: &dyn Fn(u64) -> Option<MVec3>,
     net: &NetCommands,
 ) -> u8 {
+    let changed = player
+        .driven
+        .take_transport(m.transport.unwrap_or(0), decks);
+    // The active mover's alone (`0x6f0c91`-`0x6f0cad`), and refused under a path without `0x400`
+    // (`0x71ef4b`), as no `0x38d` is let through (`0x9904e0`).
+    if changed && !player.control_lost && !player.path_holds() {
+        let st = block_status(player, &player.driven.block, decks, None);
+        movement_net::transport_forced(&net.0, player, st);
+    }
     let d = &mut player.driven;
-    d.take_transport(m.transport.unwrap_or(0), decks);
     let mut body = crate::net::UnitBody {
         block: d.block,
         path: d.path.take(),
@@ -774,7 +783,7 @@ pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: b
     {
         return;
     }
-    let now_ms = crate::host::async_clock::now(world);
+    let now_ms = crate::runtime::async_clock::now(world);
     let Ok(Some((local, pos, yaw))) =
         world.run_system_cached_with(our_body_move, (now_ms, m, seat))
     else {
@@ -1035,6 +1044,105 @@ mod tests {
         assert!(p.move_flags.intersects(move_flags::FORWARD));
         ride_frame(&mut p, t + 100, false, &[], &mut world, &|_| None, &net);
         assert!(done_of(&rx).is_none(), "acked once");
+    }
+
+    /// A monster move that puts us on a deck or takes us off one tells the server of the change
+    /// ahead of its path, with the block's status at the change (`0x73c926` -> `0x6f0cd7`): the new
+    /// deck's pose, and none of the path's moving forward. One that changes no transport tells
+    /// nothing (`0x6f0c8f`), nor does one under a live path (`0x71ef4b`) or with no mover
+    /// (`0x6f0c91`).
+    #[test]
+    fn a_move_that_changes_our_transport_is_told_ahead_of_its_path() {
+        use benilla_session::net::MoveKind;
+        const BOAT: u64 = 0x1fc0_0000_0000_0001;
+        let at = Transform::from_translation(benilla_assets::coords::wow_to_bevy([90.0, 0.0, 0.0]));
+        let decks = [Deck {
+            guid: BOAT,
+            entity: Entity::PLACEHOLDER,
+            yaw: 0.0,
+            matrix: driven::deck_matrix(&at),
+            hull: None,
+        }];
+        // The floor is the deck's own aboard, so the body keeps its transport, and the ground's off it.
+        let aboard = std::cell::Cell::new(true);
+        let ground = |a: &Bounds, b: &Bounds, m: u32, f: &mut Vec<Facet>, i: &mut Vec<u64>| {
+            let hit = floor(a, b, m, f, i);
+            if aboard.get() {
+                i.fill(BOAT);
+            }
+            hit
+        };
+        let (net, rx) = net();
+        let go = |p: &mut Player, id, transport, x: f32| {
+            let m = DrivenMove {
+                transport,
+                ..path(id, [x, 0.0, 0.0], [x + 5.0, 0.0, 0.0], 1000)
+            };
+            aboard.set(transport.is_some());
+            let mut world = ground;
+            take_move(p, &m, 1000, &decks, &mut world, &|_| None, &net);
+        };
+        let ends = |p: &mut Player| {
+            let mut world = ground;
+            let mut t = 1000;
+            while p.server_riding {
+                t += 100;
+                ride_frame(p, t, false, &decks, &mut world, &|_| None, &net);
+                assert!(t < 4000, "the path ends");
+            }
+            p.driven.last_ms = Some(1000);
+        };
+        // Each message, a change with its word, its place in the world and its deck's pose.
+        let told = || -> Vec<String> {
+            rx.try_iter()
+                .filter_map(|c| match c {
+                    ClientCommand::Move {
+                        kind: MoveKind::ChangeTransport,
+                        flags,
+                        pos,
+                        transport,
+                        ..
+                    } => Some(format!(
+                        "change fwd={} x={:.1} on={:?}",
+                        flags.intersects(move_flags::FORWARD),
+                        pos[0],
+                        transport.map(|t| (t.guid, t.pos.x.round() as i32, t.seat)),
+                    )),
+                    ClientCommand::MoveSplineDone { spline_id, .. } => {
+                        Some(format!("done {spline_id}"))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut p = standing(MVec3::new(100.0, 0.0, 0.0));
+        go(&mut p, 1, Some(BOAT), 10.0);
+        assert!(p.driven.path.as_ref().is_some_and(Path::live));
+        ends(&mut p);
+        assert_eq!(
+            told(),
+            [
+                format!("change fwd=false x=100.0 on={:?}", Some((BOAT, 10, -1))),
+                "done 1".into()
+            ],
+            "onto the deck, then the path"
+        );
+        go(&mut p, 2, Some(BOAT), 15.0);
+        ends(&mut p);
+        assert_eq!(told(), ["done 2"], "the deck we are on");
+        go(&mut p, 3, None, 110.0);
+        assert_eq!(told(), ["change fwd=false x=110.0 on=None"], "off it");
+        go(&mut p, 4, Some(BOAT), 20.0);
+        assert!(told().is_empty(), "under a live path");
+        assert_eq!(p.driven.block.transport, BOAT, "though it boards");
+
+        let mut p = standing(MVec3::new(100.0, 0.0, 0.0));
+        go(&mut p, 5, None, 100.0);
+        ends(&mut p);
+        assert_eq!(told(), ["done 5"], "on none, naming none");
+        p.control_lost = true;
+        go(&mut p, 6, Some(BOAT), 15.0);
+        assert!(told().is_empty(), "no mover of ours");
     }
 
     /// A path that takes us in mid-jump leaves the jump to its landing: the pick runs as the fall

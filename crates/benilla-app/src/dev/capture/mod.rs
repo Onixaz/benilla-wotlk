@@ -38,7 +38,7 @@ use bevy::time::TimeUpdateStrategy;
 
 use benilla_assets::coords::wow_to_bevy;
 
-use crate::host::perf::PerfHud;
+use crate::runtime::perf::PerfHud;
 use benilla_world::dev_state::DebugState;
 use benilla_world::schedule::WorldStage;
 use benilla_world::terrain_stream::WorldLoadProgress;
@@ -81,7 +81,7 @@ mod realm_list;
 mod realm_walk;
 mod scenarios;
 mod subject;
-use crate::run_mode::CaptureMode;
+use crate::runtime::run_mode::CaptureMode;
 pub(crate) use depth_probe::DepthProbePlugin;
 pub(crate) use live_shot::LiveShotPlugin;
 pub(crate) use phase_probe::PhaseProbePlugin;
@@ -135,7 +135,7 @@ pub(crate) use probe_cam::ProbeCamPlugin;
 pub(crate) use probe_look::ProbeLookPlugin;
 pub(crate) use probe_pitch::ProbePitchPlugin;
 
-/// The screen a capture starts on, the dev arm of [`crate::run_mode::start_state`]: a glue capture
+/// The screen a capture starts on, the dev arm of [`crate::runtime::run_mode::start_state`]: a glue capture
 /// boots onto the login screen and presses its way to its own, any other capture straight
 /// in-world, no capture the login screen.
 ///
@@ -144,7 +144,7 @@ pub(crate) use probe_pitch::ProbePitchPlugin;
 pub(crate) fn start_state() -> benilla_session::char_select::ClientState {
     match glue_screen() {
         Some(_) => benilla_session::char_select::ClientState::Login,
-        None if crate::run_mode::scenario_active() => {
+        None if crate::runtime::run_mode::scenario_active() => {
             benilla_session::char_select::ClientState::InWorld
         }
         None => benilla_session::char_select::ClientState::Login,
@@ -765,8 +765,8 @@ pub(crate) struct ProbeCensus<'w, 's> {
     particles: Query<'w, 's, &'static benilla_world::particles::ParticleEmitter>,
     parts: Query<'w, 's, &'static ViewVisibility, With<benilla_world::model_render::ModelPart>>,
     entities: Query<'w, 's, ()>,
-    gpu: Option<Res<'w, crate::host::perf::GpuMsShared>>,
-    wgpu_census: Option<Res<'w, crate::host::perf::WgpuCensusShared>>,
+    gpu: Option<Res<'w, crate::runtime::perf::GpuMsShared>>,
+    wgpu_census: Option<Res<'w, crate::runtime::perf::WgpuCensusShared>>,
 }
 
 /// Drive the capture lifecycle: settle, age, screenshot or probe, exit.
@@ -945,7 +945,7 @@ fn drive_capture(
         }
         Phase::ProbeWarmup(n) => {
             if n + 1 >= PROBE_WARMUP_FRAMES {
-                ctx.probe_cpu_start = crate::host::perf::process_cpu_secs();
+                ctx.probe_cpu_start = crate::runtime::perf::process_cpu_secs();
                 Phase::Probing(0)
             } else {
                 Phase::ProbeWarmup(n + 1)
@@ -988,7 +988,10 @@ fn drive_capture(
                 });
                 let entity_count = census.entities.iter().len();
                 // CPU per frame across every thread, the load-robust metric.
-                let cpu = match (ctx.probe_cpu_start, crate::host::perf::process_cpu_secs()) {
+                let cpu = match (
+                    ctx.probe_cpu_start,
+                    crate::runtime::perf::process_cpu_secs(),
+                ) {
                     (Some(t0), Some(t1)) => {
                         let per_frame_ms = (t1 - t0) * 1000.0 / v.len() as f64;
                         format!(

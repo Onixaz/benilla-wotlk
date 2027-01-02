@@ -6,7 +6,7 @@
 //!
 //! The reference's `SMSG_EMOTE` handler never reads `Emotes.dbc`: it suppresses only a sleeping
 //! (stand state 3) or swimming performer ([`receive_eligible`]). The send-side gate in
-//! `crate::windows::chat` is a separate test, so do not add an `EmoteFlags` check here.
+//! `crate::frames::chat` is a separate test, so do not add an `EmoteFlags` check here.
 
 use crate::units::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;

@@ -1,6 +1,7 @@
 //! The WORLDTEXTSTRING tables and formulas: categories, words, colours, fade, scale and the
 //! emitter splits.
 
+use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
 /// One `WORLDTEXTTYPE` row (`0xaf4748`, stride 0x1c, colours set by `0x9d04f0`): rise in world
@@ -133,17 +134,29 @@ const CRIT_KEYFRAMES: [(f32, f32, f32, f32); 3] = [
     (0.2, 1.0, 1.0, 1.0),
 ];
 
-/// The outcome words by code 1-11 (looked up as global strings), vmangos `SpellMissInfo`
-/// (`SpellDefines.h:160`); the enUS `GlobalStrings.lua` values.
-const WORDS: [&str; 11] = [
-    "Miss", "Resist", "Dodge", "Parry", "Block", "Evade", "Immune", "Immune", "Deflect", "Absorb",
-    "Reflect",
+/// The outcome words' globals by code 1-11 (`0xadbfdc`), vmangos `SpellMissInfo`
+/// (`SpellDefines.h:160`).
+const WORD_KEYS: [&str; 11] = [
+    "COMBAT_TEXT_MISS",
+    "COMBAT_TEXT_RESIST",
+    "COMBAT_TEXT_DODGE",
+    "COMBAT_TEXT_PARRY",
+    "COMBAT_TEXT_BLOCK",
+    "COMBAT_TEXT_EVADE",
+    "COMBAT_TEXT_IMMUNE",
+    "COMBAT_TEXT_IMMUNE",
+    "COMBAT_TEXT_DEFLECT",
+    "COMBAT_TEXT_ABSORB",
+    "COMBAT_TEXT_REFLECT",
 ];
 
-/// Outcome code 1-11 to `(word, category)`: category 3, except ABSORB's 1.
-pub(crate) fn miss_word(code: u8) -> Option<(&'static str, u8)> {
-    let word = *WORDS.get((code as usize).checked_sub(1)?)?;
-    Some((word, if code == 10 { 1 } else { 3 }))
+/// Outcome code 1-11 to `(word, category)` (`0xa34c20`: category 3, except ABSORB's 1), the word
+/// read from the VM's globals at the emit (`0x71fa3f`); an absent or empty one, or no VM, is no
+/// word (`0x71fa53`-`0x71fa5a`).
+pub(crate) fn miss_word(code: u8, script: Option<&UiScript>) -> Option<(String, u8)> {
+    let key = WORD_KEYS.get((code as usize).checked_sub(1)?)?;
+    let word = script?.engine_text(key);
+    (!word.is_empty()).then_some((word, if code == 10 { 1 } else { 3 }))
 }
 
 /// The emitter override colours: spell damage gold, pet melee orange. No override means the row's
@@ -225,7 +238,12 @@ pub(crate) fn damage_color(
 }
 
 /// The melee floating text, in `0x755a60`'s branch order.
-pub(crate) fn melee_text(hit_info: u32, victim_state: u32, damage: u32) -> Option<(u8, String)> {
+pub(crate) fn melee_text(
+    hit_info: u32,
+    victim_state: u32,
+    damage: u32,
+    script: Option<&UiScript>,
+) -> Option<(u8, String)> {
     use benilla_protocol::messages::hit_info::{
         CRIT, FAKE_DAMAGE, FULL_ABSORB, FULL_RESIST, NO_MISS_WORD,
     };
@@ -254,7 +272,7 @@ pub(crate) fn melee_text(hit_info: u32, victim_state: u32, damage: u32) -> Optio
             }
         }
     };
-    miss_word(code).map(|(w, c)| (c, w.to_string()))
+    miss_word(code, script).map(|(w, c)| (c, w))
 }
 
 /// The gx pixel round: add 0.5 and truncate, half away from zero.
@@ -458,25 +476,38 @@ mod tests {
     /// The melee (`0x755a60`) and spell splits; ABSORB is the one category-1 word.
     #[test]
     fn emitters_split_numbers_and_words() {
-        assert_eq!(melee_text(0x2, 1, 37), Some((0, "37".into())));
-        assert_eq!(melee_text(0x202, 1, 99), Some((2, "99".into()))); // crit bit 0x200
-        assert_eq!(melee_text(0x10, 0, 0), Some((3, "Miss".into())));
-        assert_eq!(melee_text(0x0, 2, 0), Some((3, "Dodge".into())));
-        assert_eq!(melee_text(0x0, 3, 0), Some((3, "Parry".into())));
-        assert_eq!(melee_text(0x0, 5, 0), Some((3, "Block".into())));
-        assert_eq!(melee_text(0x0, 6, 0), Some((3, "Evade".into())));
+        let vm = UiScript::new().unwrap();
+        for key in WORD_KEYS {
+            vm.run(&format!("{key} = 'w:{key}'")).unwrap();
+        }
+        let text = |hit_info, state, damage| melee_text(hit_info, state, damage, Some(&vm));
+        let word = |key: &str| format!("w:COMBAT_TEXT_{key}");
+        assert_eq!(text(0x2, 1, 37), Some((0, "37".into())));
+        assert_eq!(text(0x202, 1, 99), Some((2, "99".into()))); // crit bit 0x200
+        assert_eq!(text(0x10, 0, 0), Some((3, word("MISS"))));
+        assert_eq!(text(0x0, 2, 0), Some((3, word("DODGE"))));
+        assert_eq!(text(0x0, 3, 0), Some((3, word("PARRY"))));
+        assert_eq!(text(0x0, 5, 0), Some((3, word("BLOCK"))));
+        assert_eq!(text(0x0, 6, 0), Some((3, word("EVADE"))));
         // A word state ignores damage.
-        assert_eq!(melee_text(0x2, 3, 25), Some((3, "Parry".into())));
-        assert_eq!(melee_text(0x22, 1, 0), Some((1, "Absorb".into()))); // full absorb: bit 0x20
-        assert_eq!(melee_text(0x82, 1, 0), Some((3, "Resist".into()))); // full resist: bit 0x80
-                                                                        // Zero damage: Miss.
-        assert_eq!(melee_text(0x2, 1, 0), Some((3, "Miss".into())));
+        assert_eq!(text(0x2, 3, 25), Some((3, word("PARRY"))));
+        assert_eq!(text(0x22, 1, 0), Some((1, word("ABSORB")))); // full absorb: bit 0x20
+        assert_eq!(text(0x82, 1, 0), Some((3, word("RESIST")))); // full resist: bit 0x80
+                                                                 // Zero damage: Miss.
+        assert_eq!(text(0x2, 1, 0), Some((3, word("MISS"))));
         // `NO_MISS_WORD` and `FAKE_DAMAGE` float no word at zero damage.
-        assert_eq!(melee_text(0x4002, 1, 0), None);
-        assert_eq!(melee_text(0x1000002, 1, 0), None);
-        assert_eq!(miss_word(11), Some(("Reflect", 3)));
-        assert_eq!(miss_word(0), None);
-        assert_eq!(miss_word(12), None);
+        assert_eq!(text(0x4002, 1, 0), None);
+        assert_eq!(text(0x1000002, 1, 0), None);
+        assert_eq!(miss_word(11, Some(&vm)), Some((word("REFLECT"), 3)));
+        // Damage needs no VM; a word with none, or an empty or absent string, is not shown.
+        assert_eq!(melee_text(0x2, 1, 37, None), Some((0, "37".into())));
+        assert_eq!(melee_text(0x10, 0, 0, None), None);
+        vm.run("COMBAT_TEXT_MISS = '' COMBAT_TEXT_DODGE = nil")
+            .unwrap();
+        assert_eq!(melee_text(0x10, 0, 0, Some(&vm)), None);
+        assert_eq!(melee_text(0x0, 2, 0, Some(&vm)), None);
+        assert_eq!(miss_word(0, Some(&vm)), None);
+        assert_eq!(miss_word(12, Some(&vm)), None);
     }
 
     /// The B/K colour branch: self melee the row default, self spell gold, pet melee orange, pet

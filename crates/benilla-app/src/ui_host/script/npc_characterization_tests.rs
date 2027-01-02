@@ -263,7 +263,7 @@ fn spirit_rig() -> Option<Rig> {
     let mut rig = Rig::login(&[OBJECT_TYPE_PLAYER, (FIELD_UNIT_FACTIONTEMPLATE, 1)])?;
     rig.app
         .world_mut()
-        .non_send_resource_mut::<crate::windows::dialog_verbs::AreaSpiritHealer>()
+        .non_send_resource_mut::<crate::frames::dialog_verbs::AreaSpiritHealer>()
         .test_now = Some(rig.injected);
     Some(rig)
 }
@@ -308,7 +308,7 @@ fn the_spirit_healer_time_polls_first_and_fires_in_range() {
     );
     rig.app
         .world_mut()
-        .non_send_resource_mut::<crate::windows::dialog_verbs::AreaSpiritHealer>()
+        .non_send_resource_mut::<crate::frames::dialog_verbs::AreaSpiritHealer>()
         .test_now = Some(rig.injected + std::time::Duration::from_millis(501));
     // Alive again: the frame's poll drops the healer, its cancel firing while the wave still
     // reads (`0x523eea` before `0x523efa` zeroes it), and the clock reads 0 after.
@@ -729,7 +729,7 @@ fn our_guild_id_watch_runs_the_recruitment_cascade_after_its_guild_change() {
     let events = &["TABARD_CANSAVE_CHANGED", "UPDATE_CHAT_WINDOWS"];
     rig.app
         .world_mut()
-        .insert_resource(crate::windows::chat::ZoneChannelWalk::ready_chat());
+        .insert_resource(crate::frames::chat::ZoneChannelWalk::ready_chat());
     const OTHER: u64 = 0x11;
     rig.packets(vec![player_in(OTHER, 7)], 2);
     let seen = rig.packets(
@@ -772,7 +772,7 @@ fn our_guild_id_watch_runs_the_recruitment_cascade_after_its_guild_change() {
 /// The player-flags watch writes the AFK mirror at the packet's step (`0x6e0fe7`, `0x6e1026`): a handler of the next packet's event that sends sees the server's clear, so no `CLEARED_AFK` and no empty AFK packet; a move of `0x8000` alone resyncs a refused optimistic `/afk`, a move outside `0x800e` (resting) does not.
 #[test]
 fn the_player_flags_watch_writes_the_afk_mirror_at_its_step() {
-    use crate::windows::chat::AfkMirror;
+    use crate::frames::chat::AfkMirror;
     use benilla_protocol::field::{FIELD_PLAYER_FLAGS, FIELD_PLAYER_WATCHED_FACTION_INDEX};
 
     let Some(mut rig) = Rig::login(&guild_master()) else {
@@ -1256,6 +1256,7 @@ fn plaque(uncached: bool) -> Vec<SessionEvent> {
             type_id: 9,
             display_id: 0,
             name: "Plaque".into(),
+            cursor_name: String::new(),
             open_text: String::new(),
             close_text: String::new(),
             data,
@@ -1373,7 +1374,7 @@ fn a_read_gameobject_leaving_closes_the_reader_from_the_watchdog() {
     assert_eq!(
         rig.app
             .world()
-            .resource::<crate::windows::session::InteractTarget>()
+            .resource::<crate::frames::session::InteractTarget>()
             .0,
         None
     );
@@ -1815,7 +1816,7 @@ fn warrior_rig(guid: u64) -> Option<Rig> {
     rig.packets(vec![npc_at(guid, 0x10, NEAR), npc_at(NPC2, 0x10, NEAR)], 2);
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::trainer::TrainerAsked>()
+        .resource_mut::<crate::frames::trainer::TrainerAsked>()
         .0 = Some(guid);
     Some(rig)
 }
@@ -1899,7 +1900,7 @@ fn a_second_trainer_closes_the_first_and_a_lost_flag_closes_in_its_turn() {
     );
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::trainer::TrainerAsked>()
+        .resource_mut::<crate::frames::trainer::TrainerAsked>()
         .0 = Some(NPC2);
     let seen = rig.packets(
         vec![
@@ -2236,7 +2237,7 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
     let slot = |rig: &Rig, slot: usize| {
         rig.app
             .world()
-            .resource::<crate::windows::dressup::DressUpRooms>()
+            .resource::<crate::frames::dressup::DressUpRooms>()
             .worn_display(pane, slot)
     };
     assert_eq!(
@@ -2385,7 +2386,7 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
     let slot = |rig: &Rig, slot: usize| {
         rig.app
             .world()
-            .resource::<crate::windows::dressup::DressUpRooms>()
+            .resource::<crate::frames::dressup::DressUpRooms>()
             .worn_display(pane, slot)
     };
     assert_eq!(slot(&rig, 4), None, "SetUnit copied nothing to try on");

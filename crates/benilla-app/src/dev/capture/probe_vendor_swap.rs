@@ -165,7 +165,7 @@ fn vendor_swap_probe(world: &mut World) {
 /// The merchant's vendor (`0xbfa3e8`), read live off the lent `World`.
 fn merchant_vendor() -> Option<u64> {
     super::probes::read(|w| {
-        w.get_resource::<crate::windows::merchant::MerchantOpen>()
+        w.get_resource::<crate::frames::merchant::MerchantOpen>()
             .and_then(|m| m.vendor)
     })
 }

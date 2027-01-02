@@ -84,13 +84,13 @@ impl GammaRows {
 }
 
 /// Whether the window shows the desktop: windowed, maximized or not.
-fn windowed(video: Option<&crate::host::video::VideoConfig>) -> bool {
-    video.is_some_and(|v| v.display == crate::host::video::DisplayMode::Windowed)
+fn windowed(video: Option<&crate::runtime::video::VideoConfig>) -> bool {
+    video.is_some_and(|v| v.display == crate::runtime::video::DisplayMode::Windowed)
 }
 
 /// Re-derive [`DisplayGamma`] when the window's mode moves.
 fn follow_display_mode(
-    video: Res<crate::host::video::VideoConfig>,
+    video: Res<crate::runtime::video::VideoConfig>,
     rows: Res<GammaRows>,
     mut gamma: ResMut<DisplayGamma>,
 ) {
@@ -243,7 +243,7 @@ fn init_pipeline(
     commands.insert_resource(UiGammaPipeline {
         layout,
         sampler,
-        shader: asset_server.load("embedded://benilla_app/shaders/ui_gamma.wgsl"),
+        shader: asset_server.load("embedded://benilla_app/ui_host/shaders/ui_gamma.wgsl"),
         fullscreen: fullscreen_shader.clone(),
         ramp,
         binds: SourceBinds::default(),
@@ -332,10 +332,10 @@ pub(crate) struct UiGammaPlugin;
 
 /// The `gamma` CVar's change callback, clamped to [`GAMMA_RANGE`].
 pub(crate) fn on_cvar(
-    ev: On<crate::host::cvars::CvarChanged>,
+    ev: On<crate::runtime::cvars::CvarChanged>,
     mut rows: ResMut<GammaRows>,
     mut gamma: ResMut<DisplayGamma>,
-    video: Option<Res<crate::host::video::VideoConfig>>,
+    video: Option<Res<crate::runtime::video::VideoConfig>>,
 ) {
     if ev.is(benilla_ui::script::CVAR_GAMMA) {
         let v = ev.num();
@@ -357,7 +357,8 @@ impl Plugin for UiGammaPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    follow_display_mode.run_if(resource_exists::<crate::host::video::VideoConfig>),
+                    follow_display_mode
+                        .run_if(resource_exists::<crate::runtime::video::VideoConfig>),
                     stamp_lane_gamma,
                 )
                     .chain()
@@ -401,7 +402,7 @@ mod output_tests {
         let fallback = UiGammaKey::new(None, srgb);
         assert_eq!((fallback.format, fallback.decode), (srgb, true));
 
-        let wgsl = include_str!("../shaders/ui_gamma.wgsl");
+        let wgsl = include_str!("shaders/ui_gamma.wgsl");
         let (_, fragment) = wgsl.split_once("fn fs_decode").expect("the entry point");
         let (before, rest) = fragment.split_once("#ifdef SRGB_OUT").expect("the def");
         let (inside, after) = rest.split_once("#endif").expect("its end");

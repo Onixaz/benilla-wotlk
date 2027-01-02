@@ -518,13 +518,12 @@ mod caret_tests {
         app.init_resource::<crate::ui_host::model_frame::ModelFrameRects>();
         app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
         app.init_resource::<crate::ui_host::models::UiModelTiles>();
-        app.init_resource::<crate::windows::minimap::MinimapWidget>();
+        app.init_resource::<crate::ui_host::script::extract::MinimapWidget>();
         app.init_resource::<crate::ui_host::script::UiFrameCost>();
         app.init_resource::<crate::ui_host::script::UiCostWanted>();
         app.init_resource::<Time>();
         app.init_resource::<Time<Real>>();
         app.init_resource::<crate::ui_host::script::UiClock>();
-        app.init_resource::<crate::ui_host::script::UiScaleCvar>();
         app.world_mut().spawn((
             Window {
                 resolution: UVec2::new(1024, 768).into(),

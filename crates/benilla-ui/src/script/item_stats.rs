@@ -638,11 +638,33 @@ fn read_record(
     let live = super::read_live(|l| l.item_record(id, tooltip))
         .flatten()
         .flatten();
+    or_fixture(model, id, live)
+}
+
+/// [`item_record`] through `live`, a view that a read already holds, so that a verb reading more
+/// than the record builds one view for all of it.
+pub(crate) fn item_record_in(
+    model: &super::Model,
+    live: &dyn super::LiveState,
+    id: u32,
+) -> Option<ItemTemplateView> {
+    if id == 0 {
+        return None;
+    }
+    or_fixture(model, id, live.item_record(id, None).flatten())
+}
+
+/// The view's record, or where it has none a test's or a capture fixture's.
+fn or_fixture(
+    model: &super::Model,
+    id: u32,
+    live: Option<ItemTemplateView>,
+) -> Option<ItemTemplateView> {
     #[cfg(any(test, feature = "fixtures"))]
     if live.is_none() {
         return model.item_templates.get(&id).cloned();
     }
-    let _ = model;
+    let _ = (model, id);
     live
 }
 
@@ -1027,14 +1049,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            let id = match &arg {
-                Value::Integer(i) => *i as u32,
-                Value::Number(n) => *n as i64 as u32,
-                Value::String(s) => {
-                    super::item_verbs::item_id_by_name(&model, &s.to_string_lossy()) as u32
-                }
-                _ => 0,
-            };
+            // `is-number` then `lua_tointeger` (`0x517555`), so a numeric string is an id too;
+            // another string is a name or link (`0x709de0`).
+            let id = super::item_verbs::item_arg(
+                lua,
+                &model,
+                &arg,
+                super::binding_abi::IntCast::ToInteger,
+            )?;
             // Both reads pass no callback (`0x517530`): a miss answers nil and asks nothing.
             let Some((wearable, product)) =
                 item_record(&model, id).map(|v| (v.inventory_type != 0, v.recipe_creates))
@@ -1739,6 +1761,12 @@ mod get_item_info_tests {
         assert_eq!(reference_atoi(" 12"), 0, "no leading-whitespace skip");
         assert_eq!(reference_atoi("+12"), 0, "no unary plus");
         assert_eq!(reference_atoi("12abc"), 12, "stops at the first non-digit");
+        // An overflow wraps in 32 bits.
+        assert_eq!(reference_atoi("2147483648"), i64::from(i32::MIN));
+        assert_eq!(reference_atoi("-2147483648"), i64::from(i32::MIN));
+        assert_eq!(reference_atoi("4294967295"), -1);
+        assert_eq!(reference_atoi("-4294967295"), 1);
+        assert_eq!(reference_atoi("4294967301"), 5);
     }
 }
 

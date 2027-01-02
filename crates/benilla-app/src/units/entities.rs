@@ -274,7 +274,7 @@ pub(crate) struct CubeAssets {
 }
 
 impl CubeAssets {
-    /// The cube mesh and materials, for [`crate::host::pipe_warm`] to compile behind the loading
+    /// The cube mesh and materials, for [`crate::runtime::pipe_warm`] to compile behind the loading
     /// cover.
     pub(crate) fn warm_parts(&self) -> (Handle<Mesh>, [Handle<StandardMaterial>; 2]) {
         (
@@ -402,6 +402,11 @@ impl Creatures {
     /// Whether the model plays every anim on the whole body, `CreatureModelData.Flags & 0x8`.
     pub(crate) fn plays_whole_body(&self, display_id: u32) -> bool {
         self.catalog.plays_whole_body(display_id)
+    }
+
+    /// Whether the model never brightens under the mouse or as the target, `CreatureModelData.Flags & 0x40`.
+    pub(crate) fn refuses_highlight(&self, display_id: u32) -> bool {
+        self.catalog.refuses_highlight(display_id)
     }
 
     /// Whether the model drops effects at the hand attachments, `CreatureModelData.Flags & 0x10`.
@@ -1427,7 +1432,7 @@ pub(crate) fn setup_entities(
     match benilla_formats::load_pet_personalities(&mut chain) {
         Ok(personalities) => {
             info!("pet stat tables: {} personalities", personalities.len());
-            commands.insert_resource(crate::windows::pet_stats::PetStatTables { personalities });
+            commands.insert_resource(crate::frames::pet_stats::PetStatTables { personalities });
         }
         // Without it happiness answers nil (the icon hides); the rest of the pet page reads the
         // descriptor.
@@ -1443,8 +1448,7 @@ pub(crate) fn setup_entities(
                 families.len(),
                 foods.len()
             );
-            commands
-                .insert_resource(crate::windows::pet_stats::PetFamilyTables { families, foods });
+            commands.insert_resource(crate::frames::pet_stats::PetFamilyTables { families, foods });
         }
         // Without them `UnitCreatureFamily("pet")` is nil, which the stock page's guard turns into
         // a blank level line (`PetPaperDollFrame.lua:68-70`), and the diet tooltip is empty.
@@ -1535,7 +1539,7 @@ pub(crate) fn setup_entities(
                     warn!("shapeshift forms unavailable, no form adds agility attack power: {e:#}");
                     Default::default()
                 });
-            commands.insert_resource(crate::windows::char::SheetTables { gt, form_flags });
+            commands.insert_resource(crate::frames::char::SheetTables { gt, form_flags });
         }
         Err(e) => warn!(
             "gt tables unavailable, the sheet's rating bonuses, crit from stats and spirit \
@@ -1543,11 +1547,11 @@ pub(crate) fn setup_entities(
         ),
     }
     match benilla_formats::load_barber_shop_styles(&mut chain) {
-        Ok(styles) => commands.insert_resource(crate::windows::barber::BarberStyles(styles)),
+        Ok(styles) => commands.insert_resource(crate::frames::barber::BarberStyles(styles)),
         Err(e) => warn!("barber shop styles unavailable, the barber shop offers none: {e:#}"),
     }
     match benilla_formats::load_durability_tables(&mut chain) {
-        Ok(tables) => commands.insert_resource(crate::windows::merchant::RepairTables(tables)),
+        Ok(tables) => commands.insert_resource(crate::frames::merchant::RepairTables(tables)),
         Err(e) => warn!("durability tables unavailable, repair costs show 0: {e:#}"),
     }
     match benilla_formats::load_item_extended_costs(&mut chain) {
@@ -1556,32 +1560,32 @@ pub(crate) fn setup_entities(
                 warn!("item purchase groups unavailable, no purchase-group requirement line: {e:#}");
                 Default::default()
             });
-            commands.insert_resource(crate::windows::merchant::ExtendedCosts(costs, groups));
+            commands.insert_resource(crate::frames::merchant::ExtendedCosts(costs, groups));
         }
         Err(e) => warn!("item extended costs unavailable, token rows read copper only: {e:#}"),
     }
     match benilla_formats::load_bank_bag_slot_prices(&mut chain) {
-        Ok(prices) => commands.insert_resource(crate::windows::bank::BankPrices(prices)),
+        Ok(prices) => commands.insert_resource(crate::frames::bank::BankPrices(prices)),
         Err(e) => warn!("bank bag slot prices unavailable, the purchase row shows 0: {e:#}"),
     }
     match benilla_formats::load_stable_slot_prices(&mut chain) {
-        Ok(prices) => commands.insert_resource(crate::windows::stable::StableSlotPrices(prices)),
+        Ok(prices) => commands.insert_resource(crate::frames::stable::StableSlotPrices(prices)),
         Err(e) => warn!("stable slot prices unavailable, the purchase row shows 0: {e:#}"),
     }
     match benilla_formats::load_stationery_catalog(&mut chain) {
-        Ok(catalog) => commands.insert_resource(crate::windows::mail::Stationery(catalog)),
+        Ok(catalog) => commands.insert_resource(crate::frames::mail::Stationery(catalog)),
         Err(e) => warn!("stationery catalog unavailable, mail uses the default backdrop: {e:#}"),
     }
     match benilla_formats::load_packages(&mut chain) {
-        Ok(rows) => commands.insert_resource(crate::windows::mail::Packages(rows)),
+        Ok(rows) => commands.insert_resource(crate::frames::mail::Packages(rows)),
         Err(e) => warn!("mail packages unavailable, GetNumPackages answers 0: {e:#}"),
     }
     match benilla_formats::load_mail_templates(&mut chain) {
-        Ok(rows) => commands.insert_resource(crate::windows::mail::MailTemplates(rows)),
+        Ok(rows) => commands.insert_resource(crate::frames::mail::MailTemplates(rows)),
         Err(e) => warn!("mail templates unavailable, a template mail has no text: {e:#}"),
     }
     match benilla_formats::load_page_text_material_catalog(&mut chain) {
-        Ok(catalog) => commands.insert_resource(crate::windows::item_text::PageMaterials(catalog)),
+        Ok(catalog) => commands.insert_resource(crate::frames::item_text::PageMaterials(catalog)),
         Err(e) => warn!("page text materials unavailable, books read on parchment: {e:#}"),
     }
 }

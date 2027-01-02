@@ -436,6 +436,7 @@ fn melee_impact_text(
     guids: Query<&benilla_session::net::Guid>,
     stores: Query<&benilla_session::net::ObjectStore>,
     gates: Res<DamageTextGates>,
+    script: Option<NonSend<benilla_ui::script::UiScript>>,
     mut text: MessageWriter<CombatTextSpawn>,
 ) {
     let store_of = |g: u64| index.0.get(&g).and_then(|&e| stores.get(e).ok());
@@ -459,7 +460,8 @@ fn melee_impact_text(
         let Some(color) = damage_color(*gates, source, true) else {
             continue; // the CombatDamage and PetMeleeDamage gates
         };
-        if let Some((category, body)) = melee_text(s.hit_info, s.victim_state, s.damage) {
+        let words = script.as_deref();
+        if let Some((category, body)) = melee_text(s.hit_info, s.victim_state, s.damage, words) {
             text.write(CombatTextSpawn {
                 anchor: victim,
                 text: body,
@@ -475,7 +477,10 @@ fn melee_impact_text(
 pub(crate) struct CombatTextPlugin;
 
 /// The floating-text gates' change callback: the damage rows and the mechanic rows.
-pub(crate) fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut gates: ResMut<DamageTextGates>) {
+pub(crate) fn on_cvar(
+    ev: On<crate::runtime::cvars::CvarChanged>,
+    mut gates: ResMut<DamageTextGates>,
+) {
     match ev.key().as_str() {
         "combatdamage" => gates.combat_damage = ev.flag(),
         "petmeleedamage" => gates.pet_melee = ev.flag(),
@@ -524,6 +529,63 @@ mod tests {
 
     use super::law::COLOR_SPELL_GOLD;
     use super::*;
+
+    /// A swing that misses floats `COMBAT_TEXT_MISS` as the VM holds it at the impact; an empty or
+    /// absent one, or no VM, floats nothing.
+    #[test]
+    fn a_melee_miss_floats_the_global_of_its_outcome() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.insert_resource(benilla_session::net::SelfGuid(Some(1)))
+            .init_resource::<benilla_session::net::GuidIndex>()
+            .init_resource::<DamageTextGates>()
+            .add_message::<crate::units::creature_anim::SwingImpact>()
+            .add_message::<CombatTextSpawn>();
+        let attacker = app.world_mut().spawn(benilla_session::net::Guid(1)).id();
+        let victim = app.world_mut().spawn_empty().id();
+        let words = |app: &mut App| {
+            app.world_mut()
+                .write_message(crate::units::creature_anim::SwingImpact {
+                    swing: crate::units::creature_anim::SwingMessage {
+                        attacker,
+                        victim: Some(victim),
+                        hit_info: 0x10,
+                        victim_state: 0,
+                        damage: 0,
+                        blocked: 0,
+                        displayed: true,
+                        school: 1,
+                        seq: 0,
+                    },
+                    text_only: false,
+                    natural: None,
+                    pos: None,
+                });
+            app.world_mut().run_system_once(melee_impact_text).unwrap();
+            let words: Vec<String> = app
+                .world_mut()
+                .resource_mut::<Messages<CombatTextSpawn>>()
+                .drain()
+                .map(|s| s.text)
+                .collect();
+            app.world_mut()
+                .resource_mut::<Messages<crate::units::creature_anim::SwingImpact>>()
+                .clear();
+            words
+        };
+        assert_eq!(words(&mut app), [""; 0], "no VM");
+        let script = benilla_ui::script::UiScript::new().unwrap();
+        script.run("COMBAT_TEXT_MISS = 'Verfehlt'").unwrap();
+        app.insert_non_send_resource(script);
+        assert_eq!(words(&mut app), ["Verfehlt"]);
+        for chunk in ["COMBAT_TEXT_MISS = ''", "COMBAT_TEXT_MISS = nil"] {
+            app.world()
+                .non_send_resource::<benilla_ui::script::UiScript>()
+                .run(chunk)
+                .unwrap();
+            assert_eq!(words(&mut app), [""; 0], "{chunk}");
+        }
+    }
 
     /// Headless, and with no attachment on the bare entities the anchor is the feet, so the
     /// snapshot is exactly `z − 1/3`.
@@ -644,7 +706,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<DamageTextGates>().add_observer(on_cvar);
         let mut set = |name: &str, new: &str| {
-            app.world_mut().trigger(crate::host::cvars::CvarChanged {
+            app.world_mut().trigger(crate::runtime::cvars::CvarChanged {
                 name: name.into(),
                 old: "0".into(),
                 new: new.into(),

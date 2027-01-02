@@ -3,7 +3,6 @@
 //! extract. Only StatusBar frames answer these, so a duck-typing addon sees nil on every other
 //! kind.
 
-use crate::script::binding_abi::as_f32;
 use crate::script::event::fire_value_changed;
 use mlua::{Lua, MultiValue, Table, Value};
 
@@ -228,15 +227,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     // tint that multiplies either.
                     Value::Number(_) | Value::Integer(_) => {
                         data.texture = None;
-                        data.fill = Some([
-                            as_f32(&a1),
-                            as_f32(&a2),
-                            as_f32(&a3),
-                            match &a4 {
-                                Value::Nil => 1.0,
-                                v => as_f32(v),
-                            },
-                        ]);
+                        data.fill = Some(crate::script::binding_abi::colour_rgba(
+                            lua, &a1, &a2, &a3, &a4,
+                        ));
                     }
                     _ => {}
                 }
@@ -258,23 +251,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }
         })?,
     )?;
-    // The reference reads r, g, b by a bare `lua_tonumber`, so nil, a table or a non-numeric string
-    // is 0.0 and the call never raises (a numeric string also reads 0.0 here). Stock hands colour
+    // The reference reads the colour through `0x960420` (`0x97194f`): r, g, b a bare
+    // `lua_tonumber`, so nil, a table or a non-numeric string is 0.0, a numeric string its number,
+    // each clamped, and the call never raises; an alpha that is no number is 1. Stock hands colour
     // setters nils: `QuestLogFrame.lua:337` passes three to `SetVertexColor`.
     m.set(
         "SetStatusBarColor",
         lua.create_function(
-            |lua, (this, r, g, b, a): (Table, Value, Value, Value, Option<f32>)| {
-                let (r, g, b) = (
-                    crate::script::binding_abi::as_f32(&r),
-                    crate::script::binding_abi::as_f32(&g),
-                    crate::script::binding_abi::as_f32(&b),
-                );
+            |lua, (this, r, g, b, a): (Table, Value, Value, Value, Value)| {
+                let color = crate::script::binding_abi::colour_rgba(lua, &r, &g, &b, &a);
                 let id = ensure_bar(lua, &this, None)?;
                 let mut model = crate::script::model_mut_of(lua);
                 let rh = *model.id_to_region.get(&id).expect("bar region id");
-                model.region_data.entry(rh).or_default().vertex_color =
-                    Some([r, g, b, a.unwrap_or(1.0)]);
+                model.region_data.entry(rh).or_default().vertex_color = Some(color);
                 Ok(())
             },
         )?,

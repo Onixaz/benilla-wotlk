@@ -8,7 +8,7 @@ fn mac_ui() -> UiScript {
     let mut s = UiScript::new_on(ClientOs::Mac).unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.register_cvars(
-        crate::host::cvars::REGISTERED_MAC
+        crate::runtime::cvars::REGISTERED_MAC
             .iter()
             .map(|r| (r.name, r.default)),
     );

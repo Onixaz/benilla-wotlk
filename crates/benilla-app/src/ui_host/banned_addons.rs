@@ -34,7 +34,8 @@ impl BanList {
         for &ban in shipped() {
             list.merge(ban, true);
         }
-        let bytes = crate::host::local_state::ban_list_path().and_then(|p| std::fs::read(p).ok());
+        let bytes =
+            crate::runtime::local_state::ban_list_path().and_then(|p| std::fs::read(p).ok());
         for ban in bytes.iter().flat_map(|b| parse(b)) {
             list.merge(ban, false);
         }
@@ -80,7 +81,7 @@ impl BanList {
 
     /// Write the file afresh (`0x5f3820`).
     pub(crate) fn save(&self) {
-        if let Some(path) = crate::host::local_state::ban_list_path() {
+        if let Some(path) = crate::runtime::local_state::ban_list_path() {
             if let Err(e) = self.save_to(&path) {
                 warn!("addon bans: cannot write {}: {e}", path.display());
             }
@@ -95,7 +96,7 @@ impl BanList {
         let sent = self.0.iter().filter(|e| !e.shipped);
         let bytes: Vec<u8> = sent.flat_map(|e| record(&e.ban)).collect();
         if !bytes.is_empty() {
-            return crate::host::local_state::write_atomic_bytes(path, &bytes);
+            return crate::runtime::local_state::write_atomic_bytes(path, &bytes);
         }
         match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),

@@ -1,7 +1,7 @@
 //! Composited body skins, one atlas per look, `1 << componentTextureLevel` px square: the base
 //! skin's levels above the side are dropped and each overlay pastes at its section's
 //! `>> (9 - level)` size (`0x4f1a20`), then the atlas encodes to DXT1 when the bake compresses
-//! ([`crate::host::video::component_bake`]). A setting change re-composites every cached look into
+//! ([`crate::runtime::video::component_bake`]). A setting change re-composites every cached look into
 //! its own image, so standing bodies keep their materials. An arriving body's first composite runs
 //! off the main thread: the reference's world composite is unforced, so its section loads poll and
 //! never block the frame, and it draws nothing of a unit whose first composite has not finished,
@@ -72,7 +72,7 @@ pub(super) struct SkinComposites {
     /// Composites on the async compute pool, one per look however many bodies wait on it.
     running: HashMap<SkinKey, Task<Option<BlpMipChain>>>,
     /// The atlas's side and format.
-    bake: crate::host::video::ComponentBake,
+    bake: crate::runtime::video::ComponentBake,
     /// Looks re-compositing at a new bake, into the image their bodies already show.
     restyle: HashMap<SkinKey, Handle<Image>>,
 }
@@ -82,7 +82,7 @@ impl Default for SkinComposites {
         Self {
             done: SpatialCache::default(),
             running: HashMap::new(),
-            bake: crate::host::video::ComponentTextureLevel::default().bake(),
+            bake: crate::runtime::video::ComponentTextureLevel::default().bake(),
             restyle: HashMap::new(),
         }
     }
@@ -162,7 +162,7 @@ impl SkinComposites {
     /// the image it already has. `plan` names a look's work again.
     pub(super) fn set_bake(
         &mut self,
-        bake: crate::host::video::ComponentBake,
+        bake: crate::runtime::video::ComponentBake,
         sections: &SkinSections,
         mut plan: impl FnMut(&SkinKey) -> Option<CompositePlan>,
     ) -> usize {
@@ -253,7 +253,7 @@ impl SkinComposites {
 fn work(
     plan: CompositePlan,
     chain: Arc<Mutex<Chain>>,
-    bake: crate::host::video::ComponentBake,
+    bake: crate::runtime::video::ComponentBake,
 ) -> Work {
     Box::new(move || {
         let atlas = plan
@@ -300,7 +300,7 @@ pub(super) fn land_skin_composites(
 
 /// The component CVars into the atlas bake; on a change every cached look re-composites.
 pub(super) fn follow_component_level(
-    level: Res<crate::host::video::ComponentTextureLevel>,
+    level: Res<crate::runtime::video::ComponentTextureLevel>,
     sections: Option<Res<SkinSections>>,
     displays: Option<Res<super::ItemDisplays>>,
     mut composites: ResMut<SkinComposites>,

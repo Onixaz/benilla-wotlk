@@ -557,6 +557,7 @@ impl UiScript {
                 target: ZTarget::Frame(fh),
                 z,
                 rect: Some(Rect::new(bottom, fr.left, top, fr.right)),
+                corners: None,
                 alpha: paint.alpha,
                 clip: line_clip,
                 content: QuadContent::Text {

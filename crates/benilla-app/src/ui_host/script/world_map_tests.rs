@@ -25,7 +25,7 @@ fn session() -> (Lent, Vec<String>) {
         benilla_assets::MapCatalogRes(benilla_formats::load_map_catalog(&mut chain).unwrap());
     let pois = benilla_formats::load_area_poi_catalog(&mut chain).unwrap();
     let catalog =
-        crate::windows::world_map::build_catalog(&mut chain, &areas, &maps, Some(&pois)).unwrap();
+        crate::frames::world_map::build_catalog(&mut chain, &areas, &maps, Some(&pois)).unwrap();
     s.set_map_world(|w| {
         w.player = Some(WorldMapPlayer {
             pos: WorldMapPoint {
@@ -49,7 +49,7 @@ fn session() -> (Lent, Vec<String>) {
 #[test]
 fn the_stock_map_loads_and_opens_on_the_players_zone() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, failures) = session();
@@ -121,7 +121,7 @@ fn the_stock_map_loads_and_opens_on_the_players_zone() {
 #[test]
 fn the_stock_buttons_walk_every_level() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _) = session();
@@ -260,7 +260,7 @@ fn the_stock_map_places_and_opens_a_quest_poi() {
         QuestLogEntryView, QuestLogState, QuestPoiLines, QuestPoiRegion, QuestPoiView,
     };
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _) = session();
@@ -340,7 +340,7 @@ fn the_stock_map_draws_and_hovers_a_quest_blob() {
         QuadContent, QuestLogEntryView, QuestLogState, QuestPoiRegion, QuestPoiView,
     };
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _) = session();
@@ -452,7 +452,7 @@ fn the_stock_map_draws_and_hovers_a_quest_blob() {
 fn the_quest_log_show_map_button_leaves_the_map_updating() {
     use benilla_ui::script::{QuestLogEntryView, QuestLogState, QuestPoiRegion, QuestPoiView};
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _) = session();

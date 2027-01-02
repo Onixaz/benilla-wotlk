@@ -165,7 +165,7 @@ impl Default for ZoneSoundSlots {
 pub(crate) fn music_context(
     now: f64,
     config: Option<&crate::sound::SoundConfig>,
-    movie: Option<&crate::windows::movie::MoviePlaying>,
+    movie: Option<&crate::game_world::movie::MoviePlaying>,
 ) -> MusicContext {
     MusicContext {
         now,

@@ -27,7 +27,7 @@ fn screen_centre(s: &mut UiScript, frame: &str) -> (f32, f32) {
 #[test]
 fn a_mouse_click_on_a_stock_action_button_uses_its_action() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = loaded("clicks-bar");
@@ -97,7 +97,7 @@ fn one_quest() -> benilla_ui::script::QuestLogState {
 #[test]
 fn the_quest_log_control_panel_buttons_take_their_clicks() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = loaded("clicks-questlog");
@@ -153,7 +153,7 @@ fn the_quest_log_control_panel_buttons_take_their_clicks() {
 #[test]
 fn the_stock_camera_release_asks_the_sticky_camera_click() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = loaded("clicks-camera");

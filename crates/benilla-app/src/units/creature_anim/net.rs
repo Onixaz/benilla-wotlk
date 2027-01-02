@@ -3,7 +3,7 @@
 //! handler is registered first and so runs first; the swing's log runs behind the round
 //! (`0x756800`).
 
-use crate::windows::chat::ChatSink as _;
+use crate::frames::chat::ChatSink as _;
 use benilla_protocol::messages::{AttackSwingError, AttackerState, EnvironmentalDamageLog};
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
@@ -114,7 +114,7 @@ impl SwingFlushes<'_, '_> {
         };
         // The victim held as a unit (`0x7561b5`).
         if let Some(victim) = impact.swing.victim.and_then(|v| self.guids.get(v).ok()) {
-            crate::windows::unit::melee_unit_combat(ui, victim.0, &impact.swing);
+            crate::frames::unit::melee_unit_combat(ui, victim.0, &impact.swing);
         }
         self.impacts.write(impact);
     }
@@ -209,7 +209,7 @@ pub(crate) fn on_text_emote(
     index: Res<GuidIndex>,
     mut out: MessageWriter<EmoteMessage>,
     mut chat_log: ResMut<crate::ui_host::script::live::UiEvents>,
-    social: Option<Res<crate::windows::social::SocialState>>,
+    social: Option<Res<crate::frames::social::SocialState>>,
     mut play_seq: ResMut<PlaySeq>,
 ) {
     if let SessionEvent::TextEmote {
@@ -390,7 +390,7 @@ fn attack_start(
         .remove::<RangedHold>();
     if self_guid.0 == Some(attacker) {
         ui.fire("PLAYER_ENTER_COMBAT", Vec::new());
-        ui.world(crate::host::bindings::refresh_combat_binding_layer);
+        ui.world(crate::runtime::bindings::refresh_combat_binding_layer);
     }
 }
 
@@ -445,14 +445,14 @@ fn attack_stop(
     }
     if self_guid.0 == Some(attacker) {
         ui.fire("PLAYER_LEAVE_COMBAT", Vec::new());
-        ui.world(crate::host::bindings::refresh_combat_binding_layer);
+        ui.world(crate::runtime::bindings::refresh_combat_binding_layer);
     }
 }
 
 /// `SMSG_FEIGN_DEATH_RESISTED`: one red "Resisted" line and nothing else. The reference's handler
 /// is a bare error display of 421, with no latch and no state. vmangos sends it together with
 /// `SMSG_CANCEL_COMBAT` (`Unit.cpp:9469-9470`).
-fn feign_death_resisted(sink: &mut dyn crate::windows::action::signals::SignalSink) {
+fn feign_death_resisted(sink: &mut dyn crate::frames::action::signals::SignalSink) {
     debug!("net: feign death resisted");
     sink.line(UiError::key("ERR_FEIGN_DEATH_RESISTED"));
 }
@@ -546,7 +546,7 @@ fn attacker_state(
         // An attacker we cannot resolve cannot swing, so the victim's feedback fires now, in
         // full (`0x756a01` -> `0x755e40`). The placeholder attacker resolves nowhere (blood
         // defaults to the front).
-        crate::windows::unit::melee_unit_combat(ui, s.victim, &swing);
+        crate::frames::unit::melee_unit_combat(ui, s.victim, &swing);
         flush.impacts.write(SwingImpact {
             swing,
             text_only: false,
@@ -683,7 +683,7 @@ pub(crate) fn deep_in_liquid(surface_z: Option<f32>, feet_z: f32, collision_heig
 pub(super) fn on_achievement_earned(
     In(ev): In<SessionEvent>,
     index: Res<GuidIndex>,
-    db: Option<Res<crate::windows::achievement::Achievements>>,
+    db: Option<Res<crate::frames::achievement::Achievements>>,
     visuals: Option<Res<super::spell_visual::SpellVisuals>>,
     mut fx: MessageWriter<super::spell_visual::SpellKitFx>,
 ) {

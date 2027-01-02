@@ -942,17 +942,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // Click([button]): the physical click's path, toggle and `OnClick` alike.
+    // Click([button[, down]]) (`0x978260`): the button's click itself, so a disabled CheckButton
+    // still flips. A button that is no string or number is "LeftButton".
     m.set(
         "Click",
-        lua.create_function(|lua, (this, button): (Table, Option<String>)| {
+        lua.create_function(|lua, (this, args): (Table, MultiValue)| {
             let h = frame_handle_of(lua, &this)?;
             let id = {
                 let mut model = crate::script::model_mut_of(lua);
                 model.frame_id(h)
             };
-            let btn = button.unwrap_or_else(|| "LeftButton".to_string());
-            click_button(lua, id, &btn, false);
+            let button = args
+                .front()
+                .and_then(|v| super::binding_abi::optional_string(lua, v))
+                .unwrap_or_else(|| "LeftButton".to_string());
+            let down = super::binding_abi::bool_or_default(args.get(1), false);
+            click_button(lua, id, &button, down);
             Ok(())
         })?,
     )?;
@@ -1031,61 +1036,90 @@ pub(super) fn binding_click(
     super::event::fire_widget_handler(lua, id, script, vec![name])?;
     if wants {
         // The button's own mouse handler raises the flag again and drops it (`0x96fbf5`).
-        super::taint::with_hardware_event(lua, || click_button(lua, id, button, down));
+        super::taint::with_hardware_event(lua, || input_click(lua, id, button, down));
     }
     Ok(())
 }
 
-/// The click shared by the input path and `Click()`: a disabled Button fires nothing, a CheckButton
-/// toggles before `OnClick` runs, then `OnClick` gets the button name alone as `arg1` (the
-/// reference fires it with the format `"%s"`); `down`, true only for a click a `…ButtonDown`
-/// registration fired, and `pointer`, true only for the pointer's own click, reach the nameplate's
-/// click alone.
-pub(super) fn click_button(lua: &Lua, id: u32, button: &str, down: bool) {
-    let fire = {
+/// A click from the mouse or a `CLICK` binding, which reaches no disabled Button (`0x96fac8`,
+/// `0x96fb80`), so a disabled CheckButton keeps its check.
+pub(super) fn input_click(lua: &Lua, id: u32, button: &str, down: bool) {
+    let disabled = {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        let frame = model.id_to_frame.get(&id);
+        matches!(
+            frame.and_then(|&h| model.arena.frame(h)).map(|f| &f.kind_state),
+            Some(KindState::Button(bs)) if !bs.enabled()
+        )
+    };
+    if !disabled {
+        click_button(lua, id, button, down);
+    }
+}
+
+/// A click itself: a CheckButton flips its check before any test (`0x9623c0`), then `PreClick`,
+/// `OnClick` and `PostClick` each get `(button, down)` (`0x96f090`).
+fn click_button(lua: &Lua, id: u32, button: &str, down: bool) {
+    {
         let mut model = crate::script::model_mut_of(lua);
         let Some(&h) = model.id_to_frame.get(&id) else {
             return;
         };
-        let Some(frame) = model.arena.frame_mut(h) else {
+        if let Some(frame) = model.arena.frame_mut(h) {
+            let is_check = frame.kind == FrameKind::CheckButton;
+            if let KindState::Button(bs) = &mut frame.kind_state {
+                bs.checked ^= is_check;
+            }
+        }
+    }
+    let Ok(name) = lua.create_string(button) else {
+        return;
+    };
+    let name = Value::String(name);
+    run_click(lua, id, button, || {
+        // The secure bar's order: its `OnClick` casts and its `PostClick` re-checks the button
+        // (`ActionBarFrame.xml:15-17`).
+        for script in ["PreClick", "OnClick", "PostClick"] {
+            if let Err(e) = event::fire_widget_handler(
+                lua,
+                id,
+                script,
+                vec![name.clone(), Value::Boolean(down)],
+            ) {
+                crate::script::model_mut_of(lua).record_lua_error(&e);
+            }
+        }
+    });
+}
+
+/// Run a click's or double click's scripts (`0x96fd70`, `0x96fdd0`): a Button that is disabled or
+/// already inside either runs none, and `button` stands as the current click's button meanwhile,
+/// which `IsModifiedClick` reads.
+pub(super) fn run_click(lua: &Lua, id: u32, button: &str, scripts: impl FnOnce()) {
+    let (h, outer) = {
+        let mut model = crate::script::model_mut_of(lua);
+        let Some(&h) = model.id_to_frame.get(&id) else {
             return;
         };
-        let is_check = frame.kind == FrameKind::CheckButton;
-        match &mut frame.kind_state {
-            // A Button fires only while enabled;
-            KindState::Button(bs) => {
-                if bs.enabled() {
-                    if is_check {
-                        bs.checked = !bs.checked;
-                    }
-                    true
-                } else {
-                    false
+        match model.arena.frame_mut(h).map(|f| &mut f.kind_state) {
+            None => return,
+            Some(KindState::Button(bs)) => {
+                if !bs.enabled() || bs.clicking {
+                    return;
                 }
+                bs.clicking = true;
             }
-            // any other kind with an `OnClick` just fires.
-            _ => true,
+            // Any other kind with an `OnClick` just fires.
+            Some(_) => {}
         }
+        (h, model.click_button.replace(button.to_string()))
     };
-    if !fire {
-        return;
+    scripts();
+    let mut model = crate::script::model_mut_of(lua);
+    model.click_button = outer;
+    if let Some(KindState::Button(bs)) = model.arena.frame_mut(h).map(|f| &mut f.kind_state) {
+        bs.clicking = false;
     }
-    let btn = match lua.create_string(button) {
-        Ok(s) => Value::String(s),
-        Err(_) => return,
-    };
-    // `PreClick`, `OnClick`, `PostClick`, each `(button, down)`, the secure bar's order: its
-    // `OnClick` casts and its `PostClick` re-checks the button (`ActionBarFrame.xml:15-17`). The
-    // click's button stands for the three, which `IsModifiedClick` reads.
-    let outer = crate::script::model_mut_of(lua)
-        .click_button
-        .replace(button.to_string());
-    for script in ["PreClick", "OnClick", "PostClick"] {
-        if let Err(e) =
-            event::fire_widget_handler(lua, id, script, vec![btn.clone(), Value::Boolean(down)])
-        {
-            crate::script::model_mut_of(lua).record_lua_error(&e);
-        }
-    }
-    crate::script::model_mut_of(lua).click_button = outer;
 }

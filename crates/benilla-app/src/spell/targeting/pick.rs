@@ -18,7 +18,7 @@ use bevy::prelude::*;
 
 use super::SpellTargeting;
 use crate::spell::bind_gates::unit_alive;
-use crate::spell::cast_target::{owner_store, TargetRelations};
+use crate::spell::cast_target::{owner_store, takes_immune_unit, TargetRelations};
 use crate::spell::group_relation::{GroupInputs, GroupRoster};
 use crate::target::Factions;
 use benilla_session::net::{Guid, GuidIndex, ObjectStore, Reputations, SelfGuid, SelfPlayer};
@@ -104,13 +104,15 @@ impl PickFlags {
     /// - With a liveness flag set, a living candidate needs `0x100000` and a dead one `0x200000`.
     ///   Alive is the signed `UNIT_FIELD_HEALTH` above 0 (`setg`), the bind's own test
     ///   ([`unit_alive`]), and a candidate with no descriptor reads dead.
-    /// - While targeting, `UNIT_FIELD_FLAGS & 0x100` refuses.
+    /// - While targeting, `UNIT_FIELD_FLAGS & 0x100` refuses, unless the spell `takes_immune` units
+    ///   (`0x4f74af`-`0x4f74f9`).
     ///
     /// The self exclusions that come first are the caller's.
     pub(crate) fn admits(
         self,
         is_self: bool,
         rel: &TargetRelations,
+        takes_immune: bool,
         in_party: impl FnOnce() -> bool,
     ) -> bool {
         let flags = self.0;
@@ -131,8 +133,10 @@ impl PickFlags {
                 return false;
             }
         }
-        rel.target_store
-            .is_none_or(|s| s.0.unit_flags() & UNIT_FLAG_IMMUNE_TO_PLAYER == 0)
+        takes_immune
+            || rel
+                .target_store
+                .is_none_or(|s| s.0.unit_flags() & UNIT_FLAG_IMMUNE_TO_PLAYER == 0)
     }
 }
 
@@ -150,12 +154,14 @@ pub(crate) struct UnitPick {
     /// Whether the standing targeting spell carries `AttributesEx6 & 0x1000000` (`0x801b10`),
     /// bypassing the object highlight test at `0x4f96dd`.
     pub(crate) allows_terrain: bool,
+    /// Whether the standing targeting spell takes a unit immune to players (`0x4f74e3`, `0x4f74ef`).
+    pub(crate) takes_immune: bool,
 }
 
 /// Publish [`UnitPick`] before the input pass, beside [`super::PicksSelf`].
 pub(crate) fn publish_unit_pick(
     targeting: Res<SpellTargeting>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     mut pick: ResMut<UnitPick>,
 ) {
     let flags = targeting
@@ -165,18 +171,20 @@ pub(crate) fn publish_unit_pick(
     let (spell_id, cast_item) = targeting
         .active_spell()
         .map_or((None, None), |(id, item)| (Some(id), item));
-    let allows_terrain = spell_id
-        .and_then(|id| spells.as_deref()?.catalog.get(id))
-        .is_some_and(|def| def.attributes_ex6 & ATTR_EX6_ALLOWS_TERRAIN != 0);
+    let def = spell_id.and_then(|id| spells.as_deref()?.catalog.get(id));
+    let allows_terrain = def.is_some_and(|def| def.attributes_ex6 & ATTR_EX6_ALLOWS_TERRAIN != 0);
+    let takes_immune = def.is_some_and(takes_immune_unit);
     if pick.flags != flags
         || pick.spell_id != spell_id
         || pick.cast_item != cast_item
         || pick.allows_terrain != allows_terrain
+        || pick.takes_immune != takes_immune
     {
         pick.flags = flags;
         pick.spell_id = spell_id;
         pick.cast_item = cast_item;
         pick.allows_terrain = allows_terrain;
+        pick.takes_immune = takes_immune;
     }
 }
 
@@ -254,7 +262,7 @@ impl PickChecks<'_, '_> {
         go_state: u32,
         flag_locked: bool,
         locks: Option<&crate::game_world::go_templates::Locks>,
-        spells: Option<&crate::windows::action::Spells>,
+        spells: Option<&crate::frames::action::Spells>,
     ) -> bool {
         let Some(flags) = self.pick.flags else {
             return true;
@@ -310,7 +318,9 @@ impl PickChecks<'_, '_> {
                 roster: self.roster.as_deref(),
             },
         };
-        flags.admits(is_self, &rel, || rel.in_party(is_self))
+        flags.admits(is_self, &rel, self.pick.takes_immune, || {
+            rel.in_party(is_self)
+        })
     }
 }
 
@@ -393,7 +403,7 @@ mod tests {
             types: Default::default(),
             group: Default::default(),
         };
-        PickFlags::of(word).admits(is_self, &rel, in_party)
+        PickFlags::of(word).admits(is_self, &rel, false, in_party)
     }
 
     /// The reference's targeting arm, bit by bit: which unit-shaped flags each word sets.
@@ -504,11 +514,12 @@ mod tests {
             types: Default::default(),
             group: Default::default(),
         };
-        assert!(!PickFlags::of(UNIT).admits(false, &rel, || false));
-        assert!(PickFlags::of(UNIT | DEAD_ONLY).admits(false, &rel, || true));
+        assert!(!PickFlags::of(UNIT).admits(false, &rel, false, || false));
+        assert!(PickFlags::of(UNIT | DEAD_ONLY).admits(false, &rel, false, || true));
     }
 
-    /// While targeting, `UNIT_FIELD_FLAGS & 0x100` is refused, whatever the word.
+    /// While targeting, `UNIT_FIELD_FLAGS & 0x100` is refused, whatever the word, for a spell
+    /// without the exemption.
     #[test]
     fn a_unit_immune_to_players_is_never_a_candidate() {
         // The word, and the subject it takes: (friend or foe, health).
@@ -584,7 +595,7 @@ mod tests {
         world.insert_resource(fx::factions());
         world.insert_resource(Reputations::default());
         world.init_resource::<GuidIndex>();
-        world.init_resource::<crate::windows::party::GroupState>();
+        world.init_resource::<crate::frames::party::GroupState>();
         world.insert_resource(SelfGuid(Some(1)));
         let me = world
             .spawn((
@@ -608,7 +619,7 @@ mod tests {
 
     fn seat(world: &mut World, guid: u64) {
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .members
             .push(GroupMemberEntry {
                 name: String::new(),
@@ -618,7 +629,7 @@ mod tests {
                 roles: 0,
             });
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .reseat_party();
     }
 
@@ -685,19 +696,45 @@ mod tests {
         seat(&mut world, 3);
         assert!(asked(&mut world, RAID, stranger), "seated now");
         // Nobody is anybody's party once the roster is empty.
-        world.init_resource::<crate::windows::party::GroupState>();
+        world.init_resource::<crate::frames::party::GroupState>();
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .members
             .clear();
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .reseat_party();
         assert!(!asked(&mut world, PARTY_WORD, stranger));
         assert!(
             asked(&mut world, PARTY_WORD, me),
             "but we are still ourselves"
         );
+    }
+
+    /// The standing spell's `AttributesEx3 & 0x10000000` or `AttributesEx5 & 0x200000` lets a unit
+    /// immune to players through (`0x4f74e3`, `0x4f74ef`).
+    #[test]
+    fn a_spell_that_takes_immune_units_picks_one() {
+        let (mut world, _) = party_world();
+        let flagged = spawn(&mut world, 2, unit(&[(FLAGS, UNIT_FLAG_IMMUNE_TO_PLAYER)]));
+        let mut ask = |attributes_ex3, attributes_ex5| {
+            let def = benilla_formats::SpellDisplay {
+                attributes_ex3,
+                attributes_ex5,
+                ..Default::default()
+            };
+            world.insert_resource(crate::frames::action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(
+                    [(fx::RESURRECTION, def)].into(),
+                ),
+                ..crate::frames::action::Spells::empty_for_tests()
+            });
+            asked(&mut world, UNIT, flagged)
+        };
+        assert!(!ask(0, 0));
+        assert!(ask(0x1000_0000, 0));
+        assert!(ask(0, 0x0020_0000));
+        assert!(!ask(!0x1000_0000, !0x0020_0000));
     }
 
     /// `0x70f010` + `0x70ef90`: key item, skill `LockType` and spell-id slots each match an

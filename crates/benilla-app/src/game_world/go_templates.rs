@@ -38,6 +38,8 @@ pub(crate) struct GoTemplate {
     pub(crate) ritual_spell: u32,
     /// The hover tooltip's first line.
     pub(crate) name: String,
+    /// The cursor name (`IconName`, info `+8`), which decides the cursor alone (`0x70ce31`).
+    pub(crate) cursor_name: String,
     /// Open-lock cast bar text (`+0xc`, `0x70ba70`).
     pub(crate) open_text: String,
     /// Close-lock cast bar text (`+0x10`, `0x70ba90`).
@@ -150,7 +152,7 @@ pub(crate) struct GameObjectTemplates {
 }
 
 /// `gameobjectcache.wdb`.
-impl crate::host::wdb::Persisted for GameObjectTemplates {
+impl crate::runtime::wdb::Persisted for GameObjectTemplates {
     fn drop_persisted(&mut self) {
         self.templates.clear();
     }
@@ -231,6 +233,7 @@ impl GameObjectTemplates {
             name,
             String::new(),
             String::new(),
+            String::new(),
             data,
             1.0,
             [0; 6],
@@ -246,6 +249,7 @@ impl GameObjectTemplates {
         type_id: u32,
         display_id: u32,
         name: String,
+        cursor_name: String,
         open_text: String,
         close_text: String,
         data: &[i32; 24],
@@ -341,6 +345,7 @@ impl GameObjectTemplates {
                 creator_only,
                 ritual_spell,
                 name,
+                cursor_name,
                 open_text,
                 close_text,
                 allow_mounted,

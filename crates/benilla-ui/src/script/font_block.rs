@@ -219,23 +219,20 @@ pub(super) fn install(
         })?,
     )?;
 
-    // ── the text colour ── SetTextColor(r, g, b [, a]) → nothing. r, g and b are a bare
-    // `lua_tonumber`, so nil reads 0.0 and the call never raises; alpha defaults to 1.0
-    // (`lua_isnumber`-gated). The colour is the region's vertex colour, the `+0xb8` slot
+    // ── the text colour ── SetTextColor(r, g, b [, a]) → nothing, through the colour read
+    // `0x960420` (FontString `0x48d9af`; the frames' `0x4a3c50`): r, g and b a bare
+    // `lua_tonumber`, so nil reads 0.0 and the call never raises, each clamped; alpha defaults to
+    // 1.0 (`lua_isnumber`-gated). The colour is the region's vertex colour, the `+0xb8` slot
     // `SetVertexColor` writes.
     m.set(
         "SetTextColor",
         lua.create_function(
-            move |lua, (this, r, g, b, a): (Table, Value, Value, Value, Option<f32>)| {
-                let (r, g, b) = (
-                    super::binding_abi::as_f32(&r),
-                    super::binding_abi::as_f32(&g),
-                    super::binding_abi::as_f32(&b),
-                );
+            move |lua, (this, r, g, b, a): (Table, Value, Value, Value, Value)| {
+                let color = super::binding_abi::colour_rgba(lua, &r, &g, &b, &a);
                 let rh = resolve(lua, &this)?;
                 let mut model = crate::script::model_mut_of(lua);
                 let d = model.region_data.entry(rh).or_default();
-                d.vertex_color = Some([r, g, b, a.unwrap_or(1.0)]);
+                d.vertex_color = Some(color);
                 // Clears the colour inherit bit: it survives a font-object repaint.
                 d.font_explicit.color = true;
                 Ok(())
@@ -265,21 +262,15 @@ pub(super) fn install(
     m.set(
         "SetShadowColor",
         lua.create_function(
-            // r, g and b are a bare `lua_tonumber`, as in `SetTextColor`.
-            move |lua, (this, r, g, b, a): (Table, Value, Value, Value, Option<f32>)| {
-                let (r, g, b) = (
-                    super::binding_abi::as_f32(&r),
-                    super::binding_abi::as_f32(&g),
-                    super::binding_abi::as_f32(&b),
-                );
+            // The same colour read as `SetTextColor` (FontString `0x48daef`; the frames'
+            // `0x4a3d40`).
+            move |lua, (this, r, g, b, a): (Table, Value, Value, Value, Value)| {
+                let color = super::binding_abi::colour_rgba(lua, &r, &g, &b, &a);
                 let rh = resolve(lua, &this)?;
                 let mut model = crate::script::model_mut_of(lua);
                 let d = model.region_data.entry(rh).or_default();
                 let offset = d.font_shadow.map_or([0.0, 0.0], |s| s.offset);
-                d.font_shadow = Some(FontShadow {
-                    offset,
-                    color: [r, g, b, a.unwrap_or(1.0)],
-                });
+                d.font_shadow = Some(FontShadow { offset, color });
                 d.font_explicit.shadow = true;
                 Ok(())
             },

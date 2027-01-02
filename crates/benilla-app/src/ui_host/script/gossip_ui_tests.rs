@@ -175,7 +175,7 @@ fn option(label: &str, icon: &str) -> GossipOptionView {
 #[test]
 fn the_stock_gossip_window_paints_both_quest_lists_and_the_options() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = loaded();
@@ -258,7 +258,7 @@ fn the_stock_gossip_window_paints_both_quest_lists_and_the_options() {
 #[test]
 fn a_lone_service_option_selects_itself_unless_forced() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = loaded();
@@ -292,7 +292,7 @@ fn a_lone_service_option_selects_itself_unless_forced() {
 #[test]
 fn a_box_text_option_confirms_through_the_stock_popup() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = loaded();
@@ -389,7 +389,7 @@ fn hover(s: &mut UiScript, frame: &str) {
 #[test]
 fn the_gossip_rows_and_buttons_wear_their_style_fonts() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = loaded();

@@ -132,7 +132,7 @@ fn text(s: &UiScript, expr: &str) -> String {
 #[test]
 fn the_stock_enchanting_window_fills_its_rows_and_detail() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -225,7 +225,7 @@ fn the_stock_enchanting_window_fills_its_rows_and_detail() {
 #[test]
 fn the_stock_blacksmithing_window_creates_and_switches_lines() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
