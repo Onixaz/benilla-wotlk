@@ -1,8 +1,9 @@
 //! Per-frame placement of the celestial layer: discs, glares and the star dome face the camera at
 //! their world directions, tinted by the celestial diffuse. The glares sit on the reference's near
 //! sphere (`cam + 12·dir`), clipped per pixel by depth (its `[0.995, 1.0]` slice) and dimmed by the
-//! [`FlareGate`] envelope. These run after the animate and write `GlobalTransform`, so they place
-//! from this frame's camera: a frame of lag is ~1% of the glare's distance.
+//! [`FlareGate`] envelope, which takes the disc's visible share from [`super::measure`]. These run
+//! after the animate and write `GlobalTransform`, so they place from this frame's camera: a frame
+//! of lag is ~1% of the glare's distance.
 
 use bevy::camera::Projection;
 use bevy::ecs::system::SystemParam;
@@ -11,13 +12,10 @@ use bevy::prelude::*;
 use crate::clouds::{occ1_moon, occ1_sun, CloudCoverage};
 use crate::dev_state::DebugState;
 use crate::lighting::WowLighting;
-use crate::terrain_stream::TerrainStreamer;
 use crate::view::WorldCamera;
-use crate::wdl::WdlStreamer;
-use crate::wmo_portal::CameraInteriorClaim;
-use benilla_assets::AdtTile;
 
 use super::materials::{CelestialMaterial, StarMaterial};
+use super::measure::{Disc, GlareProbe, GlareShare, SUN, WHITE_MOON};
 use super::{MoonPart, MoonSprite, StarDome, SunPart, SunSprite};
 
 /// Every disc and glare is a unit quad at radius 12, 4.77° per world unit, so a billboard at
@@ -27,11 +25,6 @@ const SUN_SIZE: f32 = 0.0833;
 /// The glares sit on the reference's near sphere, `cam + 12·dir`, in world units, at the sky's far
 /// depth pin (`sky_vertex.wgsl`), drawn last ([`crate::sky_order::GLARE_BIAS`]).
 const GLARE_DIST: f32 = 12.0;
-
-/// The occlusion march: 48 quadratic samples to just inside the far plane, across the ADT ring and
-/// the WDL beyond, at most ~117 units apart at the far end.
-const FLARE_RAY_SAMPLES: u32 = 48;
-const FLARE_RAY_RANGE: f32 = 2800.0;
 
 /// The envelope's linear slew rates per second (`[glare+0x28]`/`[+0x2c]`): the sun rises at 4.0,
 /// the moon at 100/33, and both fall at 50/33.
@@ -58,13 +51,6 @@ fn view_lerp(cam_forward: Vec3, to_body: Vec3) -> f32 {
     ((cam_forward.dot(to_body) - 0.7) / 0.3).clamp(0.0, 1.0)
 }
 
-/// A smoothstep to 0 at the horizon for the glares, which skip the disc clip: our stand-in for the
-/// reference's occlusion query seeing a set body sink, a factor of the slew target.
-fn horizon_gate(to_body: Vec3) -> f32 {
-    let t = (to_body.y / 0.035).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// One step of the `[glare+0x30]` slew toward `target`.
 fn flare_slew(current: f32, target: f32, rise: f32, fall: f32, dt: f32) -> f32 {
     current + (target - current).clamp(-fall * dt, rise * dt)
@@ -88,94 +74,14 @@ fn quant_span(v: Vec4) -> Vec4 {
     )
 }
 
-/// No terrain column blocks the ray within [`FLARE_RAY_RANGE`]; the samples densify near the
-/// camera, and Bevy `y` is WoW `z`, so the ray's height is `p.y`.
-fn flare_ray_clear(height_under: impl Fn(Vec3) -> Option<f32>, cam_pos: Vec3, dir: Vec3) -> bool {
-    for i in 1..=FLARE_RAY_SAMPLES {
-        let s = i as f32 / FLARE_RAY_SAMPLES as f32;
-        let p = cam_pos + dir * (FLARE_RAY_RANGE * s * s);
-        if height_under(p).is_some_and(|ground| ground > p.y) {
-            return false;
-        }
-    }
-    true
-}
-
-/// The occlusion grid's side: 4×4 rays, whose 1/16 steps the envelope slew smooths.
-const FLARE_FRACTION_GRID: u32 = 4;
-
-const FLARE_CELLS: u32 = FLARE_FRACTION_GRID * FLARE_FRACTION_GRID;
-
-/// Cells re-marched per frame: the grid refreshes in 8 frames, inside both slew time constants.
-const FLARE_RAYS_PER_FRAME: u32 = 2;
-
-/// The visible fraction of the body's quad against terrain, a ray grid over its extent; the
-/// reference takes `visiblePixels / projectedArea` of the disc's quad from a GPU occlusion query,
-/// WMOs and doodads included. The tests' oracle for the live drip.
-#[cfg(test)]
-fn flare_visible_fraction(
-    height_under: impl Fn(Vec3) -> Option<f32>,
-    cam_pos: Vec3,
-    dir: Vec3,
-    half: f32,
-) -> f32 {
-    let clear = (0..FLARE_CELLS)
-        .filter(|&c| flare_cell_clear(&height_under, cam_pos, dir, half, c))
-        .count();
-    clear as f32 / FLARE_CELLS as f32
-}
-
-/// Whether one cell's centre ray over the quad's `[−half, +half]²` footprint is clear.
-fn flare_cell_clear(
-    height_under: impl Fn(Vec3) -> Option<f32>,
-    cam_pos: Vec3,
-    dir: Vec3,
-    half: f32,
-    cell: u32,
-) -> bool {
-    // Any orthonormal frame across the quad works: the probe is symmetric.
-    let right = dir.cross(Vec3::Y).normalize_or_zero();
-    let right = if right == Vec3::ZERO { Vec3::X } else { right };
-    let up = right.cross(dir);
-    let n = FLARE_FRACTION_GRID;
-    let u = ((cell / n) as f32 + 0.5) / n as f32 - 0.5;
-    let v = ((cell % n) as f32 + 0.5) / n as f32 - 0.5;
-    let d = (dir + right * (u * 2.0 * half) + up * (v * 2.0 * half)).normalize();
-    flare_ray_clear(&height_under, cam_pos, d)
-}
-
-/// Re-march `cells` cells from `cursor`, then read the whole mask (bit = clear) as the fraction.
-fn flare_mask_update(
-    mask: &mut u16,
-    cursor: &mut u32,
-    cells: u32,
-    clear_of: impl Fn(u32) -> bool,
-) -> f32 {
-    for _ in 0..cells {
-        let c = *cursor % FLARE_CELLS;
-        let bit = 1u16 << c;
-        if clear_of(c) {
-            *mask |= bit;
-        } else {
-            *mask &= !bit;
-        }
-        *cursor = (c + 1) % FLARE_CELLS;
-    }
-    f32::from(mask.count_ones() as u16) / FLARE_CELLS as f32
-}
-
 /// The flare envelope, the reference's `[glare+0x30]`, seeded at 0 like its `.bss` and slewed
-/// toward dnCurve × horizon × cloud cover `occ1` × the quad's visible fraction, 0 in a WMO
-/// interior; a 0 target skips the probe. Not modelled: the reference's `occ2` and lens-flare-slot
-/// gate `1−V`, both 1.0 outdoors without scene-light flares.
+/// toward dnCurve × cloud cover `occ1` × the disc's visible share, indoors as out (`0x7ef6e0` asks
+/// about no room); a 0 target skips the measure (`0x7ef805`). Nothing dims a body below the horizon
+/// by itself: what covers it there is the ground, and water writes no depth. Not modelled: the
+/// reference's `occ2` and lens-flare-slot gate `1−V`, both 1.0 outdoors without scene-light flares.
 #[derive(SystemParam)]
 pub(super) struct FlareGate<'w, 's> {
     time: Res<'w, Time>,
-    streamer: Res<'w, TerrainStreamer>,
-    adt_tiles: Res<'w, Assets<AdtTile>>,
-    /// The whole-map WDL heightfield, the march's far leg beyond the ADT ring.
-    wdl: Option<Res<'w, WdlStreamer>>,
-    camera_interior: Res<'w, CameraInteriorClaim>,
     /// For the glare's own submersion fade: its pass is outside the sky pass that the reference
     /// skips underwater.
     submerged: Res<'w, crate::liquid::SubmergedEye>,
@@ -183,11 +89,9 @@ pub(super) struct FlareGate<'w, 's> {
     clouds: Res<'w, CloudCoverage>,
     /// The skies' glare fade: the target takes `1 − w` of the strongest sky (`0x7ef6e0`).
     skybox: Res<'w, crate::skybox::SkyboxWeight>,
+    probe: ResMut<'w, GlareProbe>,
+    share: Res<'w, GlareShare>,
     env: Local<'s, f32>,
-    /// Cached cell verdicts (bit = clear); `primed` falls when the probe is skipped.
-    mask: Local<'s, u16>,
-    cursor: Local<'s, u32>,
-    primed: Local<'s, bool>,
 }
 
 /// The glares' submersion fade, a 10-yard ramp on `liquidSurfaceHeight − probeZ`, reached through
@@ -203,49 +107,32 @@ fn celestial_alpha_seed(bcc: f32) -> Option<f32> {
 }
 
 impl FlareGate<'_, '_> {
-    /// The envelope along `dir`, `half` the quad's angular half-size. The submersion fade is inside
-    /// the slew, so surfacing ramps the glare back in: the target `[glare+0x34]` takes it, before
-    /// the limiter reads it.
+    /// The envelope of `body`'s glare, its disc the quad `size` wide at unit distance along `dir`.
+    /// The submersion fade is inside the slew, so surfacing ramps the glare back in: the target
+    /// `[glare+0x34]` takes it, before the limiter reads it.
     fn envelope(
         &mut self,
-        cam_pos: Vec3,
+        body: usize,
         dir: Vec3,
         dn: f32,
         occ1: f32,
-        half: f32,
+        size: f32,
         rise: f32,
     ) -> f32 {
         let base = dn
-            * horizon_gate(dir)
             * occ1
             * submersion_glare_fade(self.submerged.depth)
             * (1.0 - self.skybox.glare_weight());
-        let target = if base > 0.0 && self.camera_interior.0.is_none() {
-            // Resident ADT terrain first, the whole-map WDL surface elsewhere.
-            let (streamer, adt_tiles, wdl) = (&self.streamer, &self.adt_tiles, &self.wdl);
-            let tile = std::cell::RefCell::new(None);
-            let oracle = |p| {
-                crate::terrain_stream::terrain_height_under_cached(
-                    streamer,
-                    adt_tiles,
-                    p,
-                    &mut tile.borrow_mut(),
-                )
-                .or_else(|| wdl.as_ref().and_then(|w| w.height_under(p)))
-            };
-            // Unprimed, march every cell; primed, `FLARE_RAYS_PER_FRAME` of them.
-            let cells = if *self.primed {
-                FLARE_RAYS_PER_FRAME
-            } else {
-                FLARE_CELLS
-            };
-            *self.primed = true;
-            let fraction = flare_mask_update(&mut self.mask, &mut self.cursor, cells, |c| {
-                flare_cell_clear(oracle, cam_pos, dir, half, c)
-            });
-            base * fraction
+        let disc = (base > 0.0).then_some(Disc {
+            dir,
+            half: 0.5 * size,
+        });
+        if self.probe.0[body] != disc {
+            self.probe.0[body] = disc;
+        }
+        let target = if disc.is_some() {
+            base * self.share.0[body]
         } else {
-            *self.primed = false;
             0.0
         };
         *self.env = flare_slew(*self.env, target, rise, FLARE_FALL, self.time.delta_secs());
@@ -285,16 +172,15 @@ pub(super) fn follow_sun(
     // Byte-quantized like the reference's colour lanes, so the write gates fire on visible change.
     let tint = benilla_assets::quant255(light.celestial_tint);
     let seed = celestial_alpha_seed(light.storm_bcc);
-    // The occlusion probe covers the disc's own quad: its angular half-size.
-    let sun_half = (0.5 * SUN_SIZE * light.sun_disc_scale).atan();
     // occ1: the cloud cover at the glare point, `cam + 12·dir`, dims the flare.
     let occ1 = occ1_sun(gate.clouds.coverage(to_light * GLARE_DIST));
+    // The measure covers the disc's own quad.
     let env30 = gate.envelope(
-        cam_pos,
+        SUN,
         to_light,
         light.sun_flare_dn,
         occ1,
-        sun_half,
+        SUN_SIZE * light.sun_disc_scale,
         SUN_FLARE_RISE,
     );
     for (mut tf, mut gt, sprite, mat) in &mut sprites {
@@ -378,16 +264,15 @@ pub(super) fn follow_moons(
     let env30 = if to_white == Vec3::ZERO {
         0.0
     } else {
-        // The occlusion probe covers the white moon's own disc quad.
-        let moon_half = (0.5 * SUN_SIZE * 1.75 * light.moon_disc_scale).atan();
         // occ1: the tent `1−|2(R−0.5)|`, 0 in clear sky and under full cover, peaking on a wisp.
         let occ1 = occ1_moon(gate.clouds.coverage(to_white * GLARE_DIST));
+        // The measure covers the white moon's own disc quad.
         gate.envelope(
-            cam_pos,
+            WHITE_MOON,
             to_white,
             light.moon_flare_dn,
             occ1,
-            moon_half,
+            SUN_SIZE * 1.75 * light.moon_disc_scale,
             MOON_FLARE_RISE,
         )
     };
@@ -559,7 +444,7 @@ mod glare_fade_tests {
 mod tests {
     use super::*;
     use crate::dev_state::DebugState;
-    use crate::wmo_portal::CameraInteriorClaim;
+    use crate::wmo_portal::{CameraInteriorClaim, InteriorClaim};
 
     /// The glare is placed from the moving camera's same-frame pose, under `SunPlugin`'s wiring.
     #[test]
@@ -567,8 +452,8 @@ mod tests {
         let dir = Vec3::new(0.0, 0.5, -1.0).normalize();
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin));
-        app.init_resource::<TerrainStreamer>();
-        app.init_resource::<CameraInteriorClaim>();
+        app.init_resource::<GlareProbe>();
+        app.init_resource::<GlareShare>();
         app.init_resource::<CloudCoverage>();
         app.init_resource::<DebugState>();
         // Dry (depth 0), where the submersion fade is the exact identity.
@@ -581,7 +466,6 @@ mod tests {
             celestial_tint: [1.0, 1.0, 1.0],
             ..default()
         });
-        app.insert_resource(Assets::<AdtTile>::default());
         let mut mats = Assets::<CelestialMaterial>::default();
         let mat = mats.add(CelestialMaterial {
             base: StandardMaterial::default(),
@@ -645,16 +529,6 @@ mod tests {
         );
     }
 
-    /// Height oracle: a flat plain at WoW z = 0, with a 30-unit ridge crest everywhere more than
-    /// 300 horizontal units out.
-    fn ridge(p: Vec3) -> Option<f32> {
-        Some(if Vec2::new(p.x, p.z).length() > 300.0 {
-            30.0
-        } else {
-            0.0
-        })
-    }
-
     #[test]
     fn flare_slew_is_asymmetric_linear_and_never_overshoots() {
         // Rising at the sun's 4.0/s: 0.1 s covers exactly 0.4.
@@ -669,56 +543,48 @@ mod tests {
         assert!(MOON_FLARE_RISE < SUN_FLARE_RISE && (MOON_FLARE_RISE - 100.0 / 33.0).abs() < 1e-4);
     }
 
-    #[test]
-    fn flare_ray_blocked_by_a_ridge_but_not_by_open_sky() {
-        let cam = Vec3::new(0.0, 2.0, 0.0); // eye 2 units above the plain
-        let low = Vec3::new(1.0, 0.01, 0.0).normalize(); // grazes under the 30-unit crest
-        let high = Vec3::new(1.0, 1.0, 0.0).normalize(); // 45°, well over it
-        assert!(!flare_ray_clear(ridge, cam, low));
-        assert!(flare_ray_clear(ridge, cam, high));
-        // No terrain in any column (open ocean / unstreamed) is never an occluder.
-        assert!(flare_ray_clear(|_| None, cam, low));
+    /// The sun's envelope after a second of frames over a disc `share` visible, from `room`.
+    fn sun_envelope(share: f32, room: Option<InteriorClaim>) -> f32 {
+        use bevy::ecs::system::RunSystemOnce;
+
+        #[derive(Resource, Default)]
+        struct Env(f32);
+        let mut app = App::new();
+        app.init_resource::<CloudCoverage>();
+        app.init_resource::<crate::liquid::SubmergedEye>();
+        app.init_resource::<crate::skybox::SkyboxWeight>();
+        app.init_resource::<GlareProbe>();
+        app.insert_resource(GlareShare([share, 0.0]));
+        app.insert_resource(CameraInteriorClaim(room));
+        app.init_resource::<Env>();
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_secs(1));
+        app.insert_resource(time);
+        app.world_mut()
+            .run_system_once(|mut gate: FlareGate, mut out: ResMut<Env>| {
+                out.0 = gate.envelope(SUN, Vec3::Y, 1.0, 1.0, SUN_SIZE, SUN_FLARE_RISE);
+            })
+            .unwrap();
+        app.world().resource::<Env>().0
     }
 
     #[test]
-    fn flare_fraction_is_partial_on_a_half_hidden_disc() {
-        // The ridge crest (30 units at 300+ out, eye at 2) blocks rays under ≈5.4° of elevation.
-        let cam = Vec3::new(0.0, 2.0, 0.0);
-        let dir = |deg: f32| {
-            let e = deg.to_radians();
-            Vec3::new(e.cos(), e.sin(), 0.0)
+    fn the_glare_follows_the_visible_share_indoors_as_out() {
+        let room = InteriorClaim {
+            room: crate::wmo_portal::WmoRoom {
+                instance: Entity::PLACEHOLDER,
+                group: 0,
+            },
+            exterior_visible: true,
+            moved: None,
         };
-        let half = 2.0_f32.to_radians();
-        assert_eq!(flare_visible_fraction(ridge, cam, dir(12.0), half), 1.0);
-        assert_eq!(flare_visible_fraction(ridge, cam, dir(1.0), half), 0.0);
-        // Straddling the crest, partly visible (about half the flare).
-        let frac = flare_visible_fraction(ridge, cam, dir(5.4), half);
-        assert!(
-            (0.25..=0.75).contains(&frac),
-            "straddling the crest: expected a partial fraction, got {frac}"
+        assert_eq!(sun_envelope(0.0, None), 0.0, "a building covers the disc");
+        assert_eq!(sun_envelope(1.0, None), 1.0, "open sky");
+        assert_eq!(
+            sun_envelope(1.0, Some(room)),
+            1.0,
+            "a room with the sun in its doorway keeps the glare"
         );
-    }
-
-    /// Priming reads the full march's fraction, and a whole drip cycle over an unchanged scene
-    /// lands back on it.
-    #[test]
-    fn flare_mask_drip_converges_to_the_full_march() {
-        let cam = Vec3::new(0.0, 2.0, 0.0);
-        let e = 5.4_f32.to_radians();
-        let dir = Vec3::new(e.cos(), e.sin(), 0.0); // straddles the ridge crest: a partial mask
-        let half = 2.0_f32.to_radians();
-        let full = flare_visible_fraction(ridge, cam, dir, half);
-        assert!((0.0..1.0).contains(&full), "oracle must be partial: {full}");
-        let (mut mask, mut cursor) = (0u16, 0u32);
-        let march = |c| flare_cell_clear(ridge, cam, dir, half, c);
-        let primed = flare_mask_update(&mut mask, &mut cursor, FLARE_CELLS, march);
-        assert_eq!(primed, full, "priming = the full march in one call");
-        let mut last = primed;
-        for _ in 0..(FLARE_CELLS / FLARE_RAYS_PER_FRAME) {
-            last = flare_mask_update(&mut mask, &mut cursor, FLARE_RAYS_PER_FRAME, march);
-        }
-        assert_eq!(last, full, "a full drip cycle re-derives the same fraction");
-        assert_eq!(cursor, 0, "the cursor wrapped exactly once");
     }
 
     #[test]
