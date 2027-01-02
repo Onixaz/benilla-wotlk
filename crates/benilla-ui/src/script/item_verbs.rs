@@ -476,6 +476,66 @@ mod tests {
         s
     }
 
+    /// Every verb that reads the shared item argument answers a number as it answers the same
+    /// number written as a string, which goes through the VM's own conversion (`lua_tonumber`) as
+    /// every number did before the number was taken as it is.
+    #[test]
+    fn every_item_verb_reads_a_number_as_its_string() {
+        let mut s = with_item(ItemTemplateView {
+            name: "Loop".into(),
+            bag_family: 8,
+            inventory_type: 5,
+            icon: Some("Interface\\Icons\\X".into()),
+            item_limit: Some(crate::script::ItemLimitView {
+                category: 12,
+                quantity: 3,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let mut bag = crate::script::ContainerState {
+            num_slots: 16,
+            ..Default::default()
+        };
+        bag.slots.insert(
+            1,
+            crate::script::ContainerSlot {
+                item_id: 7000,
+                count: 3,
+                ..Default::default()
+            },
+        );
+        s.set_container(0, Some(bag));
+        assert_eq!(s.eval::<i64>("return GetItemCount(7000)").unwrap(), 3);
+        assert_eq!(s.eval::<i64>("return GetItemFamily(7000)").unwrap(), 8);
+        s.run(
+            r#"
+            local function answers(...)
+                local t = {}
+                for i = 1, select('#', ...) do t[i] = tostring((select(i, ...))) end
+                return select('#', ...) .. ': ' .. table.concat(t, ' ')
+            end
+            local verbs = {
+                'IsUsableItem', 'GetItemCount', 'IsCurrentItem', 'GetItemIcon', 'GetItemFamily',
+                'GetItemUniqueness', 'GetItemCooldown', 'IsConsumableItem', 'IsHelpfulItem',
+                'IsHarmfulItem', 'IsDressableItem',
+            }
+            local xs = {
+                7000, 7000.4, 7000.5, 6999.5, 6999.6, 7001, 0, -1, 2^31, -2^31, 2^32 + 7000,
+                -2^32 + 7000,
+            }
+            for _, verb in ipairs(verbs) do
+                local f = _G[verb]
+                for _, x in ipairs(xs) do
+                    local n, str = answers(pcall(f, x)), answers(pcall(f, tostring(x)))
+                    assert(n == str, verb .. '(' .. tostring(x) .. '): ' .. n .. ' vs ' .. str)
+                end
+            end
+            "#,
+        )
+        .unwrap();
+    }
+
     #[test]
     fn the_template_verbs_read_by_id_and_link_and_ask_nothing_on_a_miss() {
         let mut s = with_item(ItemTemplateView {
