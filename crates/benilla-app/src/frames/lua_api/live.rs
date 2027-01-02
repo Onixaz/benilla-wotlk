@@ -650,6 +650,14 @@ impl LiveState for LiveView<'_, '_> {
         self.unit_live.state(guid)
     }
 
+    fn group_player(&self, query: &benilla_ui::script::GroupQuery) -> Option<Option<u64>> {
+        self.party.group_player(query)
+    }
+
+    fn held_unit_named(&self, query: &benilla_ui::script::GroupQuery) -> Option<bool> {
+        self.party.held_unit_named(query)
+    }
+
     fn unit_in_my_guild(
         &self,
         arg: &str,

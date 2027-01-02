@@ -16,8 +16,8 @@ pub(crate) mod difficulty;
 mod feed;
 pub(crate) mod live;
 pub(crate) use feed::{
-    member_assignments, overlay_roles, run_request, unheld_arena_opponent_state,
-    unheld_arena_pet_state, unheld_group_state, unheld_pet_state,
+    group_player, member_assignments, names_held_unit, overlay_roles, run_request,
+    unheld_arena_opponent_state, unheld_arena_pet_state, unheld_group_state, unheld_pet_state,
 };
 pub(crate) mod net;
 mod pets;

@@ -5,8 +5,8 @@
 
 use benilla_protocol::messages::member_status;
 use benilla_ui::script::{
-    DifficultyState, GroupCells, GroupMembership, PartyLoot, PartyMemberInfo, RaidMemberInfo,
-    ReferAFriendState, SavedInstanceInfo,
+    DifficultyState, GroupCells, GroupMembership, GroupQuery, PartyLoot, PartyMemberInfo,
+    RaidMemberInfo, ReferAFriendState, SavedInstanceInfo,
 };
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -33,9 +33,29 @@ pub(crate) struct PartyLive<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
     maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
     difficulties: Option<Res<'w, crate::frames::transfer::MapDifficulties>>,
+    /// The held units the group verbs' name scan walks (`0x520190`).
+    players: crate::target::PlayerLookup<'w, 's>,
 }
 
 impl PartyLive<'_, '_> {
+    /// [`super::group_player`] at the call; `None` where the view holds no units.
+    pub(crate) fn group_player(&self, query: &GroupQuery) -> Option<Option<u64>> {
+        self.index.as_ref()?;
+        let (group, names) = (self.group.as_deref()?, self.names.as_deref()?);
+        let held = |g| self.store(g);
+        let me = self.active_guid();
+        let guid = super::group_player(group, me, names, &self.players, held, query);
+        Some(Some(guid).filter(|&g| g != 0))
+    }
+
+    /// [`super::names_held_unit`] at the call; `None` where the view holds no units.
+    pub(crate) fn held_unit_named(&self, query: &GroupQuery) -> Option<bool> {
+        self.index.as_ref()?;
+        let names = self.names.as_deref()?;
+        let held = |g| self.store(g);
+        Some(super::names_held_unit(names, &self.players, held, query))
+    }
+
     /// Remaining seconds on the dynamic raid difficulty cooldown (`[0xbd1984]`), `None` when clear.
     pub(crate) fn difficulty_cooldown_remaining(&self) -> Option<u32> {
         let now = benilla_ui::civil::unix_seconds();

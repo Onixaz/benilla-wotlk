@@ -3117,10 +3117,22 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
 
         let (mut world, _rx) = list_world();
-        world.spawn((
-            benilla_session::net::Guid(ME),
-            benilla_session::net::SelfPlayer,
-        ));
+        // The resolver needs our object (`0x5201b9`).
+        let me = world
+            .spawn((
+                benilla_session::net::Guid(ME),
+                benilla_session::net::SelfPlayer,
+                GlobalTransform::default(),
+                ObjectStore(
+                    benilla_protocol::messages::ObjectFields::from_pairs(&[(
+                        benilla_protocol::field::FIELD_OBJECT_TYPE,
+                        0x19,
+                    )])
+                    .into_created(benilla_protocol::messages::ObjectType::Player),
+                ),
+            ))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(ME, me);
         world.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
         let mut list = group_list(kind, vec![member(0x22, "Aldwyn")], 0x22, loot(3, 0, 2));
         if let SessionEvent::GroupList {
