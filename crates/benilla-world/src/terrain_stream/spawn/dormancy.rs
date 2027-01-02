@@ -6,8 +6,10 @@
 //! city's thousands of out-of-range placements are records rather than rows in every per-entity
 //! pass. `WOW_DORMANT=0` spawns every placement whole, as before.
 //!
-//! Deviation: a woken placement's animation and particles start fresh, where the reference's
-//! frozen ones resume; the restart falls at the far edge of its fade band, where it is faint.
+//! Deviation (`docs/DEVIATIONS.md`, "Performance gates"): a woken placement's animation and particles
+//! start fresh. In the reference the sequence runs on off the animate list (`0x82f46a`-`0x82f4d8`) and
+//! the emitters step through the time away (`0x828ccc`-`0x828cfe`). The restart falls at the far edge
+//! of its fade band, where it is faint.
 
 use std::sync::Arc;
 
