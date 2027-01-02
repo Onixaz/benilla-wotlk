@@ -280,6 +280,7 @@ fn right_color(s: &mut UiScript, needle: &str) -> [f32; 4] {
 
 mod bindings;
 mod cooldown;
+mod durability;
 mod law;
 mod mechanics;
 mod palette_harness;

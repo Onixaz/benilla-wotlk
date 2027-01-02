@@ -2083,6 +2083,12 @@ pub trait LiveState {
         None
     }
 
+    /// Link the item tooltip `tooltip`'s callback on `guid`'s name record (`0x62cfbd`-`0x62cfc9`);
+    /// whether a name wait list took it.
+    fn wait_item_creator(&mut self, _guid: u64, _tooltip: crate::widget::FrameHandle) -> bool {
+        false
+    }
+
     /// Link the achievement tooltip `tooltip`'s callback on `guid`'s name record, at the tail of every module's, once per tooltip (`0x67d84a`-`0x67d876`); whether a view took it.
     fn wait_achievement_name(&mut self, _guid: u64, _tooltip: crate::widget::FrameHandle) -> bool {
         false
@@ -3302,6 +3308,8 @@ pub(crate) struct TestView {
     pub achievements: super::AchievementBook,
     pub player_names: std::collections::HashMap<u64, String>,
     pub name_asks: Vec<u64>,
+    /// The item tooltips waiting on a creator's name, `(guid, tooltip)`.
+    pub creator_waits: Vec<(u64, crate::widget::FrameHandle)>,
     /// The player-side reads: the combo banks, the known and default languages, the player tests
     /// (`None`: no player object), the equipped rows, the name records and the info asks made.
     pub combo_banks: Option<super::ComboBanks>,
@@ -3699,6 +3707,11 @@ impl LiveState for TestView {
 
     fn cached_player_name(&self, guid: u64) -> Option<String> {
         self.player_names.get(&guid).cloned()
+    }
+
+    fn wait_item_creator(&mut self, guid: u64, tooltip: crate::widget::FrameHandle) -> bool {
+        self.creator_waits.push((guid, tooltip));
+        true
     }
 
     fn player_name_or_ask(&mut self, guid: u64) -> Option<String> {

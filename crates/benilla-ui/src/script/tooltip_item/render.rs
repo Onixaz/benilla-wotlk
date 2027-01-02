@@ -71,6 +71,19 @@ pub(super) struct ItemInstance {
     pub is_object: bool,
 }
 
+/// Where the durability line's numbers come from. 12340 prints it for an item object, or for a
+/// caller's block with a maximum above 0 (`0x62a9df`-`0x62aa2e`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Durability {
+    /// [`ItemInstance::durability`], and no line without one.
+    #[default]
+    Instance,
+    /// `(current, max)` of the item object a call finds but builds no instance from (`0x6312b0`).
+    Object(u32, u32),
+    /// An item object this renders from its template: the template's maximum, twice.
+    Template,
+}
+
 /// The builder's p3, the requester guid, as far as the class 10 bind gate reads it: the gate
 /// compares it with the loot source `[0xbfa8d8]` (`0x627efd`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -263,6 +276,7 @@ pub(super) struct BuilderFlags {
     /// is not a held item (`[tooltip+0x4c0]`).
     pub cooldown_ms: u32,
     pub charges: ChargeSource,
+    pub durability: Durability,
 }
 
 /// Render one item into the tooltip's order, then run `OnTooltipSetItem` before the caller's show.
@@ -883,23 +897,23 @@ fn render_lines(
             }
         }
     }
-    if preview {
-        // The socket preview prints no durability or duration (`0x6277f0`).
-    } else if let Some((cur, max)) = inst.and_then(|i| i.durability).filter(|&(_, max)| max > 0) {
-        // Red only when broken.
+    // A wrapped item prints none (`0x627955`).
+    let durability = match flags.durability {
+        Durability::Instance => inst
+            .filter(|i| i.flags & 0x8 == 0)
+            .and_then(|i| i.durability),
+        Durability::Object(cur, max) => Some((cur, max)),
+        Durability::Template => Some((v.max_durability, v.max_durability)),
+    };
+    // The socket preview prints no durability or duration (`0x6277f0`).
+    if let Some((cur, max)) = durability.filter(|&(_, max)| max > 0 && !preview) {
+        // The current is clamped to the maximum (`0x62ab00`), and red only when broken.
+        let cur = cur.min(max);
         let color = if cur == 0 { RED } else { WHITE };
         keyed(
             "DURABILITY_TEMPLATE",
             &[Arg::D(cur.into()), Arg::D(max.into())],
             color,
-            false,
-        )?;
-    } else if v.max_durability > 0 {
-        let full = i64::from(v.max_durability);
-        keyed(
-            "DURABILITY_TEMPLATE",
-            &[Arg::D(full), Arg::D(full)],
-            WHITE,
             false,
         )?;
     }

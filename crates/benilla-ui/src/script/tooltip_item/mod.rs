@@ -33,8 +33,8 @@ mod wait;
 #[cfg(test)]
 pub(super) use render::bind_key;
 pub(super) use render::Sell;
-use render::{render_view, BuilderFlags, ChargeSource, Requester};
-use wait::{note_item_miss, retrieving};
+use render::{render_view, BuilderFlags, ChargeSource, Durability, Requester};
+use wait::{creator_name, note_item_miss, retrieving};
 pub(crate) use wait::{note_name_miss, wrap_setters, ItemRender, ItemWait};
 
 /// The body both compare bindings run: walk the slots the reference's mask table gives the
@@ -215,10 +215,11 @@ pub(super) fn render_action_item(
     cooldown_ms: u32,
     macro_item: bool,
 ) -> mlua::Result<()> {
-    let (sell, copy) = carried_sell(lua, item_id);
+    let (sell, copy, durability) = carried_sell(lua, item_id);
     let flags = BuilderFlags {
         sell,
         cooldown_ms,
+        durability: durability.map_or_else(Default::default, |(c, m)| Durability::Object(c, m)),
         charges: match copy {
             Some(_) if macro_item => ChargeSource::Carried(item_id),
             Some(guid) => ChargeSource::Left(guid),
@@ -337,7 +338,7 @@ fn render_reward(lua: &Lua, this: &Table, item_id: u32, count: u32) -> mlua::Res
 /// An action-bar item's money source: the copy `SetAction` (`0x631000`) finds through the
 /// reference's item-of-type lookup: a worn copy of equipment, else the first carried stack, else
 /// the template.
-fn carried_sell(lua: &Lua, item_id: u32) -> (Sell, Option<u64>) {
+fn carried_sell(lua: &Lua, item_id: u32) -> (Sell, Option<u64>, Option<(u32, u32)>) {
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
@@ -353,7 +354,7 @@ fn carried_sell(lua: &Lua, item_id: u32) -> (Sell, Option<u64>) {
                     repair_cost: model.inv_repair_cost(slot),
                     worn: true,
                 };
-                return (sell, Some(s.guid));
+                return (sell, Some(s.guid), s.durability);
             }
         }
     }
@@ -371,11 +372,11 @@ fn carried_sell(lua: &Lua, item_id: u32) -> (Sell, Option<u64>) {
                     ),
                     worn: false,
                 };
-                return (sell, Some(s.guid));
+                return (sell, Some(s.guid), s.durability);
             }
         }
     }
-    (Sell::ONE, None)
+    (Sell::ONE, None, None)
 }
 
 fn set_quest_item_view(
@@ -1102,6 +1103,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     requester: Requester::Object,
                     cooldown_ms,
                     charges: ChargeSource::Object,
+                    durability: Durability::Instance,
                 };
                 {
                     let mut model = crate::script::model_mut_of(lua);
@@ -1241,6 +1243,16 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 let mut inst = block_instance(item.name.clone(), item.link.as_deref());
                 // Ours is an item object (`0x62eff0`), theirs a block of its count (`0x62f1e0`).
                 inst.is_object = player_side;
+                if !player_side {
+                    // Theirs is the block's numbers and maker (`0x62f311`-`0x62f3b9`); a wrapped
+                    // one shows neither (`0x627955`).
+                    inst.durability = Some((item.durability, item.max_durability));
+                    if item.wrapped {
+                        inst.flags |= 0x8;
+                    } else if item.creator != 0 {
+                        inst.creator = creator_name(lua, item.creator, h);
+                    }
+                }
                 let sell = if player_side {
                     Sell::Object {
                         stack: item.count,
@@ -1262,6 +1274,11 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 let flags = BuilderFlags {
                     sell,
                     charges,
+                    durability: if player_side {
+                        Durability::Template
+                    } else {
+                        Durability::Instance
+                    },
                     ..Default::default()
                 };
                 match view_of(lua, item.item_id) {
@@ -1634,6 +1651,12 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                             item_id: row.item_id,
                         }
                     },
+                    // A buyback slot holds an item object (`0x62ff60`), a vendor's row none.
+                    durability: if buyback {
+                        Durability::Template
+                    } else {
+                        Durability::Instance
+                    },
                     ..Default::default()
                 };
                 // Nothing to arm: the vendor tab's row seats `ShoppingTooltip1/2` itself, and the
@@ -1726,6 +1749,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 return Ok(Value::Nil);
             };
             let (item_id, link, name, stack) = (a.item_id, a.link, a.name, a.count);
+            let durability = (a.durability, a.max_durability);
             let charges = ChargeSource::Block(a.spell_charges);
             {
                 let mut model = crate::script::model_mut_of(lua);
@@ -1733,7 +1757,11 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             }
             fire_cleared(lua, h);
             // A block source (p6=1) carrying the attachment's roll: no placeholder.
-            let inst = block_instance(name, link.as_deref());
+            // The block carries the server's durability (`0x62fb98`-`0x62fba1`).
+            let inst = render::ItemInstance {
+                durability: Some(durability),
+                ..block_instance(name, link.as_deref())
+            };
             // The attachment's count as the block's stack and a zero requester (`0x62fbdb`).
             let flags = BuilderFlags {
                 sell: Sell::Block { stack, max: None },
@@ -1829,6 +1857,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     repair_cost: 0,
                     worn: false,
                 },
+                durability: Durability::Template,
                 ..Default::default()
             };
             match view_of(lua, item_id) {
@@ -1872,6 +1901,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     repair_cost: 0,
                     worn: false,
                 },
+                durability: Durability::Template,
                 ..Default::default()
             };
             match view_of(lua, item_id) {

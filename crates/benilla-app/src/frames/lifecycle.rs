@@ -1136,6 +1136,7 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
                 w,
                 crate::units::names::NameWait::Achievement(_)
                     | crate::units::names::NameWait::QuestTooltip(_)
+                    | crate::units::names::NameWait::ItemTooltip(_)
             )
         });
     }
