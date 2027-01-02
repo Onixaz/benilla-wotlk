@@ -719,7 +719,7 @@ fn follow_lift_states(
 /// translation and rotation (model scale is baked in by the renderer). An off-map sample, a boat on
 /// the other continent's leg, hides the model; a lift never trips it.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
-fn tick_transports(
+pub(crate) fn tick_transports(
     current_map: Option<Res<CurrentMap>>,
     mut player: Option<ResMut<crate::player::Player>>,
     mut transports: Query<(

@@ -5,15 +5,16 @@
 //! (`0x490770`) while the frame is shown. The state machine is the reference's; [`lua`] is its Lua
 //! face.
 //!
-//! Alpha and Translation draw: an alpha animation adds to the owner's alpha byte from the value
-//! saved when the first alpha group began (`0x48f8e0`, `0x487ce0`), restored each tick
-//! (`0x48eba0`) and when the last alpha group ends; a translation offsets the owner's regions'
-//! drawn rects, a frame's reaching every region below it (`0x491c60`). Rotation, Scale and Path
-//! keep their values and time but draw nothing: no stock 3.3.5a file declares one. A Path's control
-//! points ([`path`]) are kept the same way.
+//! An alpha animation adds to the owner's alpha byte from the value saved when the first alpha
+//! group began (`0x48f8e0`, `0x487ce0`), restored each tick (`0x48eba0`) and when the last alpha
+//! group ends. Translation, Rotation and Scale move the owner's regions' drawn quads ([`quad`]),
+//! never the layout; a frame's is passed down (`0x491c60`, `0x491ce0`, `0x491d70`) but undone on
+//! a child frame updated after it. A Path keeps its time, values and control points ([`path`]) and
+//! does not move anything yet.
 
 pub(crate) mod lua;
 mod path;
+pub(crate) mod quad;
 pub(crate) mod run;
 #[cfg(test)]
 mod tests;
@@ -57,6 +58,24 @@ pub(crate) enum Kind {
     /// The x and y scale, and the origin.
     Scale(f32, f32, OriginPoint),
     Path,
+}
+
+/// An offset as its setter keeps it (`0x497ff0`, `0x4981f0`, `0x4985a0`): the length is tested in
+/// layout units, so one under about 0.6 UI units is none.
+pub(crate) fn kept_offset(model: &super::Model, x: f32, y: f32) -> (f32, f32) {
+    let unit = model.layout_unit();
+    let (lx, ly) = (x / unit, y / unit);
+    if ly * ly + lx * lx <= quad::NEAR_ZERO {
+        (0.0, 0.0)
+    } else {
+        (x, y)
+    }
+}
+
+/// A scale factor as kept: at least 0.001, held as its 32-bit float complement to 1 (`0x497720`),
+/// so the floor reads back as 0.00099998712539673 (`0x4980d0`).
+pub(crate) fn scale_factor(v: f32) -> f32 {
+    1.0 - (1.0 - v.max(0.001))
 }
 
 /// `SetOrigin(point, x, y)`'s values.
@@ -142,7 +161,7 @@ pub(crate) struct Anim {
     pub(crate) smoothing: Option<(f32, f32)>,
 }
 
-/// A Path's control point (`0x499d00`): its offset in UI units, zeroed under a length of 2.38e-7
+/// A Path's control point (`0x499d00`): its offset in UI units, by [`kept_offset`]
 /// (`0x4981f0`), and its 0-based order, -1 until set.
 #[derive(Clone, Debug)]
 pub(crate) struct ControlPoint {
@@ -172,9 +191,9 @@ pub(crate) struct AnimStore {
     pub(crate) groups: HashMap<u32, Group>,
     pub(crate) anims: HashMap<u32, Anim>,
     owners: HashMap<Owner, OwnerState>,
-    /// The translation each region draws at this tick.
-    pub(crate) offsets: crate::widget::HandleMap<RegionHandle, (f32, f32)>,
-    /// Every Path's control points, by id. Kept, not flown: a Path draws nothing.
+    /// What moves each region's drawn quad this tick, in the order applied.
+    pub(crate) moves: crate::widget::HandleMap<RegionHandle, Vec<quad::Move>>,
+    /// Every Path's control points, by id. Kept, not flown.
     pub(crate) points: HashMap<u32, ControlPoint>,
     /// A Path's curve byte (`+0xb4`), absent for NONE.
     pub(crate) curves: HashMap<u32, u8>,

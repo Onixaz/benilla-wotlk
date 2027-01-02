@@ -26,8 +26,7 @@ pub(crate) fn plugin(app: &mut App) {
             Startup,
             setup_script
                 .after(benilla_assets::AssetSet::Open)
-                .after(crate::runtime::cvars::CvarLoad)
-                .after(crate::ui_host::script::resolve_ui_scale),
+                .after(crate::runtime::cvars::CvarLoad),
         )
         // `init_` here and in `UiUnitPlugin`: either plugin may be built alone in a test.
         .init_resource::<LeavingWorldArmed>()
@@ -77,13 +76,14 @@ fn boot_screen(world: &mut World) -> crate::ui_host::script::glue::GlueScreen {
     if crate::runtime::run_mode::unattended() {
         return crate::ui_host::script::glue::GlueScreen::Login;
     }
-    let Some(mut cvars) = world.get_resource_mut::<crate::runtime::cvars::Cvars>() else {
-        return crate::ui_host::script::glue::GlueScreen::Login;
-    };
-    if cvars.get("movie") != Some("1") {
+    if world
+        .get_resource::<crate::runtime::cvars::Cvars>()
+        .and_then(|cvars| cvars.get("movie"))
+        != Some("1")
+    {
         return crate::ui_host::script::glue::GlueScreen::Login;
     }
-    cvars.set("movie", "0");
+    crate::runtime::cvars::set(world, "movie", "0");
     crate::ui_host::script::glue::GlueScreen::Movie
 }
 
@@ -420,14 +420,12 @@ pub(crate) fn arm_entry_ui_load(world: &mut World) {
 
 /// Retire the glue VM and build the one the entry load runs on: the reference re-makes its Lua
 /// state inside the UI init, so no login shares a session id (and so a
-/// [`crate::ui_host::script::VmMemo`]) with the character screen before it. The glue VM's CVars
-/// fold first, since the character screen can write one (the AddOns panel's out-of-date toggle) and
-/// this is the last moment its table exists. Everything else is re-seeded onto the new VM or is a
-/// [`crate::ui_host::script::VmMemo`], which is meant to reset here. It starts bare: `FrameXML.toc`
-/// runs `GlobalStrings.lua` and `Fonts.xml` as its first rows, and `ChatFrame.lua` the emote
-/// tokens.
+/// [`crate::ui_host::script::VmMemo`]) with the character screen before it. The glue VM's CVars are
+/// the host's table already, each set there inside its call; everything else is re-seeded onto the
+/// new VM or is a [`crate::ui_host::script::VmMemo`], which is meant to reset here. It starts bare:
+/// `FrameXML.toc` runs `GlobalStrings.lua` and `Fonts.xml` as its first rows, and `ChatFrame.lua`
+/// the emote tokens.
 fn mint_entry_vm(world: &mut World) {
-    crate::runtime::cvars::fold_dying_vm_cvars(world);
     if let Some(mut script) = new_vm(world, UiScript::new) {
         crate::frames::spell_info::seed_spell_info_for_vm(world, &mut script);
         crate::frames::auction::seed_auction_categories_for_vm(world, &mut script);
@@ -1107,9 +1105,6 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     // frame (`0x4fa3b3`).
     crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Ui);
     crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::WorldFrame);
-    // After the shutdown events (a `PLAYER_LOGOUT` handler may `SetCVar`, which in the reference
-    // lands in an engine-side store that survives) and before the VM is replaced.
-    crate::runtime::cvars::fold_dying_vm_cvars(world);
     // The scoped CVar files, `Config.wtf`, the character's rows dropped, the uploads: a UI that
     // never loaded saves no slot, which would write its defaults over the files.
     if ui_never_loaded {

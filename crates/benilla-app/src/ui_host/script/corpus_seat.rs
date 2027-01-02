@@ -37,6 +37,7 @@ pub(super) fn roster() -> benilla_session::char_select::Roster {
         },
         flags: 0,
         customize_flags: 0,
+        first_login: 0,
         equipment: [benilla_protocol::CharEnumItem::default(); 19],
         bags: [benilla_protocol::CharEnumItem::default(); 4],
         pet_display_id: 0,

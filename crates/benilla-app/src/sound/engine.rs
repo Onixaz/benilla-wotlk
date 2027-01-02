@@ -13,13 +13,17 @@
 
 use bevy::prelude::*;
 
-use crate::runtime::cvars::{CvarChanged, Cvars};
+use crate::runtime::cvars::{self, CvarChanged, Cvars};
 
 use super::{output, SoundOutput};
 
 /// The cached list's entry 0, the reference's fallback literal for `SYSTEM_DEFAULT`
 /// (`0x8784a0`).
 pub(crate) const SYSTEM_DEFAULT: &str = "System Default";
+
+/// The output device's two rows: its name, which persists the choice, and its index in the list.
+const DRIVER_NAME: &str = "Sound_OutputDriverName";
+const DRIVER_INDEX: &str = "Sound_OutputDriverIndex";
 
 /// `Sound_NumChannels`'s clamp (the engine init, at `0x87cea3`/`0x87ceb2`).
 const CHANNELS_MIN: i32 = 12;
@@ -116,10 +120,10 @@ pub(super) fn boot_settings() -> (OutputDrivers, EngineSettings) {
 /// The index CVar's handler (`0x4d0dd0`): an index write stores that entry's name in
 /// `Sound_OutputDriverName`; an index past the list stores `""`, as FMOD's failed name read leaves
 /// the zeroed buffer.
-pub(super) fn on_driver_index(
+pub(crate) fn on_driver_index(
     ev: On<CvarChanged>,
     drivers: Res<OutputDrivers>,
-    mut cvars: ResMut<Cvars>,
+    mut commands: Commands,
 ) {
     if !ev.is("Sound_OutputDriverIndex") {
         return;
@@ -130,13 +134,17 @@ pub(super) fn on_driver_index(
         .and_then(|i| drivers.name(i))
         .unwrap_or("")
         .to_string();
-    cvars.set("Sound_OutputDriverName", &name);
+    // Its own set, run whole before the index's write returns.
+    commands.queue(move |world: &mut World| {
+        cvars::set(world, DRIVER_NAME, &name);
+    });
 }
 
 /// Write the boot-resolved index back to the registry once it has loaded, as the sound interface's
 /// init sets `Sound_OutputDriverIndex` after the engine's.
-pub(super) fn write_back_driver(out: NonSend<SoundOutput>, mut cvars: ResMut<Cvars>) {
-    cvars.set("Sound_OutputDriverIndex", &out.engine.driver.to_string());
+pub(super) fn write_back_driver(world: &mut World) {
+    let index = world.non_send_resource::<SoundOutput>().engine.driver;
+    cvars::set(world, DRIVER_INDEX, &index.to_string());
 }
 
 /// A lost output device restarts at the network poll, as the device-change handler runs on its
@@ -172,31 +180,46 @@ pub(crate) fn restart_now(world: &mut World) {
     #[cfg(test)]
     super::ui::played::note("Restart".to_string());
     use bevy::ecs::system::RunSystemOnce;
-    let _ = world.run_system_once(restart_sound_system);
+    // The driver check sets the index to "0" before it restarts (`0x4c6560`).
+    if matches!(world.run_system_once(driver_is_lost), Ok(true)) {
+        cvars::set(world, DRIVER_INDEX, "0");
+        cvars::set(world, DRIVER_NAME, SYSTEM_DEFAULT);
+    }
+    if let Ok(Some(settings)) = world.run_system_once(latch_settings) {
+        cvars::set(world, DRIVER_INDEX, &settings.driver.to_string());
+        let _ = world.run_system_once_with(restart_sound_system, settings);
+    }
     super::zone::stop_for_restart(world);
     super::glue::stop_for_restart(world);
 }
 
-/// The engine's part of a restart: re-enumerate the devices, re-read the latch from the live
-/// CVars, stop every kit channel and reopen the output.
-fn restart_sound_system(
-    mut out: NonSendMut<SoundOutput>,
-    mut drivers: ResMut<OutputDrivers>,
-    mut cvars: ResMut<Cvars>,
-) {
-    let lost = out.mixer.is_some()
+/// Whether the device the output plays on is gone from the host's list.
+fn driver_is_lost(out: NonSend<SoundOutput>, drivers: Res<OutputDrivers>) -> bool {
+    out.mixer.is_some()
         && out.engine.driver != 0
         && !output::device_names()
             .iter()
-            .any(|n| Some(n.as_str()) == drivers.name(out.engine.driver));
-    if lost {
-        // The driver check sets the index to "0" before it restarts.
-        cvars.set("Sound_OutputDriverIndex", "0");
-        cvars.set("Sound_OutputDriverName", SYSTEM_DEFAULT);
-    }
+            .any(|n| Some(n.as_str()) == drivers.name(out.engine.driver))
+}
+
+/// The restart's latch: the devices enumerated again, and the settings the live CVars name.
+fn latch_settings(
+    mut drivers: ResMut<OutputDrivers>,
+    cvars: Option<Res<Cvars>>,
+) -> Option<EngineSettings> {
+    let cvars = cvars?;
     drivers.set_if_neq(OutputDrivers(output::device_names()));
-    let settings = settings_from(&drivers, |name| cvars.get(name).map(str::to_string));
-    cvars.set("Sound_OutputDriverIndex", &settings.driver.to_string());
+    Some(settings_from(&drivers, |name| {
+        cvars.get(name).map(str::to_string)
+    }))
+}
+
+/// The engine's part of a restart: stop every kit channel and reopen the output.
+fn restart_sound_system(
+    In(settings): In<EngineSettings>,
+    mut out: NonSendMut<SoundOutput>,
+    drivers: Res<OutputDrivers>,
+) {
     super::kit::stop_all(&mut out);
     let device = drivers.device(settings.driver);
     info!(

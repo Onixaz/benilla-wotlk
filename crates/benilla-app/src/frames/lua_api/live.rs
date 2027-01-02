@@ -2449,6 +2449,10 @@ impl LiveState for LiveView<'_, '_> {
             caster_auras: me.and_then(|(e, _)| self.auras.get(e).ok()),
             operands: &operands,
             difficulty: self.spell_difficulty.index(),
+            rune_costs: self.rune_costs.as_deref().map(|c| &c.0),
+            totem_categories: self.totem_categories.as_deref().map(|c| &c.0),
+            reputations: self.reputations.as_deref(),
+            factions: self.factions.as_deref().map(|f| f.catalog()),
         };
         if inspect {
             // The inspect target's streamed unit, ahead of the pet (`0x623951`-`0x623979`); the haste and the

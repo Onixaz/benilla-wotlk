@@ -102,6 +102,10 @@ impl TestCtx {
             caster_auras: None,
             operands: &crate::spell::text_caster::Operands::ZERO,
             difficulty: None,
+            rune_costs: None,
+            totem_categories: None,
+            reputations: None,
+            factions: None,
         }
     }
 
@@ -977,6 +981,19 @@ fn range_cell_on_real_data() {
         &mut t.ctx_for(&objects, 0, None, Some(&store)),
     )
     .expect("Sinister Strike view");
+    assert_eq!(v.range.as_deref(), Some("Melee Range"));
+
+    // With a range modifier (op 5) on the spell the melee row prints its number (`0x623f33`); a
+    // percentage alone leaves the melee arm's numbers as they are.
+    t.spell_mods.set_class_family(d.spell_family);
+    let bit = d.spell_family_flags.trailing_zeros() as u8;
+    t.spell_mods.set(false, bit, crate::spell::OP_RANGE, 10);
+    let v = spell_tooltip_view(
+        1752,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&store)),
+    )
+    .expect("Sinister Strike view");
     assert_eq!(v.range.as_deref(), Some("5 yd range"));
 
     // A 4.0 reach: 4.0 + 4.0 + 1.3333334 = 9.333, rounded to 9.
@@ -1182,7 +1199,7 @@ fn the_required_item_chance_and_reagent_lines_on_real_data() {
     .expect("Slow Fall view");
     assert_eq!(
         v.reagents.as_deref(),
-        Some("Reagents: |cffff2020Light Feather|r"),
+        Some("Reagents: |n|cffff2020Light Feather|r"),
         "count 1 prints no (N); unowned wraps in the builder's inline red"
     );
 
@@ -1328,7 +1345,6 @@ fn mouseover_app() -> (App, Entity, Entity) {
     let mut app = App::new();
     let (tx, _rx) = crossbeam_channel::unbounded();
     app.insert_resource(NetCommands(tx))
-        .insert_resource(crate::ui_host::script::UiScaleCvar(1.0))
         .init_resource::<Hovered>()
         .init_resource::<HoveredObject>()
         .init_resource::<NameCache>()
@@ -3182,4 +3198,287 @@ fn the_cost_cell_divides_before_it_tests_its_columns() {
     )
     .expect("view");
     assert_eq!(v.cost.as_deref(), Some("10 Rage"), "5 / 10 per second is 0");
+}
+
+/// A level-60 death knight's or caster's store: level, reach default, base mana.
+fn level_player(level: u32) -> ObjectStore {
+    ObjectStore(unit(level, 1000))
+}
+
+/// `SpellRuneCost.dbc` rows, and the cost keys by power type (`0x623c35`, `0x623d8a`).
+#[test]
+fn the_rune_and_power_cost_cells_on_real_data() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let runes = benilla_formats::load_spell_rune_costs(&mut chain).expect("SpellRuneCost.dbc");
+    let spells = Spells::load(&mut chain).expect("the spell tables");
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let player = level_player(80);
+    let mut cost = |id, caster: Option<&benilla_protocol::ObjectFields>| {
+        let mut ctx = t.ctx_for(&objects, 0, None, Some(&player));
+        ctx.rune_costs = Some(&runes);
+        if let Some(pet) = caster {
+            ctx.caster = ViewCaster::Pet(Some(pet));
+        }
+        spell_tooltip_view(id, &spells, &mut ctx)
+            .expect("view")
+            .cost
+    };
+    // Icy Touch spends a frost rune, Plague Strike an unholy one, Obliterate one of each of the
+    // two, in the builder's order (blood, unholy, frost), and Death and Decay one of all three.
+    assert_eq!(cost(45477, None).as_deref(), Some("1 Frost"));
+    assert_eq!(cost(45462, None).as_deref(), Some("1 Unholy"));
+    assert_eq!(cost(49020, None).as_deref(), Some("1 Unholy 1 Frost"));
+    assert_eq!(
+        cost(43265, None).as_deref(),
+        Some("1 Blood 1 Unholy 1 Frost")
+    );
+    // A pet view prints it too.
+    let pet = unit(80, 0);
+    assert_eq!(cost(45477, Some(&pet)).as_deref(), Some("1 Frost"));
+    // Not a rune spell: its own power key. Runic power and health past the table.
+    assert_eq!(cost(47541, None).as_deref(), Some("40 Runic Power"));
+    assert_eq!(cost(1752, None).as_deref(), Some("45 Energy"));
+    assert_eq!(cost(78, None).as_deref(), Some("15 Rage"));
+    assert_eq!(
+        cost(755, None).as_deref(),
+        Some("11 Health, plus 5 per sec")
+    );
+    // No rune table, no rune cost.
+    let v = spell_tooltip_view(
+        45477,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&player)),
+    )
+    .expect("Icy Touch view");
+    assert_eq!(v.cost, None);
+}
+
+/// Unlimited, dual and min-on-reach rows (`0x624047`, `0x6240fd`, `0x7ff400`).
+#[test]
+fn the_unlimited_and_dual_range_cells_on_real_data() {
+    let Some(spells) = real_spells() else { return };
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let player = level_player(80);
+    let mut view = |id| {
+        spell_tooltip_view(
+            id,
+            &spells,
+            &mut t.ctx_for(&objects, 0, None, Some(&player)),
+        )
+        .expect("view")
+    };
+    // Eye of Kilrogg's row reaches 50000.
+    let v = view(126);
+    assert_eq!(v.range.as_deref(), Some("Unlimited range"));
+    assert!(!v.dual_range);
+    // Holy Shock reaches 20 yards on an enemy and 40 on a friend.
+    let v = view(20473);
+    assert!(v.dual_range);
+    assert_eq!(v.range.as_deref(), Some("Enemy: 20 yd range"));
+    assert_eq!(v.friendly_range.as_deref(), Some("Friendly: 40 yd range"));
+    // Shoot's row has an enemy minimum of 40 and no friendly one: the friendly line writes its 0,
+    // as the enemy minimum decides (`0x62429b`).
+    let v = view(53332);
+    assert_eq!(v.range.as_deref(), Some("Enemy: 40-150 yd range"));
+    assert_eq!(
+        v.friendly_range.as_deref(),
+        Some("Friendly: 0-150 yd range")
+    );
+    // A row with one range is not split.
+    let v = view(133);
+    assert!(!v.dual_range);
+    assert_eq!(v.friendly_range, None);
+    // Auto Shot's row puts its minimum on the reach sum: the tooltip shows 5 yards and the row's
+    // minimum, whatever the reach.
+    let big = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_UNIT_COMBATREACH,
+        4.0f32.to_bits(),
+    )]));
+    let v = spell_tooltip_view(75, &spells, &mut t.ctx_for(&objects, 0, None, Some(&big)))
+        .expect("Auto Shot view");
+    assert_eq!(v.range.as_deref(), Some("5-35 yd range"));
+}
+
+/// A player carrying one item of `entry` in the first backpack slot.
+fn carrying(entry: u32, objs: &mut crate::frames::items::TestObjects) -> ObjectStore {
+    const GUID: u64 = 0x42;
+    objs.spawn(
+        GUID,
+        benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_OBJECT_ENTRY,
+            entry,
+        )]),
+    );
+    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100u32),
+        (
+            benilla_protocol::field::FIELD_PLAYER_PACK_SLOT_1,
+            GUID as u32,
+        ),
+    ]))
+}
+
+/// The tools line: `TotemCategory` tools and `Totem` items, red when not carried, dropped for a pet
+/// view (`0x624646`-`0x62489e`).
+#[test]
+fn the_totem_line_on_real_data() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let categories = benilla_formats::load_totem_categories(&mut chain).expect("TotemCategory.dbc");
+    let spells = Spells::load(&mut chain).expect("the spell tables");
+    let mut t = TestCtx::new();
+    let fire = categories
+        .get(4)
+        .expect("Searing Totem's category")
+        .name
+        .clone();
+    let mut tool = crate::items::test_template("A Fire Totem");
+    tool.totem_category = 4;
+    t.items.insert_template(5176, Some(tool));
+    let mut objs = no_objects();
+    let bare = empty_player();
+    let mut none = no_objects();
+    let holding = carrying(5176, &mut objs);
+
+    let mut line = |id, store, objs: &mut crate::frames::items::TestObjects, pet: bool| {
+        let objects = objs.get();
+        let mut ctx = t.ctx_for(&objects, 0, None, Some(store));
+        ctx.totem_categories = Some(&categories);
+        if pet {
+            ctx.caster = ViewCaster::Pet(None);
+        }
+        let v = spell_tooltip_view(id, &spells, &mut ctx).expect("view");
+        (v.totems, v.totems_met)
+    };
+    let (text, met) = line(3599, &bare, &mut none, false);
+    assert_eq!(text, Some(format!("Tools: |cffff2020{fire}|r")));
+    assert!(!met);
+    let (text, met) = line(3599, &holding, &mut objs, false);
+    assert_eq!(text, Some(format!("Tools: {fire}")));
+    assert!(met);
+    // A pet view has none, and a spell that needs nothing has none.
+    assert_eq!(line(3599, &bare, &mut none, true), (None, true));
+    assert_eq!(line(133, &bare, &mut none, false), (None, true));
+}
+
+/// A `Totem` item is named from the item cache, absent until it lands, and red unless carried.
+#[test]
+fn a_totem_item_is_named_on_the_tools_line() {
+    let Some(spells) = real_spells() else { return };
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let mut none = no_objects();
+    let holding = carrying(5107, &mut objs);
+    let bare = empty_player();
+    // South Seas Pirate Disguise needs item 5107.
+    assert_eq!(spells.catalog.get(5264).expect("5264").totems[0], 5107);
+    {
+        let objects = none.get();
+        let v = spell_tooltip_view(
+            5264,
+            &spells,
+            &mut t.ctx_for(&objects, 0, None, Some(&bare)),
+        )
+        .expect("view");
+        assert_eq!(v.totems, None);
+    }
+    t.items
+        .insert_template(5107, Some(crate::items::test_template("Disguise Kit")));
+    let objects = none.get();
+    let v = spell_tooltip_view(
+        5264,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&bare)),
+    )
+    .expect("view");
+    assert_eq!(v.totems.as_deref(), Some("Tools: |cffff2020Disguise Kit|r"));
+    let objects = objs.get();
+    let v = spell_tooltip_view(
+        5264,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&holding)),
+    )
+    .expect("view");
+    assert_eq!(v.totems.as_deref(), Some("Tools: Disguise Kit"));
+}
+
+/// `ITEM_REQ_REPUTATION` from the spell's `MinFactionID` and `MinReputation` (`0x624ca9`).
+#[test]
+fn the_reputation_line_on_real_data() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let factions = benilla_formats::load_faction_catalog(&mut chain).expect("Faction.dbc");
+    let spells = Spells::load(&mut chain).expect("the spell tables");
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    // Summon Goregek wants Frenzyheart Tribe (1104) at rank 3, Neutral.
+    let d = spells.catalog.get(51186).expect("51186");
+    assert_eq!((d.min_faction_id, d.min_reputation), (1104, 3));
+    let slot = factions.faction_row(1104).expect("row").rep_index;
+    let name = factions.faction_name(1104).expect("name").to_string();
+    let standing = |wire: i32| {
+        let mut rows = vec![(0u8, 0i32); slot as usize + 1];
+        rows[slot as usize].1 = wire;
+        benilla_session::net::Reputations(rows, Vec::new(), Default::default())
+    };
+    let mut line = |id, wire, female: bool| {
+        let reps = standing(wire);
+        let player = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_UNIT_BYTES_0,
+            u32::from(female) << 16,
+        )]));
+        let mut ctx = t.ctx_for(&objects, 0, None, Some(&player));
+        ctx.factions = Some(&factions);
+        ctx.reputations = Some(&reps);
+        let v = spell_tooltip_view(id, &spells, &mut ctx).expect("view");
+        (v.reputation, v.reputation_met)
+    };
+    let (text, met) = line(51186, -1, false);
+    assert_eq!(text, Some(format!("Requires {name} - Neutral")));
+    assert!(!met, "unfriendly is under the rank");
+    assert!(line(51186, 0, false).1);
+    assert_eq!(
+        line(51186, 0, true).0,
+        Some(format!("Requires {name} - Neutral"))
+    );
+    assert_eq!(line(133, 0, false), (None, true), "no faction named");
+}
+
+/// The red `ITEM_MIN_LEVEL` line of a passive or trade-skill opener (`0x62463f`, `0x624d97`).
+#[test]
+fn the_minimum_level_line_on_real_data() {
+    let Some(spells) = real_spells() else { return };
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let mut line = |id, level: u32, pet: Option<u32>| {
+        let player = level_player(level);
+        let pet = pet.map(|l| unit(l, 0));
+        let mut ctx = t.ctx_for(&objects, 0, None, Some(&player));
+        if pet.is_some() {
+            ctx.caster = ViewCaster::Pet(pet.as_ref());
+        }
+        spell_tooltip_view(id, &spells, &mut ctx)
+            .expect("view")
+            .min_level
+    };
+    // Safe Fall (passive, level 40) and Beast Training (an opener, level 10).
+    assert_eq!(line(1860, 39, None).as_deref(), Some("Requires Level 40"));
+    assert_eq!(line(1860, 40, None), None);
+    assert_eq!(line(5149, 9, None).as_deref(), Some("Requires Level 10"));
+    // The pet view reads the pet's level.
+    assert_eq!(
+        line(1860, 80, Some(39)).as_deref(),
+        Some("Requires Level 40")
+    );
+    assert_eq!(line(1860, 1, Some(40)), None);
+    // A cast spell has none, whatever the level (Fireball is level 1, Charge 4), nor does a recipe.
+    assert_eq!(line(100, 1, None), None);
+    assert_eq!(line(7418, 1, None), None);
 }

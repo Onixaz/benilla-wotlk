@@ -529,7 +529,7 @@ mod tests {
         );
         let mut q = world.query_filtered::<&crate::player::camera::FlyCam, With<benilla_world::view::WorldCamera>>();
         let cam = q.single(world).expect("the world camera");
-        assert!(cam.pitch_for_test() < 0.0, "view 4's pitch");
+        assert!(cam.pitch() < 0.0, "view 4's pitch");
         assert!(
             world.resource::<ZoomLimit>().barber_floor.is_none(),
             "the chair's zoom floor is dropped"

@@ -3,15 +3,15 @@
 use mlua::{Lua, Table, Value, Variadic};
 
 use crate::layout::{Anchor, Point};
-use crate::script::binding_abi::{bool_or_default, optional_string};
+use crate::script::binding_abi::{bool_or_default, colour_alpha, optional_string};
 use crate::script::object::{decode_id, frame_handle_of};
 use crate::script::region::region_handle_of;
 use crate::widget::{KindState, TooltipAnchor, TOOLTIP_LINE_GAP, TOOLTIP_PAD};
 
 use super::{
-    append_line, clear_content, display_name, fire_cleared, hide_tooltip, parse_line_color,
-    parse_line_tail, reset_position, set_owner_core, set_shown, text_of, tip_mut, with_tip,
-    write_cell, REG_TOOLTIP_METHODS,
+    append_line, clear_content, display_name, fire_cleared, hide_tooltip, line_rgb,
+    parse_line_color, parse_line_tail, reset_position, set_owner_core, set_shown, text_of, tip_mut,
+    with_tip, write_cell, REG_TOOLTIP_METHODS,
 };
 
 pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -140,9 +140,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetText(text, r, g, b, alpha, wrap): alpha has its own number gate, default 1, wrap is the
-    // boolean argument (`0x815500`, an absent one off, `0x62055b`), and a text that is neither
-    // string nor number raises the binding's usage error. It clears, writes line 1 and shows: the
+    // SetText(text, r, g, b, alpha, wrap): the colour is read only past the r-slot's number gate,
+    // and there by `0x960420`, whose alpha has its own number gate, default 1; without it the line
+    // is the default gold, opaque, whatever the fifth argument. Wrap is the boolean argument
+    // (`0x815500`, an absent one off, `0x62055b`), and a text that is neither string nor number
+    // raises the binding's usage error. It clears, writes line 1 and shows: the
     // empty-slot hover calls no Show after it (PaperDollFrame.lua:747).
     m.set(
         "SetText",
@@ -157,11 +159,12 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 ));
             }
             let text = text_of(args.first());
-            let [r, g, b, _] = parse_line_color(args.get(1), args.get(2), args.get(3));
-            let a = match args.get(4) {
-                Some(Value::Number(n)) => *n as f32,
-                Some(Value::Integer(i)) => *i as f32,
-                _ => 1.0,
+            let color = match line_rgb(lua, args.get(1), args.get(2), args.get(3)) {
+                Some([r, g, b]) => {
+                    let a = args.get(4).and_then(|a| colour_alpha(lua, a));
+                    [r, g, b, a.unwrap_or(1.0)]
+                }
+                None => crate::script::palette::GOLD,
             };
             let wrap = bool_or_default(args.get(5), false);
             {
@@ -169,7 +172,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 clear_content(&mut model, h);
             }
             fire_cleared(lua, h);
-            append_line(lua, &this, (text, [r, g, b, a]), None, wrap)?;
+            append_line(lua, &this, (text, color), None, wrap)?;
             set_shown(lua, h, true);
             Ok(())
         })?,
@@ -205,7 +208,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "AddLine",
         lua.create_function(|lua, (this, args): (Table, Variadic<Value>)| {
             let text = text_of(args.first());
-            let (color, wrap) = parse_line_tail(&args[1.min(args.len())..]);
+            let (color, wrap) = parse_line_tail(lua, &args[1.min(args.len())..]);
             append_line(lua, &this, (text, color), None, wrap)
         })?,
     )?;
@@ -215,8 +218,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "AddDoubleLine",
         lua.create_function(
             |lua, (this, tl, tr, cl): (Table, Value, Value, Variadic<Value>)| {
-                let left_color = parse_line_color(cl.first(), cl.get(1), cl.get(2));
-                let right_color = parse_line_color(cl.get(3), cl.get(4), cl.get(5));
+                let left_color = parse_line_color(lua, cl.first(), cl.get(1), cl.get(2));
+                let right_color = parse_line_color(lua, cl.get(3), cl.get(4), cl.get(5));
                 append_line(
                     lua,
                     &this,

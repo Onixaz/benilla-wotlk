@@ -16,6 +16,7 @@ mod colorselect;
 mod cooldown;
 mod quest_blob;
 mod text;
+mod turned;
 
 /// `WOW_UI_COST=1`: one untraced `[ui-cost]` line per frame, each phase's μs and the quad counts.
 pub(crate) fn ui_cost_enabled() -> bool {
@@ -508,7 +509,6 @@ pub(crate) struct TickInputs<'w, 's> {
     // The booth seam's DPI, and the pane map cleared when the VM or the window is gone.
     booths: crate::ui_host::portrait::BoothBridge<'w>,
     ui_cost_wanted: Res<'w, super::UiCostWanted>,
-    ui_scale: Option<ResMut<'w, super::UiScaleCvar>>,
     ui_scale_setting: Option<Res<'w, super::UiScaleSetting>>,
     minimized: Option<Res<'w, crate::runtime::video::WindowMinimized>>,
 }
@@ -573,19 +573,11 @@ pub(crate) fn tick_script(
                     locals.shown = Some(size);
                 }
                 let (w, h, physical) = size;
-                // The scale follows the same window read, so a resolution written earlier in this
-                // `Update` reaches this frame's layout (`0x513240`, `0x51fb80`).
-                let ui_scale = match (i.ui_scale.as_mut(), i.ui_scale_setting.as_deref()) {
-                    (Some(cvar), Some(setting)) => {
-                        let want = setting.resolve(physical.x as f32, physical.y as f32);
-                        if cvar.0 != want {
-                            cvar.0 = want;
-                        }
-                        want
-                    }
-                    (Some(cvar), None) => cvar.0,
-                    (None, _) => 1.0,
-                };
+                // The scale follows the same window read, so a new size reaches this frame's layout
+                // (`0x5240e0` -> `0x513240`, `0x51fb80`).
+                let ui_scale = i.ui_scale_setting.as_deref().map_or(1.0, |setting| {
+                    setting.resolve(physical.x as f32, physical.y as f32)
+                });
                 let out = (
                     w,
                     h,
@@ -1580,10 +1572,66 @@ fn paint_extract(
     }
 }
 
-/// One extracted entry to its screen quads, plus the side channels some arms write: link spans,
+/// One extracted entry to its screen quads: [`convert_resting`], then onto the corners an
+/// animation turned it to.
+fn convert_entry(
+    mut eq: benilla_ui::script::ExtractedQuad,
+    s: f32,
+    w: f32,
+    h: f32,
+    dpi: f32,
+    assets: &mut Option<ResMut<WorldAssets>>,
+    images: &mut Assets<Image>,
+    font_atlas: &mut Option<ResMut<UiFontAtlas>>,
+    booths: &mut crate::ui_host::portrait::BoothBridge,
+    text_ui: Option<&benilla_ui::script::EditBoxTextUi>,
+    caret_pinned: bool,
+    out: &mut Vec<UiQuad>,
+    link_spans: &mut Vec<(
+        benilla_ui::widget::FrameHandle,
+        benilla_ui::layout::Rect,
+        String,
+        String,
+    )>,
+    minimap_slot: &mut Option<MinimapSlot>,
+    movie: Option<&crate::ui_host::movie_pane::MoviePicture>,
+) {
+    let turned = eq.corners.take().zip(eq.rect).map(|(corners, r)| {
+        let rest = Rect::new(r.left * s, h - r.top * s, r.right * s, h - r.bottom * s);
+        let clip = eq
+            .clip
+            .take()
+            .map(|c| Rect::new(c.left * s, h - c.top * s, c.right * s, h - c.bottom * s));
+        let corners = corners.map(|[x, y]| Vec2::new(x * s, h - y * s));
+        (rest, corners, clip, out.len())
+    });
+    convert_resting(
+        eq,
+        s,
+        w,
+        h,
+        dpi,
+        assets,
+        images,
+        font_atlas,
+        booths,
+        text_ui,
+        caret_pinned,
+        out,
+        link_spans,
+        minimap_slot,
+        movie,
+    );
+    if let Some((rest, corners, clip, at)) = turned {
+        let quads = out.split_off(at);
+        turned::turn(quads, rest, corners, clip, out);
+    }
+}
+
+/// One extracted entry to its quads at rest, plus the side channels some arms write: link spans,
 /// the minimap slot, booth pane aspects and tile requests. The full pass and the splice both call
 /// this; keep [`splice_simple`] in step with each arm's side effects.
-fn convert_entry(
+fn convert_resting(
     eq: benilla_ui::script::ExtractedQuad,
     s: f32,
     // The window in logical px: `h` flips y, `w` gives model tiles the screen diagonal.
@@ -2241,7 +2289,6 @@ mod clip_plumb_tests {
         app.init_resource::<Time<Real>>();
         app.init_resource::<crate::ui_host::script::UiClock>();
         // The uiScale dial at 1.0, the identity.
-        app.init_resource::<crate::ui_host::script::UiScaleCvar>();
         app.world_mut().spawn((
             Window {
                 resolution: UVec2::new(1024, 768).into(),
@@ -2282,7 +2329,11 @@ mod clip_plumb_tests {
             .run(r#"CreateFrame("Frame", "UIParent"):SetAllPoints()"#)
             .unwrap();
         script.run(chunk).unwrap();
-        app.insert_resource(crate::ui_host::script::UiScaleCvar(0.5));
+        app.insert_resource(crate::ui_host::script::UiScaleSetting {
+            ui_scale: 1.0,
+            use_ui_scale: false,
+            env: Some(0.5),
+        });
         app.update();
 
         let quads = &app.world().resource::<UiQuads>().quads;
@@ -2333,10 +2384,11 @@ mod clip_plumb_tests {
             .before(tick_script),
         );
         app.update();
-        let scale = app
+        let scale: f32 = app
             .world()
-            .resource::<crate::ui_host::script::UiScaleCvar>()
-            .0;
+            .non_send_resource::<UiScript>()
+            .eval("return UIParent:GetScale()")
+            .unwrap();
         assert!(
             (scale - 0.9).abs() < 1e-4,
             "768/900 resolves to 0.9 in the same tick, got {scale}"
@@ -2417,7 +2469,6 @@ mod clip_plumb_tests {
         app.init_resource::<Time>();
         app.init_resource::<Time<Real>>();
         app.init_resource::<crate::ui_host::script::UiClock>();
-        app.init_resource::<crate::ui_host::script::UiScaleCvar>();
         app.world_mut().spawn((
             Window {
                 resolution: UVec2::new(1024, 768).into(),
@@ -2618,7 +2669,6 @@ mod extract_gate_tests {
         app.init_resource::<Time>();
         app.init_resource::<Time<Real>>();
         app.init_resource::<crate::ui_host::script::UiClock>();
-        app.init_resource::<crate::ui_host::script::UiScaleCvar>();
         app.world_mut().spawn((
             Window {
                 resolution: UVec2::new(1024, 768).into(),
@@ -2693,6 +2743,34 @@ mod extract_gate_tests {
             .eval("return table.concat(LOG, ' ')")
             .unwrap();
         assert_eq!(log, "WORLD_STATE_UI_TIMER_UPDATE");
+    }
+
+    /// An animation's turned quad reaches the pass as its corners, TL going to the bottom left on a
+    /// quarter turn counter-clockwise.
+    #[test]
+    fn a_rotation_animation_reaches_the_pass_as_corners() {
+        let script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"local f = CreateFrame("Frame", "Turned")
+                f:SetPoint("TOPLEFT", 0, 0) f:SetWidth(80) f:SetHeight(80)
+                local t = f:CreateTexture() t:SetTexture(1, 0, 0) t:SetAllPoints()
+                local g = t:CreateAnimationGroup()
+                local a = g:CreateAnimation("Rotation")
+                a:SetDegrees(90) a:SetDuration(0) a:SetEndDelay(100)
+                g:Play()"#,
+            )
+            .unwrap();
+        let mut app = app_over(script);
+        app.update();
+        app.update();
+        let quads = &app.world().resource::<UiQuads>().quads;
+        let turned = quads.iter().find_map(|q| q.corners).expect("a turned quad");
+        let rest = quads.iter().find(|q| q.corners.is_some()).unwrap().rect;
+        assert!(
+            turned[0].distance(Vec2::new(rest.min.x, rest.max.y)) < 0.01,
+            "{turned:?} in {rest:?}"
+        );
     }
 
     #[test]

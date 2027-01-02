@@ -160,15 +160,11 @@ mod tests {
         use crate::runtime::cvars::{Cvars, Scope};
         let mut app = App::new();
         app.init_resource::<Cvars>().add_plugins(FpsLimitPlugin);
-        let mut cvars = app.world_mut().resource_mut::<Cvars>();
+        let cvars = app.world().resource::<Cvars>();
         assert_eq!(cvars.get("maxFPS"), Some("200"));
         assert_eq!(cvars.get("maxFPSBk"), Some("30"));
-        cvars.set("maxFPS", "60");
-        cvars.set("maxFPSBk", "15");
-        let events = cvars.take_events();
-        for event in events {
-            app.world_mut().trigger(event);
-        }
+        crate::runtime::cvars::set(app.world_mut(), "maxFPS", "60");
+        crate::runtime::cvars::set(app.world_mut(), "maxFPSBk", "15");
         assert_eq!(app.world().resource::<FrameCaps>().foreground, 60);
         assert_eq!(app.world().resource::<FrameCaps>().background, 15);
         assert!(crate::runtime::console::execute(app.world_mut(), "maxfps 0").is_empty());
