@@ -997,15 +997,17 @@ fn install_time(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "time",
         lua.create_function(|lua, t: Value| {
+            // An integer answer, nil where mktime fails: pushed as lua_pushinteger/lua_pushnil,
+            // without building a Value.
             if matches!(t, Value::Nil) {
-                return Ok(Value::Number(crate::civil::unix_seconds() as f64));
+                return Ok(Some(crate::civil::unix_seconds()));
             }
             // `luaL_checktype(L, 1, LUA_TTABLE)` (`0x81767e`): luaL's "table expected" error.
             let Value::Table(t) = t else {
                 use super::formatted_text::{arg_error, type_name};
                 return Err(arg_error(lua, 1, "table", type_name(&t)));
             };
-            Ok(time_of_table(lua, &t)?.map_or(Value::Nil, |s| Value::Number(f64::from(s))))
+            Ok(time_of_table(lua, &t)?.map(i64::from))
         })?,
     )?;
     g.set(
