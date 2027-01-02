@@ -69,7 +69,8 @@ pub(crate) fn parse(table: &SlashCommands, body: &str) -> Program {
 mod tests {
     use super::*;
     use benilla_ui::frames::macros::run::{
-        item_at, leading_number, resolve, BoundSpell, ItemAt, MacroLookups,
+        item_at, leading_number, pick_line, resolve_line, sequence_text, BoundSpell, ItemAt,
+        MacroLookups, Pick,
     };
 
     /// The shipped aliases, built through the global-string reader as boot builds it.

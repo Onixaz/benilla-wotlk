@@ -521,12 +521,18 @@ fn all_twelve_item_enchant_slots_read() {
     let item = ObjectFields::from_pairs(&[
         (e, 3_000),
         (e + 3 * 2, 3_100),
+        (e + 3 + 1, 5),
+        (e + 3 * 2 + 1, 7),
         (e + 3 * 2 + 2, 2),
         (e + 3 * 5, 3_301),
         (e + 3 * 11, 3_400),
     ]);
     assert_eq!(item.item_enchant(0), Some(3_000));
     assert_eq!(item.item_enchant(2), Some(3_100));
+    assert_eq!(item.item_enchant_duration(1), 5);
+    assert_eq!(item.item_enchant_duration(2), 7);
+    assert_eq!(item.item_enchant_duration(0), 0);
+    assert_eq!(item.item_enchant_duration(12), 0);
     assert_eq!(item.item_enchant_charges(2), 2);
     assert_eq!(item.item_enchant(5), Some(3_301));
     assert_eq!(item.item_enchant(11), Some(3_400));

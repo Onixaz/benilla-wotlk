@@ -571,10 +571,7 @@ pub enum CastAt {
     Guid(u64),
 }
 
-/// A cast verb's unit argument as `0x60abf0` reads it, `lua_tolstring` first (`0x84e0e0`): a
-/// value with no string form, an absent one or `""` is the selection (`0x60b029`). `None` is a
-/// token the resolver refuses (`0x60b021`), which makes the verb return before anything else
-/// (`0x540383`-`0x540385`, `0x53e0d3`-`0x53e0d5`, `0x5ac04b`-`0x5ac04d`, `0x51cd91`-`0x51cd93`).
+/// A cast verb's unit argument (`0x60abf0`, `lua_tolstring` first, `0x84e0e0`): no string form, absent or `""` is the selection (`0x60b029`); `None`, a refused token (`0x60b021`), ends the verb (`0x540383`, `0x53e0d3`, `0x5ac04b`, `0x51cd91`).
 pub(crate) fn cast_at_arg(lua: &mlua::Lua, v: Option<&mlua::Value>) -> Option<CastAt> {
     let token = match v {
         Some(v @ (mlua::Value::String(_) | mlua::Value::Integer(_) | mlua::Value::Number(_))) => {

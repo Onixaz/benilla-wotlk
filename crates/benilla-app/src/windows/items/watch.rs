@@ -29,9 +29,6 @@ fn step(world: &mut World, f: impl FnOnce(&mut World) + Send + Sync + 'static) {
     }
 }
 
-/// `ITEM_FLAG_PETITION`, the template bit the enchant watch returns on (`0x707f6b`).
-const ITEM_FLAG_PETITION: u32 = 0x2000;
-
 /// `ITEM_DFLAG_WRAPPED`, the item flag the bag search's state test passes (`0x7547a6`).
 const ITEM_DFLAG_WRAPPED: u32 = 0x8;
 
@@ -727,7 +724,10 @@ pub(crate) fn enchants_changed(world: &mut World, item: u64) {
     let Some((entry, owner)) = found else {
         return;
     };
-    if template_of(world, entry).is_some_and(|(_, flags)| flags & ITEM_FLAG_PETITION != 0) {
+    // The petition bit (`0x707f6b`).
+    if template_of(world, entry)
+        .is_some_and(|(_, flags)| flags & benilla_protocol::messages::ITEM_FLAG_PETITION != 0)
+    {
         return;
     }
     let me = world

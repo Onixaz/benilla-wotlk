@@ -9790,7 +9790,7 @@ fn a_macros_unit_alone_changing_binds_the_same_spell_again() {
 
 /// `@focus` with no focus names nobody: guid `0xffffffff_fffffffe` (`0x60b00c`), which no object answers, so the range is nil (`0x809648`) and the locked target is never read.
 #[test]
-fn an_absent_focus_reads_the_locked_target() {
+fn an_absent_focus_never_reads_the_locked_target() {
     let Some(mut rig) = macro_rig(vec![book(&[FIREBALL_1])]) else {
         return;
     };
@@ -10401,7 +10401,8 @@ fn a_macro_off_the_bar_scans_its_groups_when_read() {
 /// The book update resolves an unresolved macro through the option scan (`0x566160` -> `0x5650c0`), on the bar or not.
 #[test]
 fn a_learned_spell_binds_the_macro_whose_group_names_it() {
-    use crate::windows::macros::{BoundSpell, MacroBoundSpells};
+    use crate::windows::macros::MacroBoundSpells;
+    use benilla_ui::frames::macros::run::BoundSpell;
     let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
         return;
     };
@@ -10480,7 +10481,7 @@ fn an_unknown_macro_condition_posts_once_for_each_group_text() {
 
 /// A passed group's unit stays in the target cell for a later plain line (`0x5ef676`, `0x565381`).
 #[test]
-fn bug_a_passed_groups_unit_stays_for_the_next_line() {
+fn a_passed_groups_unit_stays_for_the_next_line() {
     let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
         return;
     };
@@ -10503,7 +10504,7 @@ fn bug_a_passed_groups_unit_stays_for_the_next_line() {
 
 /// A cast at a known token naming nobody refuses with 0xb (`0x80d73a`-`0x80d74b`), whatever is locked.
 #[test]
-fn bug_a_cast_at_an_absent_focus_has_no_target() {
+fn a_cast_at_an_absent_focus_has_no_target() {
     let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
         return;
     };
@@ -10528,7 +10529,7 @@ fn bug_a_cast_at_an_absent_focus_has_no_target() {
 
 /// A handler in the dynamic pass reads and writes the records (`0x5f0df0`, `0x564900`).
 #[test]
-fn bug_a_handler_in_the_dynamic_pass_reads_and_writes_the_records() {
+fn a_handler_in_the_dynamic_pass_reads_and_writes_the_records() {
     let Some(mut rig) = option_rig(&[FIREBALL_1, FROSTBOLT_1]) else {
         return;
     };
@@ -10550,23 +10551,9 @@ fn bug_a_handler_in_the_dynamic_pass_reads_and_writes_the_records() {
     assert_eq!(got, ("1".to_string(), "Frostbolt".to_string()));
 }
 
-/// `@focus` with no focus stores `0xffffffff_fffffffe` (`0x60b00c`): no object answers it, so the range is nil (`0x809648`).
-#[test]
-fn bug_an_absent_focus_is_a_guid_of_its_own() {
-    let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
-        return;
-    };
-    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
-    lock_target(&mut rig, MACRO_ENEMY);
-    let index = create_macro(&mut rig, "/cast [@focus] Fireball");
-    set_macro_slots(&mut rig, &[(0, index)]);
-    assert_eq!(macro_spell(&mut rig, index), "Fireball");
-    assert_eq!(macro_range(&mut rig, 1, None), "nil");
-}
-
 /// A finisher macro aimed at nobody has no combo points on it (`0x513920`, `0x513951`), though the locked target holds them.
 #[test]
-fn bug_an_absent_focus_has_no_combo_points() {
+fn an_absent_focus_has_no_combo_points() {
     let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
         return;
     };
@@ -10587,7 +10574,7 @@ fn bug_an_absent_focus_has_no_combo_points() {
 
 /// `IsActionInRange`'s explicit unit naming nobody is nonzero (`0x60b00c`): no object answers it, so the answer is nil (`0x809646`).
 #[test]
-fn bug_a_named_unit_that_is_nobody_answers_nil() {
+fn a_named_unit_that_is_nobody_answers_nil() {
     let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
         return;
     };
@@ -10601,7 +10588,7 @@ fn bug_a_named_unit_that_is_nobody_answers_nil() {
 
 /// A `[@focus]` macro with no focus moves when the focus appears, its target cell alone counting as moved (`0x5653c6`-`0x5653ea`).
 #[test]
-fn a_macro_target_change_with_no_line_signal_its_slots() {
+fn a_target_change_of_a_macro_with_no_line_signals_its_slots() {
     let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
         return;
     };
@@ -10629,7 +10616,7 @@ fn a_macro_target_change_with_no_line_signal_its_slots() {
 
 /// A token the resolver refuses (`0x60b021`) makes the cast verb return at once (`0x540383`-`0x540385`): no error line and no cast sent, not a cast at the locked target's place.
 #[test]
-fn bug_a_cast_at_a_refused_token_casts_nothing() {
+fn a_cast_at_a_refused_token_casts_nothing() {
     let Some((mut rig, rx)) = Rig::login_tapped(vec![book(&[FIREBALL_1])], &macro_self_fields())
     else {
         return;
@@ -10646,7 +10633,7 @@ fn bug_a_cast_at_a_refused_token_casts_nothing() {
         rig.run(1);
         let sent = rx
             .try_iter()
-            .filter(|c| matches!(c, crate::net::ClientCommand::CastSpell { .. }))
+            .filter(|c| matches!(c, benilla_session::net::ClientCommand::CastSpell { .. }))
             .count();
         let errors = answer(rig, "return table.concat(CAST_ERR, '|')");
         (sent, errors)

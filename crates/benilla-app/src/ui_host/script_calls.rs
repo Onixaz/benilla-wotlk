@@ -1320,6 +1320,7 @@ fn apply_one(
             ScriptCall::UseInventoryItem(id) => appliers.p5().use_inventory_item(ui.0, id),
             ScriptCall::UseItemAt { bag, slot, at } => {
                 let cast = appliers.p3();
+                // A refused token uses nothing (`0x51cd91`).
                 if let Some(aim) =
                     cast.targeting
                         .aim(&cast.tokens, &at, crate::windows::unit::VmUnits::of(script))
@@ -1340,10 +1341,13 @@ fn apply_one(
                     cast.targeting
                         .aim(&cast.tokens, &at, crate::windows::unit::VmUnits::of(script))
                 };
-                let out = pet_press(&mut appliers.p6(), ui, |p, s| {
-                    crate::windows::pet_book::cast_pet_spell(p, spell_id, aim, via_book, s)
-                });
-                cast_as_pet(&mut appliers.p3(), out);
+                // A refused token casts nothing (`0x540383`, `0x53e0d3`).
+                if let Some(aim) = aim {
+                    let out = pet_press(&mut appliers.p6(), ui, |p, s| {
+                        crate::windows::pet_book::cast_pet_spell(p, spell_id, aim, via_book, s)
+                    });
+                    cast_as_pet(&mut appliers.p3(), out);
+                }
             }
             ScriptCall::PetAction { slot, unit } => {
                 let at = unit.map(|u| appliers.p0().pet_action_guid(&u, script));
@@ -2118,15 +2122,18 @@ mod tests {
     const GROWL_WORD: u32 = 0x0100_0000 | GROWL;
     const GROWL_ON_BAR: u32 = 0xC100_0000 | GROWL;
 
-    /// `CastSpellByName` on a pet spell (`0x540310`): the pet's word at the unit named, by
-    /// default the selection, which a unit naming nobody falls back to (`0x5d4239`).
+    /// `CastSpellByName` on a pet spell (`0x540310`): the pet's word at the unit named, by default the selection; nobody's own guid (`0x60b00c`) is not 0, so it goes out as it is (`0x5d4239`).
     #[test]
     fn a_pet_spell_by_name_goes_to_the_pet_at_the_unit_named() {
         for (lua, word, target) in [
             (r#"CastSpellByName("Growl")"#, GROWL_WORD, OLD),
             (r#"CastSpellByName("growl", "party1")"#, GROWL_WORD, NEW),
             (r#"CastSpellByName("Growl", "player")"#, GROWL_WORD, ME),
-            (r#"CastSpellByName("Growl", "focus")"#, GROWL_WORD, OLD),
+            (
+                r#"CastSpellByName("Growl", "focus")"#,
+                GROWL_WORD,
+                crate::spell::cast_target::GUID_NOBODY,
+            ),
             // On the bar alone: the bar's own word (`0x540566`).
             (
                 r#"CastSpellByName("Hurl", "party1")"#,
@@ -2141,14 +2148,16 @@ mod tests {
         }
     }
 
-    /// `!name` (`0x5403bc`): the bar's word, at the guid the unit named, 0 included; a possessed
-    /// pet casts it itself (`0x540520`).
+    /// `!name` (`0x5403bc`): the bar's word at the guid the unit named (`0x5404cb`), nobody's own included; a possessed pet casts it itself (`0x540520`).
     #[test]
     fn a_marked_pet_spell_sends_the_bars_word_or_casts_as_a_possessed_pet() {
         for (lua, target) in [
             (r#"CastSpellByName("!Growl")"#, OLD),
             (r#"CastSpellByName("!Growl", "party1")"#, NEW),
-            (r#"CastSpellByName("!Growl", "focus")"#, 0),
+            (
+                r#"CastSpellByName("!Growl", "focus")"#,
+                crate::spell::cast_target::GUID_NOBODY,
+            ),
         ] {
             let mut f = named_pet(PetIs::Ours);
             run(&mut f, lua);
@@ -2195,7 +2204,10 @@ mod tests {
     fn a_macros_target_option_aims_the_pets_spell() {
         for (line, target) in [
             ("[target=party1] Growl", NEW),
-            ("[target=focus] Growl", OLD),
+            (
+                "[target=focus] Growl",
+                crate::spell::cast_target::GUID_NOBODY,
+            ),
             ("[@player] Growl", ME),
         ] {
             let mut f = named_pet(PetIs::Ours);

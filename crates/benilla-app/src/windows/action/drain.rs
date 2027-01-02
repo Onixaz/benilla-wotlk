@@ -453,6 +453,7 @@ pub(crate) fn use_action(
                 "ui_action: cast {} at {:?} (selection {:?})",
                 b.action, press.at, selection.guid
             );
+            // A refused token casts nothing (`0x5ac04b`).
             let Some(aim) =
                 targeting.aim(tokens, &press.at, crate::windows::unit::VmUnits::of(script))
             else {

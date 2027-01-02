@@ -438,8 +438,7 @@ pub(crate) enum ChosenTarget<'a> {
     Written(Option<&'a str>),
 }
 
-/// Parse `options` as `0x5f0df0` does: the chosen option's text and what it leaves in the target cell, or
-/// `None` when no option passes.
+/// The chosen option's text and what it leaves in the target cell (`0x5f0df0`), `None` when no option passes.
 pub(crate) fn parse<'a>(lua: &Lua, options: &'a str) -> Option<(&'a str, ChosenTarget<'a>)> {
     let bytes = options.as_bytes();
     let mut i = 0;

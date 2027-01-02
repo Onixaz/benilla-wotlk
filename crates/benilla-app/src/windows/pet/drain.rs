@@ -161,7 +161,7 @@ impl PetPress<'_, '_> {
     /// `CastSpellByName("!name")` on a pet spell (`0x5403bc`): past the dispatcher, so no aura
     /// cancel and no stun, flee or confusion test. The control check (`0x5403dd`, which unlike the
     /// dispatcher's does not ignore control), then the cast as the pet or the word at the guid the
-    /// unit named, 0 included.
+    /// unit named, nobody's own included (`0x5404cb`).
     pub(crate) fn cast_past_book(
         &mut self,
         word: PetActionEntry,
@@ -177,7 +177,7 @@ impl PetPress<'_, '_> {
         };
         let target_guid = match aim {
             crate::spell::cast_target::Aim::Selection => self.selection.guid.unwrap_or(0),
-            crate::spell::cast_target::Aim::Unit(guid) => guid.unwrap_or(0),
+            crate::spell::cast_target::Aim::Unit(guid) => guid,
         };
         let possessing = possessing(Some(pet_store), self.pet.self_guid.0);
         // `AttributesEx4 & 0x20` (`0x54046a`) or a possessed pet (`0x54047a`).

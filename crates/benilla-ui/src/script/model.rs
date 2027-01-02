@@ -1224,7 +1224,7 @@ impl Model {
     /// Whether the resolver refuses `token` whatever units the host holds now: the empty token, or
     /// one no base reads and no group member's or pet's name matches. A base token the host
     /// resolves where its call takes effect, after the calls before it moved the target, so its
-    /// refusal is the host's.
+    /// refusal is the host's for `TargetUnit`; the cast verbs refuse it at the call.
     pub(crate) fn token_unknown(&self, token: &str) -> bool {
         match parse_unit_token(token) {
             UnitTokenParse::Empty => true,
@@ -1241,9 +1241,7 @@ impl Model {
         self.resolve_token(token).unwrap_or(None)
     }
 
-    /// The guid a macro token stores as `0x60abf0` answers it: a known token naming nobody is
-    /// `0xffffffff_fffffffe` (`0x60b00c`), `none` is `0xffffffff_ffffffff` (`0x60afc9`), and an
-    /// unknown or empty token leaves 0.
+    /// The guid a macro token stores (`0x60abf0`): nobody is `0xffffffff_fffffffe` (`0x60b00c`), `none` all ones (`0x60afc9`), an unknown or empty one 0.
     pub(crate) fn macro_token_guid(&self, token: &str) -> u64 {
         match self.resolve_token(token) {
             Ok(Some(guid)) => guid,

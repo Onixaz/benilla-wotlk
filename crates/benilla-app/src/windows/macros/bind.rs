@@ -505,7 +505,9 @@ impl MacroBoundSpells {
 
     /// Parse macro `index`'s body into its record (`0x565c40`), unresolved.
     fn parse(&mut self, table: &SlashCommands, index: u32, body: &str) {
-        self.1.programs.insert(index, run::parse(table, body));
+        self.1
+            .programs
+            .insert(index, super::run::parse(table, body));
     }
 
     fn remove(&mut self, index: u32) -> (Option<BoundSpell>, Option<Program>, Option<u64>) {

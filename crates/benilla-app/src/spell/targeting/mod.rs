@@ -1675,7 +1675,7 @@ mod tests {
                     selection: Some(guid),
                     locked_target: Some(guid),
                     caster: Some(ME),
-                    main_hand_item: None,
+                    hands: None,
                 },
                 false,
                 &TargetRelations {
@@ -1914,7 +1914,7 @@ mod tests {
                                 selection: Some(guid),
                                 locked_target: Some(guid),
                                 caster: Some(ME),
-                                main_hand_item: None,
+                                hands: None,
                             },
                             false,
                             &targeting.context().rel,
