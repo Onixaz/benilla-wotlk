@@ -313,9 +313,9 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
 ];
 
 /// The gate on the leak count. Lower it when a leak closes. [`SORTED_LEAKS`] holds 77 of them; the
-/// other 138 have no row yet, the most in `rig_anim`, `scene_list`, `terrain_stream` and
+/// other 125 have no row yet, the most in `rig_anim`, `scene_list`, `terrain_stream` and
 /// `camera_step`, which the units, the doodads and the camera are built on.
-const LEAK_CEILING: usize = 215;
+const LEAK_CEILING: usize = 202;
 
 /// How far under [`LEAK_CEILING`] the count may sit before the test asks for the ceiling to be
 /// lowered: one closure does not fail the gate, a whole stage of work cannot go unrecorded.

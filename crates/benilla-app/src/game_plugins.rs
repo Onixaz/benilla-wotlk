@@ -1279,8 +1279,9 @@ pub(crate) mod schedule_tests {
         ("Update", 259, 174),
         // `spin_wheels` is gated on any unit with wheels. `run_object_effects` runs every frame: a
         // live loop is re-armed per frame, as the reference updates each unit's playing effects
-        // (`0x6f39b0`).
-        ("PostUpdate", 301, 236),
+        // (`0x6f39b0`). `feed_portrait_subjects` runs every frame: a portrait slot's token resolves to
+        // another unit without an event.
+        ("PostUpdate", 302, 237),
         // The one over Linux and Windows is `poll_macos_mouse_delta`.
         ("PreUpdate", 41, 40),
         ("First", 9, 8),

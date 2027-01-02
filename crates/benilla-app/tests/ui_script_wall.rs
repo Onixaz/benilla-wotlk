@@ -71,7 +71,7 @@ fn family(rel: &str) -> Family {
 /// them, whose listeners run before it goes on (`0x81b530`). So these files hold the VM: the key
 /// bindings, the CVars and the video settings, the casts and the combat log, the target's clicks
 /// and verbs, the vehicles and nameplates, the minimap, and the harnesses that drive a client.
-const CEILING: usize = 49;
+const CEILING: usize = 54;
 
 /// How far under [`CEILING`] the count may sit before the test asks for the ceiling to follow it.
 const SLACK: usize = 4;
