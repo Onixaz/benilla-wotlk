@@ -8,12 +8,12 @@ use benilla_ui::script::ViewMotion;
 use super::camera::CameraControl;
 
 /// The zoom floor, yd (`ds:` = 0.0): at 0 the eye sits at the framing pivot, inside the head, and
-/// the avatar fades out. Deviation: the starting zoom, [`CAM_DIST_DEFAULT`], is 15 yd where the
-/// reference's `cameraDistance` is 5.55, for a wider view.
+/// the avatar fades out.
 pub(crate) const CAM_DIST_MIN: f32 = 0.0;
 /// The zoom ceiling, yd (`ds:` = 50.0): the cap on [`ZoomLimit`] and the top of the distance
 /// validator; also the clamp for a distance read back off disk.
 pub(crate) const CAM_DIST_MAX: f32 = 50.0;
+/// The arm until a character's `cameraSavedDistance` (5.55 by default, `0x5fd931`) is restored.
 pub(super) const CAM_DIST_DEFAULT: f32 = 15.0;
 /// `cameraDistanceMax`'s registered default, "15.0".
 const CAM_DISTANCE_MAX_DEFAULT: f32 = 15.0;

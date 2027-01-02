@@ -24,3 +24,16 @@ every platform. The addresses in this table are the Mac build's.
 **`ReportBug`'s machine lines.** The bug report's processor, memory and host lines are read with
 the `sysinfo` crate, and on Apple silicon, which 3.3.5a predates, the processor speed comes from
 macOS's IOKit power manager table instead, as `sysinfo` reports none there.
+
+## Keys, mouse and screen
+
+| What | Where | 12340 | benilla |
+|---|---|---|---|
+| A key held with Super or Command (`crates/benilla-app/src/runtime/bindings.rs`) | every system | runs the key's own binding, as it knows no such modifier | runs none, so Cmd+Tab or Cmd+Q does nothing in the game |
+| `F13` to `F24` (`crates/benilla-app/src/runtime/bindings/chord.rs`) | Windows, Linux | the Windows key table stops at `F12` | can be bound |
+| A key whose letter is past U+00FF (`crates/benilla-app/src/runtime/bindings/layout.rs`) | Windows, macOS | gets a wrong name or none (Mac build: `0x8a40f`, `0x8a4aa`) | is named by its letter |
+| A key the system gives no letter for (`crates/benilla-app/src/runtime/bindings/layout.rs`) | macOS, Linux | is dropped (Mac build: `0x8a4aa`) | keeps its US name |
+| Keys of a Greek, Russian, Hebrew, Arabic or Thai layout (`crates/benilla-app/src/runtime/bindings/layout.rs`) | macOS | are read as the wrong letters (Mac build: `0x8a40f`) | are named by the Latin layout macOS pairs with it |
+| Editing keys in a text box (`crates/benilla-app/src/ui_host/textinput/keymap.rs`) | macOS | are the client's own | are those of the system's text fields |
+| Full screen (`crates/benilla-app/src/runtime/video.rs`) | macOS, Wayland | sets the monitor to the chosen size and rate (`0x68e250`) | is a window with no border at the monitor's own, and the refresh rate cannot be picked |
+| Sines, arctangents and square roots in movement (`crates/benilla-movement/src/x87.rs`) | processors that are not x86 | come from the x86 instructions | are rounded from a finer result, so the last bits can differ |

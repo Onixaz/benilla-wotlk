@@ -764,3 +764,61 @@ means and records the difference here.
   text is too long, and deletes from the end until it is not (`0x965ba3`-`0x965c0b`). An empty text
   still has 0 letters, so the loop never ends and the client hangs.
 - **benilla:** keeps the number for `GetMaxLetters` and trims nothing, as with no cap.
+
+## Values out of range
+
+Where 12340 uses a value without a check, or a case its code does not foresee, it reads or writes
+the wrong memory, loops, or gives a wrong answer. Most need a broken server, file or addon to show.
+
+| What | 12340 | benilla |
+|---|---|---|
+| Arena team inspection, a fourth slot (`crates/benilla-app/src/frames/arena_team.rs`) | writes past the array (`0x5e7b57`) | drops it |
+| `SetChatWindow*`, window 11 (`crates/benilla-app/src/frames/chat/settings.rs`) | writes past the windows | drops it |
+| A gossip option's type past the table (`crates/benilla-app/src/frames/gossip/mod.rs`) | reads past the table | uses `gossip` |
+| Guild ranks past the tenth (`crates/benilla-app/src/frames/guild/mod.rs`) | reads and writes past the ten records (`0x5cb9f0`) | reads zeros or an empty name, and writes nothing |
+| Guild bank rights and limits for a tab past six (`crates/benilla-ui/src/script/guild.rs`) | writes past the record (`0x5cb470`, `0x5cb760`) | writes nothing |
+| `GetGuildInfo` for a rank past the count (`crates/benilla-ui/src/script/guild.rs`) | pushes nothing, which shifts the values after it (`0x5ccf44`) | answers nil |
+| A guild bank log row past the end (`crates/benilla-ui/src/script/guild_bank.rs`) | reads a null row (`0x5a6dc0`, `0x5a4e50`) | answers nothing |
+| Gems in an item no longer held (`crates/benilla-app/src/frames/socket.rs`) | reads through a null item (`0x7081b0`) | drops the packet |
+| A trade slot past the seven (`crates/benilla-app/src/frames/trade/mod.rs`) | writes past the array | drops it |
+| A zero item id in our trade offer (`crates/benilla-app/src/frames/trade/mod.rs`) | matches an empty slot (`0x5864d0`) | matches nothing |
+| The duel button with no duel spell (`crates/benilla-app/src/frames/duel.rs`) | casts spell 0, which its own check refuses | casts nothing |
+| A rating line under the tradeskill name filter (`crates/benilla-app/src/frames/tradeskill.rs`) | prints the sign's character code (`0x5dc110`) | prints the value |
+| `characterAmbient` with a word for a number (`crates/benilla-app/src/game_world/area.rs`) | uses a value that was never set (`0x77f750`) | prints the range |
+| A spell modifier past the table (`crates/benilla-app/src/spell/mods.rs`) | writes past it (`0x7fdc60`) | drops the packet |
+| A battleground with too many rows or carriers (`crates/benilla-protocol/src/messages/battlefield.rs`) | writes past the store | keeps every score row, the first 40 positions and the two carriers |
+| A battleground score column 9 (`crates/benilla-ui/src/script/battlefield_score.rs`) | reads past the block (`0x549f60`) | answers 0 |
+| A broadcast whose text has no end (`crates/benilla-protocol/src/messages/broadcast.rs`) | reads past the packet | stops at the length it gives |
+| A login answer cut short (`crates/benilla-protocol/src/messages/parse.rs`) | keeps the last one's place in the queue | has none |
+| A pet action of an unknown type (`crates/benilla-protocol/src/messages/pet.rs`) | returns too few values (`0x5d4ec0`) | reads as empty |
+| Pet bar slot 11 (`crates/benilla-ui/src/script/cursor/pet.rs`) | writes past the array | refuses it |
+| An action slot out of range (`crates/benilla-ui/src/script/action.rs`) | reads the memory beside the 120 slots | answers nil |
+| A vendor row that is gone, held on the cursor (`crates/benilla-ui/src/script/container.rs`) | reads through null | buys nothing |
+| An index past the sound drivers, screen formats or multisample formats (`crates/benilla-ui/src/script/cvars.rs`) | reads past the list (`0x54f5c4`) | ignores it, or takes the last |
+| `GetFramesRegisteredForEvent` with an unknown event (`crates/benilla-ui/src/script/debug_verbs.rs`) | crashes (`0x81be70`) | answers nothing |
+| An anchor to a frame that is none (`crates/benilla-ui/src/script/object/anchor_args.rs`) | reads a wild pointer | uses the parent |
+| A colour picker with no wheel (`crates/benilla-ui/src/script/colorselect.rs`) | reads the missing wheel | uses the strip's height |
+| A handler that unregisters the next one (`crates/benilla-ui/src/script/tick.rs`) | reads a freed entry | ends the round |
+| `strreplace` with an empty search (`crates/benilla-ui/src/script/stdlib.rs`) | never ends | gives the text back |
+| A binding set below 0 (`crates/benilla-ui/src/script/keybind.rs`) | copies the records before the array (`0x562bda`) | copies nothing |
+| A guild crest before its design arrives (`crates/benilla-ui/src/script/tabard.rs`) | reads fields never set | answers the first design |
+| A chosen title with no row (`crates/benilla-ui/src/script/title.rs`) | returns a buffer never written | answers nil |
+| A PvP name with a third `%s` (`crates/benilla-ui/src/script/pvp/mod.rs`) | reads the stack | fills it with nothing |
+| A server message or emote with a `%s` too many (`crates/benilla-formats/src/server_messages.rs`) | prints the stack | leaves the `%s` |
+| A server address of 128 letters or more (`crates/benilla-ui/src/script/glue_core.rs`) | writes one byte past the buffer | refuses it |
+| No realm category for the region (`crates/benilla-ui/src/script/glue_realm.rs`) | reads through null | lists every realm in one |
+| Sorts that answer "after" for equal rows (guild roster, battleground scores, realm list) (`crates/benilla-ui/src/frames/guild/sort.rs`) | have no fixed order | treat them as equal |
+| A language rule that leaves its own mark (`crates/benilla-ui/src/language.rs`) | scans for ever | stops |
+| `%` in a spell's text (`crates/benilla-formats/src/spells/expr.rs`) | takes the remainder from the left side, so `7%3` is 6 | is 1 |
+| Some operands of a spell's text (`crates/benilla-formats/src/spells/tokens.rs`) | read another operand's place, so 0 | read their own |
+| "second" or "seconds" in a spell's text (`crates/benilla-formats/src/spells/tokens.rs`) | follows the last damage figure in some cases | follows the number before it |
+| A pet family with no size range (`crates/benilla-formats/src/creature_families.rs`) | divides by zero | keeps the model's own size |
+| A batch's fade outside its keys (`crates/benilla-formats/src/models/key_anim.rs`) | runs on past the ends, which can hide the batch | stops at the ends |
+| A wheel's turn that is no number (`crates/benilla-app/src/units/creature_anim/wheels.rs`) | never ends | keeps the angle |
+| The cloud kernel at its edge and for a body over 70 degrees up (`crates/benilla-world/src/clouds/kernel.rs`) | reads past the tile, or gives no number | wraps, and is held |
+| A light override asked for while it fades out (`crates/benilla-world/src/lighting/overrides.rs`) | can mark the wrong entry, which leaves the other for good (`0x7f11a0`) | marks the one still coming in |
+| Specks in water and magma (`crates/benilla-world/src/liquid/drift.rs`) | take the picture of the speck before, and one magma picture is cut | take their own, whole |
+| A quest area that moves on the map (`crates/benilla-ui/src/script/quest_blob.rs`) | keeps its old shape (`0x5901c0`) | is built again |
+| An item or difficulty with no row in its table (`crates/benilla-app/src/frames/items/net.rs`) | stops with an error (`0x6e31e3`) | shows nothing |
+| A sequence time past 4.7 hours (`crates/benilla-m2/src/timeline.rs`) | is kept | is cut there, so a junk length cannot wrap the clock |
+| A texture level cut short (`crates/benilla-blp/src/lib.rs`) | reads what the buffer held | reads zeros |

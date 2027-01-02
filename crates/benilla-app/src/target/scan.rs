@@ -1,10 +1,10 @@
 //! TAB and nearest-unit targeting, and the attack auto-acquires.
 //!
-//! Deviation: TAB uses Classic Era's screen-space priority, not 1.12's ±30° facing cone and
-//! snapshot cursor, because the cone skips a close mob in front of the camera, which sits behind
-//! the character. On-screen candidates come first, the lowest score wins, and each press skips
-//! recently tabbed guids; a fighting-me bonus, not Classic's hard combat lock, ranks attackers
-//! first without pinning TAB to them.
+//! Deviation: TAB uses Classic Era's screen-space priority, not 12340's ±30° facing cone
+//! (`0x524440`) and snapshot cursor (`0x524fc0`), because the cone skips a close mob in front of
+//! the camera, which sits behind the character. On-screen candidates come first, the lowest score
+//! wins, and each press skips recently tabbed guids; a fighting-me bonus, not Classic's hard combat
+//! lock, ranks attackers first without pinning TAB to them.
 //!
 //! Kept from 1.12: the validity filters ([`can_attack`], critters), the [`commit`] through
 //! `SetSelection`, the attack acquire, the ATTACKERSTATEUPDATE acquire and the 41 yd range.
@@ -183,9 +183,7 @@ pub(super) fn load_creature_types(mut commands: Commands, world_assets: Option<R
 
 /// Everything the scan reads, shared by TAB, the attack acquire and the pet bar's Attack.
 ///
-/// Deviation: our own body is never a candidate. The reference's friendly scan picks the player at
-/// some facings (the assist check of the player on itself is true), but our scoring always puts the
-/// player dead centre at distance 0, so CTRL-TAB would pick us on every press.
+/// Our own body is never a candidate, as the walk skips the unit it searches from (`0x524475`).
 #[derive(SystemParam)]
 #[allow(clippy::type_complexity)] // one bundled system param, the app's convention
 pub(crate) struct TargetScan<'w, 's> {
