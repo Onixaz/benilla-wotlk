@@ -1907,9 +1907,7 @@ fn apply_request(
         GlueRequest::StatusDialogClick => mgr.status_dialog_click(logins),
         // `Config.wtf`'s `accountName` (`0x401ba7`), which `SetSavedAccountName` sets (`0x4dbec0`).
         GlueRequest::SetSavedAccountName(name) => {
-            if let Some(mut cvars) = world.get_resource_mut::<crate::runtime::cvars::Cvars>() {
-                cvars.set(crate::glue::login::CVAR_ACCOUNT_NAME, &name);
-            }
+            crate::runtime::cvars::set(world, crate::glue::login::CVAR_ACCOUNT_NAME, &name);
         }
         GlueRequest::Accept(notice) => {
             let n = mgr.notices.get_or_insert([NoticeState::default(); 5]);
@@ -2079,12 +2077,11 @@ pub(crate) fn enter_world_at(world: &mut World, roster: Vec<Character>, row: i32
 /// verb's next read answers from (`0x4d7e49`), so the VM's row takes it before the verb returns;
 /// the VM's own row alone where no table stands.
 fn set_cvar(world: &mut World, s: &mut UiScript, name: &str, value: &str) {
-    match world.get_resource_mut::<crate::runtime::cvars::Cvars>() {
-        Some(mut cvars) => {
-            cvars.set(name, value);
-            crate::runtime::cvars::after_host_step(world, s.lua());
-        }
-        None => s.set_cvar_host(name, value),
+    if world.contains_resource::<crate::runtime::cvars::Cvars>() {
+        crate::runtime::cvars::set(world, name, value);
+        crate::runtime::cvars::after_host_step(world, s.lua());
+    } else {
+        s.set_cvar_host(name, value);
     }
 }
 

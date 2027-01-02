@@ -125,6 +125,7 @@ fn live_world(def: SpellDisplay, time: SpellCastTime, own: &[(u16, u32)]) -> Wor
             r#"SPELL_CAST_TIME_SEC = "%.6g sec"
                SPELL_CAST_TIME_INSTANT = "below zero"
                SPELL_ON_NEXT_RANGED = "next ranged"
+               MANA_COST = "%d Mana"
                local owner = CreateFrame("Button", "Owner")
                owner:SetPoint("CENTER", 0, 0)
                owner:SetWidth(10)

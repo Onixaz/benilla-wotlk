@@ -26,8 +26,7 @@ pub(crate) fn plugin(app: &mut App) {
             Startup,
             setup_script
                 .after(benilla_assets::AssetSet::Open)
-                .after(crate::runtime::cvars::CvarLoad)
-                .after(crate::ui_host::script::resolve_ui_scale),
+                .after(crate::runtime::cvars::CvarLoad),
         )
         // `init_` here and in `UiUnitPlugin`: either plugin may be built alone in a test.
         .init_resource::<LeavingWorldArmed>()
@@ -77,13 +76,14 @@ fn boot_screen(world: &mut World) -> crate::ui_host::script::glue::GlueScreen {
     if crate::runtime::run_mode::unattended() {
         return crate::ui_host::script::glue::GlueScreen::Login;
     }
-    let Some(mut cvars) = world.get_resource_mut::<crate::runtime::cvars::Cvars>() else {
-        return crate::ui_host::script::glue::GlueScreen::Login;
-    };
-    if cvars.get("movie") != Some("1") {
+    if world
+        .get_resource::<crate::runtime::cvars::Cvars>()
+        .and_then(|cvars| cvars.get("movie"))
+        != Some("1")
+    {
         return crate::ui_host::script::glue::GlueScreen::Login;
     }
-    cvars.set("movie", "0");
+    crate::runtime::cvars::set(world, "movie", "0");
     crate::ui_host::script::glue::GlueScreen::Movie
 }
 
@@ -420,14 +420,12 @@ pub(crate) fn arm_entry_ui_load(world: &mut World) {
 
 /// Retire the glue VM and build the one the entry load runs on: the reference re-makes its Lua
 /// state inside the UI init, so no login shares a session id (and so a
-/// [`crate::ui_host::script::VmMemo`]) with the character screen before it. The glue VM's CVars
-/// fold first, since the character screen can write one (the AddOns panel's out-of-date toggle) and
-/// this is the last moment its table exists. Everything else is re-seeded onto the new VM or is a
-/// [`crate::ui_host::script::VmMemo`], which is meant to reset here. It starts bare: `FrameXML.toc`
-/// runs `GlobalStrings.lua` and `Fonts.xml` as its first rows, and `ChatFrame.lua` the emote
-/// tokens.
+/// [`crate::ui_host::script::VmMemo`]) with the character screen before it. The glue VM's CVars are
+/// the host's table already, each set there inside its call; everything else is re-seeded onto the
+/// new VM or is a [`crate::ui_host::script::VmMemo`], which is meant to reset here. It starts bare:
+/// `FrameXML.toc` runs `GlobalStrings.lua` and `Fonts.xml` as its first rows, and `ChatFrame.lua`
+/// the emote tokens.
 fn mint_entry_vm(world: &mut World) {
-    crate::runtime::cvars::fold_dying_vm_cvars(world);
     if let Some(mut script) = new_vm(world, UiScript::new) {
         crate::frames::spell_info::seed_spell_info_for_vm(world, &mut script);
         crate::frames::auction::seed_auction_categories_for_vm(world, &mut script);
@@ -1107,9 +1105,6 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     // frame (`0x4fa3b3`).
     crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Ui);
     crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::WorldFrame);
-    // After the shutdown events (a `PLAYER_LOGOUT` handler may `SetCVar`, which in the reference
-    // lands in an engine-side store that survives) and before the VM is replaced.
-    crate::runtime::cvars::fold_dying_vm_cvars(world);
     // The scoped CVar files, `Config.wtf`, the character's rows dropped, the uploads: a UI that
     // never loaded saves no slot, which would write its defaults over the files.
     if ui_never_loaded {
@@ -1355,6 +1350,10 @@ pub(crate) fn shutdown_on_exit(world: &mut World) {
     };
     // The game's destroy: our player's destroy, then the UI shutdown (`0x406601`, `0x406641` -> `0x529163` -> `0x528f00`).
     crate::game_destroy::destroy_game_head(world);
+    // The active guid goes with the object manager, ahead of the UI shutdown (`0x406601` -> `0x4d6777`).
+    if let Some(mut guid) = world.get_resource_mut::<benilla_session::net::SelfGuid>() {
+        guid.0 = None;
+    }
     shutdown_head(world, ShutdownRoot::GameDestroy);
     crate::ui_host::script::safe_world::lend(world, |script| {
         shutdown_ui_state(script, identity.as_ref());
@@ -1746,8 +1745,9 @@ mod tests {
         );
         assert_eq!(forced(&world), None, "at a `/reload` too");
 
-        // The leave's gate passes the active player (`0x52d321`-`0x52d333`) and its summon
-        // (`0x52d33b`-`0x52d376`), so a focus on either is kept (`0x528e4e`).
+        // The leave's gate passes the active player by guid (`0x52d321`-`0x52d333`), so a focus on
+        // us is kept (`0x528e4e`); its summon is read off our object (`0x52d33b`-`0x52d353`), gone
+        // by now, so a focus on our pet clears.
         let worldport = |focus: u64| {
             let mut world = world_at();
             world.init_resource::<crate::frames::party::GroupState>();
@@ -1779,13 +1779,10 @@ mod tests {
             (seen(&world), focus)
         };
         let kept = format!("PLAYER_REGEN_ENABLED {leave_unfocused}");
-        assert_eq!(worldport(7), (kept.clone(), 7), "a focus on us is kept");
-        assert_eq!(worldport(0x55), (kept, 0x55), "a focus on our pet is kept");
-        assert_eq!(
-            worldport(9),
-            (format!("PLAYER_REGEN_ENABLED {leave}"), 0),
-            "a stranger's focus clears"
-        );
+        assert_eq!(worldport(7), (kept, 7), "a focus on us is kept");
+        let cleared = (format!("PLAYER_REGEN_ENABLED {leave}"), 0);
+        assert_eq!(worldport(0x55), cleared, "a focus on our pet clears");
+        assert_eq!(worldport(9), cleared, "a stranger's focus clears");
 
         // After the focus leg the leave zeroes the last-friend, last-enemy and last-target
         // memories whatever they name (`0x528e62`-`0x528e80`), a focus kept or not.

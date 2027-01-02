@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 
 use crate::ui_host::pass::UiQuadMaterial;
-use crate::ui_host::portrait::MINIMAP_COMPOSITE_LAYER;
+use crate::ui_host::portrait::{pipe_settle, PipeSettle, MINIMAP_COMPOSITE_LAYER};
 
 /// The target's edge in texels. A fidelity constant, not a quality knob: a larger target samples
 /// the bake's one-texel gaps and draws them as hairlines.
@@ -88,9 +88,51 @@ pub(super) struct CompositeRig {
     pool: Vec<Entity>,
     /// Last tile layout rendered into `image`, empty when outdoors or invalidated.
     last_tiles: Vec<TileKey>,
-    /// Remaining active frames to render after a layout or texture change (2 frames ensure newly
-    /// created materials/pipelines are resident before the camera sleeps).
-    dirty_frames: u8,
+    /// When the camera draws.
+    wake: Wake,
+}
+
+/// Frames the camera draws after a layout or texture change, so new materials are resident.
+const SETTLE_FRAMES: u8 = 2;
+
+/// When the composite's camera draws: [`SETTLE_FRAMES`] after a change, then once more when no
+/// pipeline is building. A tile whose pipeline still builds is skipped silently, so a camera that
+/// slept before then would keep a black target until the next change.
+#[derive(Default)]
+struct Wake {
+    frames: u8,
+    /// The last change has not yet drawn with every pipeline built.
+    pipes_settling: bool,
+    /// When the wait for the pipelines began (wall secs).
+    pipes_since: Option<f64>,
+}
+
+impl Wake {
+    /// A layout or texture change.
+    fn changed(&mut self) {
+        *self = Wake {
+            frames: SETTLE_FRAMES,
+            pipes_settling: true,
+            pipes_since: None,
+        };
+    }
+
+    /// Whether the camera draws this frame, `compiling` while a pipeline builds, at `now`.
+    fn step(&mut self, compiling: bool, now: f64) -> bool {
+        if self.frames > 0 {
+            self.frames -= 1;
+            return true;
+        }
+        if !self.pipes_settling {
+            return false;
+        }
+        let since = *self.pipes_since.get_or_insert(now);
+        if pipe_settle(compiling, true, now - since) == PipeSettle::Hold {
+            return false;
+        }
+        self.pipes_settling = false;
+        true
+    }
 }
 
 /// Build the target, its camera and the shared quad once, at startup.
@@ -160,13 +202,14 @@ pub(super) fn setup_composite(
         materials: bevy::platform::collections::HashMap::default(),
         pool: Vec::new(),
         last_tiles: Vec::new(),
-        dirty_frames: 0,
+        wake: Wake::default(),
     });
 }
 
 /// Draw [`MinimapComposite`] on the composite camera: one pooled entity per tile, the shared quad
 /// under a Transform with its texture's cached material. The offscreen camera sleeps once the
-/// current tile layout has rendered, avoiding a redundant `Core2d` pass on stationary frames.
+/// current tile layout has rendered ([`Wake`]), avoiding a redundant `Core2d` pass on stationary
+/// frames.
 pub(super) fn drive_composite(
     mut composite: ResMut<MinimapComposite>,
     rig: Option<ResMut<CompositeRig>>,
@@ -181,6 +224,8 @@ pub(super) fn drive_composite(
         ),
     >,
     mut image_events: MessageReader<AssetEvent<Image>>,
+    pipes: Res<crate::runtime::pipe_warm::PipeWatch>,
+    time: Res<Time<bevy::time::Real>>,
 ) {
     let Some(mut rig) = rig else { return };
     if !composite.active {
@@ -196,7 +241,7 @@ pub(super) fn drive_composite(
         // Each material holds its tile texture strongly: outdoors, the last building's go.
         rig.materials.clear();
         rig.last_tiles.clear();
-        rig.dirty_frames = 0;
+        rig.wake = Wake::default();
         image_events.clear();
         return;
     }
@@ -263,19 +308,68 @@ pub(super) fn drive_composite(
         for e in rig.pool.drain(used..) {
             commands.entity(e).despawn();
         }
-        rig.dirty_frames = 2;
-    } else if tile_image_updated {
-        rig.dirty_frames = rig.dirty_frames.max(2);
+    }
+    if layout_changed || tile_image_updated {
+        rig.wake.changed();
     }
 
-    let want_active = rig.dirty_frames > 0;
-    if rig.dirty_frames > 0 {
-        rig.dirty_frames -= 1;
-    }
+    let want_active = rig.wake.step(pipes.compiling(), time.elapsed_secs_f64());
     if let Ok(mut cam) = cameras.get_mut(rig.camera) {
         if cam.is_active != want_active {
             cam.is_active = want_active;
         }
     }
     composite.tiles.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Wake, SETTLE_FRAMES};
+
+    /// The frames of `compiling` in which the camera draws, 0.1 s apart from `start`.
+    fn draws(wake: &mut Wake, start: f64, compiling: &[bool]) -> Vec<bool> {
+        let step = |(i, &c): (usize, &bool)| wake.step(c, start + i as f64 * 0.1);
+        compiling.iter().enumerate().map(step).collect()
+    }
+
+    /// A login draws the tiles while the pipelines still build: the camera draws once more when
+    /// they are done, and then sleeps.
+    #[test]
+    fn a_layout_drawn_while_pipelines_build_draws_again_when_they_are_done() {
+        let mut wake = Wake::default();
+        assert_eq!(draws(&mut wake, 0.0, &[true, false]), [false, false]);
+        wake.changed();
+        assert_eq!(
+            draws(
+                &mut wake,
+                1.0,
+                &[true, true, true, true, false, false, true]
+            ),
+            [true, true, false, false, true, false, false]
+        );
+    }
+
+    /// With every pipeline built, a change draws its frames and the one after.
+    #[test]
+    fn a_settled_change_draws_one_frame_past_its_window() {
+        let mut wake = Wake::default();
+        wake.changed();
+        let drawn = draws(&mut wake, 0.0, &[false; 6]);
+        assert_eq!(
+            drawn.iter().filter(|d| **d).count(),
+            usize::from(SETTLE_FRAMES) + 1
+        );
+        assert!(!drawn[5]);
+    }
+
+    /// A pipeline that never finishes does not hold the last draw for good.
+    #[test]
+    fn a_pipeline_that_never_finishes_releases_the_last_draw() {
+        let mut wake = Wake::default();
+        wake.changed();
+        assert_eq!(draws(&mut wake, 0.0, &[true; 3]), [true, true, false]);
+        assert!(!wake.step(true, 10.0));
+        assert!(wake.step(true, 60.0));
+        assert!(!wake.step(true, 61.0));
+    }
 }

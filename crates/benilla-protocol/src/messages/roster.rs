@@ -80,6 +80,8 @@ pub struct Character {
     pub flags: u32,
     /// The paid-service flags: `0x1` customize, `0x10000` faction change, `0x100000` race change.
     pub customize_flags: u32,
+    /// The first-login byte (`0x464db1`): nonzero skips the world entry's tip.
+    pub first_login: u8,
     /// Equipment order: head, neck, shoulders, shirt, chest, waist, legs, feet, wrists, hands,
     /// finger x2, trinket x2, back, main hand, off hand, ranged, tabard.
     pub equipment: [CharEnumItem; 19],
@@ -113,7 +115,7 @@ impl Character {
         let _guild_id = read_u32_le(r)?;
         let flags = read_u32_le(r)?;
         let customize_flags = read_u32_le(r)?;
-        let _first_login = read_u8(r)?;
+        let first_login = read_u8(r)?;
         let pet_display_id = read_u32_le(r)?;
         let pet_level = read_u32_le(r)?;
         let pet_family = read_u32_le(r)?;
@@ -143,6 +145,7 @@ impl Character {
             position,
             flags,
             customize_flags,
+            first_login,
             equipment,
             bags,
             pet_display_id,
@@ -155,6 +158,26 @@ impl Character {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first-login byte sits between the customize flags and the pet triple.
+    #[test]
+    fn enum_retains_the_first_login_byte() {
+        let mut b = Vec::new();
+        b.extend_from_slice(&7u64.to_le_bytes());
+        b.extend_from_slice(b"Name\0");
+        b.extend_from_slice(&[1, 1, 0, 2, 3, 4, 5, 6, 1]);
+        b.extend_from_slice(&[0; 8 + 12 + 12]); // zone, map, position, guild and flags
+        let first_login = b.len();
+        b.push(0);
+        b.extend_from_slice(&42u32.to_le_bytes()); // pet display
+        b.extend_from_slice(&[0; 8 + 23 * 9]); // pet level, family, equipment and bags
+        for byte in [0, 1, 0x80] {
+            b[first_login] = byte;
+            let c = Character::read(&mut b.as_slice()).expect("one entry");
+            assert_eq!(c.first_login, byte);
+            assert_eq!(c.pet_display_id, 42);
+        }
+    }
 
     /// A roster entry's 23 slots each read `(u32 display, u8 inventoryType, u32 enchantVisual)`
     /// (`0x464def`), the bags after the 19 equipment slots.

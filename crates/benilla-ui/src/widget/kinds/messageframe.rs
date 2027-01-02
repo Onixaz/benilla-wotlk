@@ -68,7 +68,7 @@ pub struct ScrollingMessageState {
     /// (`0x9699c0`), what an uninteractable chat window sets.
     pub hyperlinks_enabled: bool,
     /// The ring slot of the newest line (`+0x2c4`), -1 from the constructor and after a clear: a
-    /// line added at the bottom steps it, a back-filled one leaves it.
+    /// line added at the bottom steps it, a back-filled one leaves it but sets -1 to 0.
     pub head: i64,
     /// `SetInsertMode`, `+0x344`, BOTTOM from the constructor: which edge the newest line hangs
     /// off.
@@ -99,9 +99,11 @@ impl Default for ScrollingMessageState {
     }
 }
 
-/// A `0..1` colour component as a byte, rounded half up as `AddMessage` does.
+/// A colour component as a byte, rounded half up as `AddMessage` does: the colour read's clamp
+/// (NaN 1) and its packer (`0x48bd20`).
 pub fn quantize_u8(x: f32) -> u8 {
-    (x.clamp(0.0, 1.0) * 255.0 + 0.5).trunc() as u8
+    use crate::script::binding_abi::{clamp_channel, colour_byte};
+    colour_byte(clamp_channel(f64::from(x)))
 }
 
 impl ScrollingMessageState {
@@ -164,9 +166,13 @@ impl ScrollingMessageState {
 
     /// `AddMessage` with `backFill` (`0x96a9f0`): the line goes into the ring slot before the
     /// oldest line and the head stays, so the view does not move; on a full ring that slot is the
-    /// oldest line's, which the new line overwrites.
+    /// oldest line's, which the new line overwrites. Into an empty ring the line takes slot 0,
+    /// which becomes the newest slot (`0x96aa38`).
     pub fn add_back_fill(&mut self, text: String, r: f32, g: f32, b: f32, tags: LineTags) {
         let line = self.new_line(text, r, g, b, tags);
+        if self.head == -1 {
+            self.head = 0;
+        }
         if self.lines.len() >= self.max_lines {
             if let Some(oldest) = self.lines.front_mut() {
                 *oldest = line;
@@ -315,13 +321,23 @@ impl ScrollingMessageState {
         self.reset_all_fade_times(viewport_rows);
     }
 
-    /// `SetScrollOffset(offset)` (`0x973470` → `0x96a970`): `offset` lines back from the newest,
-    /// clamped to the ring, then re-arm; an empty frame ignores it.
-    pub fn set_scroll_offset(&mut self, offset: i64, viewport_rows: usize) {
-        if self.lines.is_empty() {
+    /// `SetScrollOffset(offset)` (`0x973470` → `0x96a970`), then re-arm; a frame with no lines or
+    /// no newest slot ignores it. The reference moves its cursor to the slot
+    /// `(count - offset + head) % count`, in 32-bit sums with the remainder taking the dividend's
+    /// sign, and to slot 0 for a remainder not above 0; its scroll is then
+    /// `(count - cursor + head) % count` (`0x9690c0`). So the offset wraps modulo the line count
+    /// rather than stopping at the oldest line, and a negative one counts from the oldest.
+    pub fn set_scroll_offset(&mut self, offset: i32, viewport_rows: usize) {
+        let Ok(count) = i32::try_from(self.lines.len()) else {
+            return;
+        };
+        if count == 0 || self.head == -1 {
             return;
         }
-        self.scroll_offset = usize::try_from(offset).unwrap_or(0).min(self.max_scroll());
+        // `head` is below `max_lines`, itself a 32-bit count in the reference.
+        let head = self.head as i32;
+        let cursor = (count.wrapping_sub(offset).wrapping_add(head) % count).max(0);
+        self.scroll_offset = ((count - cursor + head) % count) as usize;
         self.reset_all_fade_times(viewport_rows);
     }
 

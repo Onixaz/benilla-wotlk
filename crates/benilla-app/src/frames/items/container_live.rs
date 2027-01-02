@@ -75,7 +75,7 @@ pub(crate) enum BagRead {
     Held,
 }
 
-/// A bag's shape: its name, size, family and the item guid in each slot.
+/// A bag's shape: its item's name, size, family and the item guid in each slot.
 struct Layout {
     name: Option<String>,
     num_slots: u32,
@@ -134,30 +134,20 @@ impl ContainerLive<'_, '_> {
         bag: i64,
         read: BagRead,
     ) -> Option<Layout> {
-        let flat = |name: Option<&str>, n: u8, f: &dyn Fn(u8) -> Option<u64>| Layout {
-            name: name.map(str::to_string),
+        let flat = |n: u8, f: &dyn Fn(u8) -> Option<u64>| Layout {
+            name: None,
             num_slots: u32::from(n),
             bag_family: 0,
             guids: (0..n).map(|i| f(i).unwrap_or(0)).collect(),
         };
         let bag_guid = match bag {
-            0 => {
-                return Some(flat(Some("Backpack"), PACK_SLOTS, &|i| {
-                    fields.player_pack_slot(i)
-                }))
-            }
-            BANK_CONTAINER => {
-                return Some(flat(Some("Bank"), BANK_SLOTS, &|i| {
-                    fields.player_bank_slot(i)
-                }))
-            }
+            0 => return Some(flat(PACK_SLOTS, &|i| fields.player_pack_slot(i))),
+            BANK_CONTAINER => return Some(flat(BANK_SLOTS, &|i| fields.player_bank_slot(i))),
             KEYRING_CONTAINER => {
-                return Some(flat(Some("Keyring"), KEYRING_SLOTS, &|i| {
-                    fields.player_keyring_slot(i)
-                }))
+                return Some(flat(KEYRING_SLOTS, &|i| fields.player_keyring_slot(i)))
             }
             TOKEN_CONTAINER => {
-                return Some(flat(None, CURRENCY_TOKEN_SLOTS, &|i| {
+                return Some(flat(CURRENCY_TOKEN_SLOTS, &|i| {
                     fields.player_currency_token_slot(i)
                 }))
             }

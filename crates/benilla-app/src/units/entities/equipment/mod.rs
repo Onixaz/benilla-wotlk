@@ -658,7 +658,7 @@ mod item_display_tests {
         };
         let mut cvars = crate::runtime::cvars::Cvars::default();
         for (level, want) in [("0", "SECOND"), ("1", "SECOND"), ("2", "FIRST")] {
-            cvars.set("violenceLevel", level);
+            cvars.set_for_test("violenceLevel", level);
             let low = crate::units::creature_anim::spell_visual::is_low_violence(&cvars);
             assert_eq!(art(Some(&both), low), want, "violence {level}");
             assert_eq!(art(Some(&first_only), low), "FIRST");

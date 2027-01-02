@@ -18,8 +18,8 @@ use crate::player::move_queue::MoveEvent;
 use benilla_session::net::MoveKind;
 
 /// A Wintergrasp Demolisher (`Vehicle.dbc` 106).
-const DEMOLISHER: u64 = 0xF150_0000_0000_0106;
-const DEMOLISHER_ID: u32 = 106;
+pub(super) const DEMOLISHER: u64 = 0xF150_0000_0000_0106;
+pub(super) const DEMOLISHER_ID: u32 = 106;
 /// The Traveler's Tundra Mammoth (`Vehicle.dbc` 312), a player's own vehicle.
 const MAMMOTH_ID: u32 = 312;
 /// A party member.
@@ -49,7 +49,7 @@ const SEAT_VERBS: &[&str] = &[
 const AIM_VERBS: &[&str] = &["aimadj", "poweradj", "aimang"];
 
 /// A creature at our feet holding vehicle `id`, charmed by `charmer`.
-fn vehicle_create(guid: u64, id: u32, charmer: u64) -> SessionEvent {
+pub(super) fn vehicle_create(guid: u64, id: u32, charmer: u64) -> SessionEvent {
     SessionEvent::ObjectCreate {
         guid,
         kind: EntityKind::Unit,
@@ -196,7 +196,7 @@ fn entity(rig: &Rig, guid: u64) -> Entity {
 
 /// `guid`'s movement transport becomes seat `seat` of `vehicle`, or nothing, as a transport change
 /// with no server move lands; then `frames` frames.
-fn ride(rig: &mut Rig, guid: u64, on: Option<(u64, i8)>, frames: usize) -> Vec<Seen> {
+pub(super) fn ride(rig: &mut Rig, guid: u64, on: Option<(u64, i8)>, frames: usize) -> Vec<Seen> {
     let e = entity(rig, guid);
     rig.take();
     match on {
@@ -1574,7 +1574,7 @@ fn snapshot_input_queue(mut snap: ResMut<InputQueue>, player: Res<crate::player:
 fn cam_pitch(rig: &mut Rig) -> f32 {
     let world = rig.app.world_mut();
     let mut q = world.query_filtered::<&crate::player::FlyCam, With<Camera>>();
-    q.single(world).expect("the camera").pitch_for_test()
+    q.single(world).expect("the camera").pitch()
 }
 
 /// Each relative move sets the mover's pitch at its own clock read (`0x5fbb94` in the suppressed

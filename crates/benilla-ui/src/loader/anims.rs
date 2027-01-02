@@ -108,6 +108,8 @@ impl Loader<'_> {
         let mut warnings = Vec::new();
         {
             let mut model = crate::script::model_mut_of(lua);
+            let offset = |k: &str| num(k).unwrap_or(0.0) as f32;
+            let offset = anim::kept_offset(&model, offset("offsetX"), offset("offsetY"));
             let Some(a) = model.anims.anims.get_mut(&aid) else {
                 return;
             };
@@ -129,17 +131,15 @@ impl Loader<'_> {
                     None => warnings.push(format!("{dbg}: Invalid smoothing value: {s}")),
                 }
             }
-            if let Some(v) = node
-                .attr("order")
-                .and_then(|v| v.trim().parse::<i32>().ok())
-            {
+            // The warning quotes the attribute as written (`0x49ba89`).
+            if let (Some(v), Some(text)) = (super::int_attr(node, "order"), node.attr("order")) {
                 let order = v - 1;
                 if !(0..=99).contains(&order) {
                     warnings.push(format!(
-                        "{dbg}: Invalid order value: {v}. Order must be between 1 and 100."
+                        "{dbg}: Invalid order value: {text}. Order must be between 1 and 100."
                     ));
                 }
-                a.order = order.clamp(0, 99);
+                a.order = order.clamp(0, 99) as i32;
             }
             a.kind = match a.kind {
                 Kind::Alpha(_) => {
@@ -149,28 +149,28 @@ impl Loader<'_> {
                     }
                     Kind::Alpha((v.clamp(-1.0, 1.0) * 255.0) as i16)
                 }
-                Kind::Translation(..) => {
-                    let (x, y) = (
-                        num("offsetX").unwrap_or(0.0) as f32,
-                        num("offsetY").unwrap_or(0.0) as f32,
-                    );
-                    if y * y + x * x <= 0.000_000_24 {
-                        Kind::Translation(0.0, 0.0)
-                    } else {
-                        Kind::Translation(x, y)
-                    }
-                }
+                Kind::Translation(..) => Kind::Translation(offset.0, offset.1),
                 Kind::Rotation(_, o) => {
                     let r = num("radians")
                         .or_else(|| num("degrees").map(f64::to_radians))
                         .unwrap_or(0.0);
                     Kind::Rotation(r as f32, origin(node).unwrap_or(o))
                 }
-                Kind::Scale(..) => Kind::Scale(
-                    num("scaleX").unwrap_or(1.0) as f32,
-                    num("scaleY").unwrap_or(1.0) as f32,
-                    origin(node).unwrap_or_default(),
-                ),
+                Kind::Scale(..) => {
+                    // `0x49bd20`: an absent factor reads 0, and the floor holds for both.
+                    let mut factor = |key: &str| {
+                        let v = num(key).unwrap_or(0.0) as f32;
+                        // The warning quotes the attribute as written (`0x49bd90`).
+                        if let Some(text) = node.attr(key).filter(|t| !t.is_empty() && v < 0.001) {
+                            warnings.push(format!(
+                                "{dbg}: Invalid {key} value: {text}. Value must be at least 0.001."
+                            ));
+                        }
+                        anim::scale_factor(v)
+                    };
+                    let (x, y) = (factor("scaleX"), factor("scaleY"));
+                    Kind::Scale(x, y, origin(node).unwrap_or_default())
+                }
                 k => k,
             };
         }

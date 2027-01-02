@@ -2499,7 +2499,7 @@ fn pose_pane_root(
 
 /// What one frame owes a booth's pipeline settle ([`Booth::pipes_settling`]).
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
-enum PipeSettle {
+pub(crate) enum PipeSettle {
     /// Variants are still building, and dropping draws: keep the camera awake.
     Hold,
     /// Drained: spend the settle on one final rendered frame.
@@ -2512,7 +2512,7 @@ enum PipeSettle {
 
 /// A bake's variants are queued by the render world a frame after the spawn and counted a frame
 /// later, so `Spend` waits for the [`BOOTH_SETTLE_FRAMES`] window to drain.
-fn pipe_settle(compiling: bool, wake_drained: bool, held_for: f64) -> PipeSettle {
+pub(crate) fn pipe_settle(compiling: bool, wake_drained: bool, held_for: f64) -> PipeSettle {
     if held_for > PIPELINE_SETTLING_SECS {
         PipeSettle::Expired
     } else if compiling {

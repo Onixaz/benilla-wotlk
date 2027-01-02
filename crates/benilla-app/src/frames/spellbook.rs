@@ -349,17 +349,17 @@ fn build_book(
         by_line.entry(tab).or_default().push(spell_id);
     }
 
-    // General first with its fixed name and icon, then by `SkillLine.dbc` name; an unresolved
-    // line reads "General" with no icon.
+    // General first with its fixed icon, then by `SkillLine.dbc` name. Its name is left empty for
+    // `GetSpellTabInfo` to read `GENERAL_SPELLS` at the call; an unresolved line has neither.
     let mut lines: Vec<(u32, String, Option<String>, Vec<u32>)> = by_line
         .into_iter()
         .map(|(line_id, spell_ids)| {
             let (name, texture) = if line_id == NO_LINE {
-                ("General".to_string(), Some(GENERAL_TAB_ICON.to_string()))
+                (String::new(), Some(GENERAL_TAB_ICON.to_string()))
             } else {
                 match skill_lines.and_then(|c| c.line(line_id)) {
                     Some(info) => (info.name.clone(), info.icon.clone()),
-                    None => ("General".to_string(), None),
+                    None => (String::new(), None),
                 }
             };
             (line_id, name, texture, spell_ids)
@@ -635,7 +635,7 @@ mod tests {
         assert_eq!(book.unlisted[0].name, "Brown Horse");
     }
 
-    /// Shown spells sort name then rank, and General takes the fixed name and icon.
+    /// Shown spells sort name then rank, and General takes the fixed icon.
     #[test]
     fn build_book_gates_hidden_spells_and_pins_general() {
         let mut map = HashMap::new();
@@ -659,7 +659,7 @@ mod tests {
         .0;
 
         assert_eq!(book.tabs.len(), 1);
-        assert_eq!(book.tabs[0].name, "General");
+        assert_eq!(book.tabs[0].name, "", "read at the call");
         assert_eq!(book.tabs[0].texture.as_deref(), Some(GENERAL_TAB_ICON));
         assert_eq!(book.tabs[0].num_spells, 3);
         let order: Vec<(&str, Option<&str>)> = book
@@ -675,6 +675,55 @@ mod tests {
                 ("Fireball", Some("Rank 2")),
             ]
         );
+    }
+
+    /// The first tab's name is `GENERAL_SPELLS` as the VM holds it at the call (`0x53bef1`), `""`
+    /// when it holds none.
+    #[test]
+    fn the_general_tab_reads_general_spells_at_the_call() {
+        let mut map = HashMap::new();
+        map.insert(133, spell("Fireball", Some("Rank 1"), 0));
+        let (book, _) = build_book(
+            &[133].into_iter().collect(),
+            &SpellCatalog::from_displays(map),
+            &SummonPropertiesCatalog::default(),
+            None,
+            1,
+            1,
+        );
+        let mut script = benilla_ui::script::UiScript::new().unwrap();
+        script.set_spellbook(book);
+        let name = |chunk: &str| {
+            script.run(chunk).unwrap();
+            script
+                .eval::<String>("return (GetSpellTabInfo(1))")
+                .unwrap()
+        };
+        assert_eq!(name("GENERAL_SPELLS = 'Allgemein'"), "Allgemein");
+        assert_eq!(name("GENERAL_SPELLS = 'Divers'"), "Divers");
+        assert_eq!(name("GENERAL_SPELLS = nil"), "");
+    }
+
+    /// A tab whose skill line the table lacks answers nil for its name and its icon (`0x53bf69`).
+    #[test]
+    fn a_tab_of_an_unknown_line_has_neither_name_nor_icon() {
+        let mut script = benilla_ui::script::UiScript::new().unwrap();
+        script.set_spellbook(SpellBookState {
+            tabs: vec![SpellTabView {
+                name: String::new(),
+                texture: None,
+                offset: 0,
+                num_spells: 0,
+            }],
+            ..Default::default()
+        });
+        script.run("GENERAL_SPELLS = 'General'").unwrap();
+        assert!(script
+            .eval::<bool>(
+                "local name, icon, offset = GetSpellTabInfo(1) \
+                 return name == nil and icon == nil and offset == 0"
+            )
+            .unwrap());
     }
 
     /// Keyed on `Effect[0] == SPELL_EFFECT_ATTACK`, not the id: the resolved face stands in for the

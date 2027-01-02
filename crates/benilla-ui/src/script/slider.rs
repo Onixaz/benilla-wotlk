@@ -5,7 +5,6 @@
 //! between the stock scrollbar's `OnValueChanged` and its ScrollFrame's `OnVerticalScroll`. The
 //! methods exist only on Slider frames, as in the client's per-class method sets.
 
-use crate::script::binding_abi::as_f32;
 use crate::script::event::fire_value_changed;
 use mlua::{Lua, Table, Value};
 
@@ -243,15 +242,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     // A solid thumb and a path share one slot; each clears the other.
                     Value::Number(_) | Value::Integer(_) => {
                         data.texture = None;
-                        data.fill = Some([
-                            as_f32(&a1),
-                            as_f32(&a2),
-                            as_f32(&a3),
-                            match &a4 {
-                                Value::Nil => 1.0,
-                                v => as_f32(v),
-                            },
-                        ]);
+                        data.fill = Some(crate::script::binding_abi::colour_rgba(
+                            lua, &a1, &a2, &a3, &a4,
+                        ));
                     }
                     _ => {}
                 }

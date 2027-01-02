@@ -116,6 +116,16 @@ pub(crate) fn send_auto_equip(
     true
 }
 
+/// The lock of an item whose packet is already out, as `UseContainerItem`'s sale and bank legs lock it (`0x513740`).
+fn lock_sent(ui: &mut UiEvents, objects: &Objects, guid: u64) {
+    let lock = LockStep {
+        guid,
+        locked: true,
+        args: super::watch::lock_args(objects, guid),
+    };
+    ui.world(move |w| super::watch::lock_now(w, lock));
+}
+
 /// A bag verb's request inside the Lua call that made it, each at its own step: its raises fire
 /// with the `World` lent before the call goes on, so the line after it, and every listener the
 /// call raises, sees the packet sent and the item locked.
@@ -502,6 +512,8 @@ impl ScriptItemUse<'_, '_> {
                         item_guid: guid,
                         count: 0,
                     });
+                    // `0x5d8898`, after the send (`0x5d8891`).
+                    lock_sent(ui, &ladder.objects, guid);
                 }
                 None => debug!("ui_items: sell on empty slot (bag {bag} slot {slot}) — ignored"),
             }
@@ -521,6 +533,10 @@ impl ScriptItemUse<'_, '_> {
                 || (benilla_ui::frames::items::BANK_BAG_ID_FIRST
                     ..=benilla_ui::frames::items::BANK_BAG_ID_LAST)
                     .contains(&bag);
+            let item_guid = self_q
+                .iter()
+                .next()
+                .and_then(|store| slot_guid(&store.0, bag, slot0.unwrap_or(0), &ladder.objects));
             if withdrawing {
                 debug!("ui_items: withdraw (lua bag {bag} → wire {bag_index}/{wire_slot})");
                 let _ = ladder.commands.0.send(ClientCommand::AutoStoreBankItem {
@@ -533,6 +549,10 @@ impl ScriptItemUse<'_, '_> {
                     bag: bag_index,
                     slot: wire_slot,
                 });
+            }
+            // Either leg locks after its send (`0x5d8869`).
+            if let Some(guid) = item_guid {
+                lock_sent(ui, &ladder.objects, guid);
             }
             return;
         }
@@ -1132,6 +1152,10 @@ fn run_container_clicks(world: &mut World) {
     else {
         return;
     };
+    // The vendor the bag click sells to (`0xbfa3e8`).
+    let vendor = world
+        .get_resource::<crate::frames::merchant::MerchantOpen>()
+        .and_then(|m| m.vendor);
     crate::frames::lua_api::calls::in_call_order(&mut script, |_, call| {
         crate::ui_host::script::safe_world::lend(world, |_| {
             crate::ui_host::script::safe_world::with_world(|world| match call {
@@ -1139,12 +1163,12 @@ fn run_container_clicks(world: &mut World) {
                     crate::ui_host::script_calls::in_call_step(world, |world| {
                         world
                             .run_system_once_with(
-                                |In((bag, slot)): In<(i64, u32)>,
+                                |In((bag, slot, vendor)): In<(i64, u32, Option<u64>)>,
                                  mut ui: ResMut<UiEvents>,
                                  mut items: ScriptItemUse| {
-                                    items.use_container_item(&mut ui, bag, slot, None);
+                                    items.use_container_item(&mut ui, bag, slot, vendor);
                                 },
-                                (bag, slot),
+                                (bag, slot, vendor),
                             )
                             .expect("the use runs");
                     });
@@ -3127,6 +3151,110 @@ mod bind_confirm_tests {
                 slot: 23
             })
         ));
+    }
+
+    /// Right-clicks the item at player slot `at`, Lua (`bag`, `slot`), twice before any answer, with
+    /// a vendor or a banker open. Answers the sends, each lock edge's place with the count of sends
+    /// its listener saw, and whether the item ends locked.
+    fn right_click_twice(
+        (vendor, banker): (Option<u64>, Option<u64>),
+        at: u8,
+        (bag, slot): (i64, u32),
+    ) -> (Vec<String>, Vec<String>, bool) {
+        let (mut app, rx) = bag_click_world(crate::items::test_template("Hearthstone"), 80);
+        app.insert_resource(benilla_session::net::SelfGuid(Some(0x42)))
+            .init_resource::<crate::units::names::NameCache>();
+        let world = app.world_mut();
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(world)
+            .unwrap();
+        let field = benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD + 2 * u16::from(at);
+        world.get_mut::<ObjectStore>(me).unwrap().0 = ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x8),
+            (field, AXE_GUID as u32),
+            (field + 1, (AXE_GUID >> 32) as u32),
+        ]);
+        world
+            .resource_mut::<benilla_session::net::GuidIndex>()
+            .0
+            .insert(0x42, me);
+        world
+            .resource_mut::<crate::frames::merchant::MerchantOpen>()
+            .vendor = vendor;
+        world
+            .non_send_resource_mut::<crate::frames::bank::BankOpen>()
+            .banker = banker;
+        world.insert_non_send_resource(UiScript::new().unwrap());
+        let sends = rx.clone();
+        crate::ui_host::script::live::with_live_world(world, |script| {
+            let lua = script.lua();
+            let sent = lua.create_function(move |_, ()| Ok(sends.len())).unwrap();
+            lua.globals().set("Sent", sent).unwrap();
+            script
+                .run(
+                    r#"Edges = {}
+                       local f = CreateFrame("Frame")
+                       f:RegisterEvent("ITEM_LOCK_CHANGED")
+                       f:SetScript("OnEvent", function(_, _, bag, slot)
+                           Edges[#Edges + 1] = bag .. "/" .. slot .. " after " .. Sent()
+                       end)"#,
+                )
+                .unwrap();
+        });
+        // Each click is its own call, so the second reads the first one's lock (`0x5d870c`).
+        for _ in 0..2 {
+            crate::ui_host::script::live::with_live_world(world, |script| {
+                script
+                    .run(&format!("UseContainerItem({bag}, {slot})"))
+                    .unwrap();
+            });
+            run_container_clicks(world);
+        }
+        let edges = world
+            .non_send_resource::<UiScript>()
+            .eval::<Vec<String>>("return Edges")
+            .unwrap();
+        let locked = world.resource::<PendingItemOps>().is_locked(AXE_GUID);
+        let sent = rx.try_iter().map(|c| format!("{c:?}")).collect();
+        (sent, edges, locked)
+    }
+
+    /// A right-click sale locks the item once the sale is out (`0x5d8891`, `0x5d8898`), and the
+    /// locked item ends the next click (`0x5d870c`).
+    #[test]
+    fn a_right_click_sale_locks_the_item_after_the_send() {
+        let (sent, edges, locked) = right_click_twice((Some(0x7), None), 23, (0, 1));
+        assert!(locked, "the sold item is locked");
+        assert_eq!(
+            edges,
+            ["0/1 after 1"],
+            "one lock edge, the sale already out"
+        );
+        assert_eq!(
+            sent,
+            [format!(
+                "SellItem {{ vendor: 7, item_guid: {AXE_GUID}, count: 0 }}"
+            )]
+        );
+    }
+
+    /// A deposit locks the item once it is out (`0x5d8857`, `0x5d8869`).
+    #[test]
+    fn a_right_click_deposit_locks_the_item_after_the_send() {
+        let (sent, edges, locked) = right_click_twice((None, Some(0x9)), 23, (0, 1));
+        assert!(locked, "the deposited item is locked");
+        assert_eq!(edges, ["0/1 after 1"]);
+        assert_eq!(sent, ["AutoBankItem { bag: 255, slot: 23 }"]);
+    }
+
+    /// A withdrawal locks the item once it is out (`0x5d882f`, `0x5d8869`).
+    #[test]
+    fn a_right_click_withdrawal_locks_the_item_after_the_send() {
+        let (sent, edges, locked) = right_click_twice((None, Some(0x9)), 39, (-1, 1));
+        assert!(locked, "the withdrawn item is locked");
+        assert_eq!(edges, ["-1/1 after 1"]);
+        assert_eq!(sent, ["AutoStoreBankItem { bag: 255, slot: 39 }"]);
     }
 
     /// A right-click on an equippable bracer with a trade in `trade`'s state: whether the axe is

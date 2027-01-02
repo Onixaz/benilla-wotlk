@@ -285,6 +285,9 @@ pub struct WorldLoadProgress {
     /// The tile under the view focus is furnished; false at startup and whenever a teleport lands
     /// on unloaded ground, same map or not, which is the loading screen's backstop trigger.
     pub focus_resident: bool,
+    /// The map the streamer is on, its index read, when its window wants nothing there: no tile and
+    /// no global WMO, so [`Self::total`] stays 0 with nothing on its way.
+    pub nothing_wanted_on: Option<u32>,
     /// The focus tile and its 8 neighbours are up with every placement they reference; consumers
     /// read [`Self::presentable`], which adds the backlogs.
     pub scene_ready: bool,
@@ -315,9 +318,10 @@ impl WorldLoadProgress {
         }
     }
 
-    /// Every wanted unit is resident; `total == 0` is a frame before the window, never done.
+    /// Every wanted unit is resident. A `total` of 0 is done only where the streamer says it wants
+    /// nothing ([`Self::nothing_wanted_on`]).
     pub fn is_ready(&self) -> bool {
-        self.total > 0 && self.ready >= self.total
+        self.nothing_wanted_on.is_some() || (self.total > 0 && self.ready >= self.total)
     }
 
     /// The scene term with its ground in and no merge or retained-pass backlog: what the loading
@@ -709,18 +713,17 @@ pub(crate) fn stream_terrain(
     }
 
     // A focus off the map's tile grid, usually one written in another map's coordinates, wants no
-    // tile, so `total == 0` and the loading cover can never clear. Warned once per focus tile;
-    // WMO-only maps author no tiles and are exempt.
-    if wdt_index.is_some() && !state.global_wmo && desired.is_empty() {
+    // tile. Warned once per focus tile; WMO-only maps author no tiles and are exempt.
+    let nothing_wanted = wdt_index.is_some() && !state.global_wmo && desired.is_empty();
+    if nothing_wanted {
         let focus_tile = window.focus_tile();
         if state.off_grid_reported != Some(focus_tile) {
             state.off_grid_reported = Some(focus_tile);
             let map_name = state.map_dir.clone().unwrap_or_default();
             warn!(
                 "terrain: view focus [{:.1}, {:.1}] is OFF map {map_name}'s tile grid (tile \
-                 {focus_tile:?}) — the window wants no tile the WDT authors, so nothing streams \
-                 and a loading cover cannot clear. A focus written in another map's coordinates \
-                 is the usual cause.",
+                 {focus_tile:?}) — the window wants no tile the WDT authors, so nothing streams. \
+                 A focus written in another map's coordinates is the usual cause.",
                 center[0], center[1],
             );
         }
@@ -916,6 +919,7 @@ pub(crate) fn stream_terrain(
     let was_paced = std::mem::replace(&mut state.was_paced, focus.paced);
     if let Some(p) = load_progress.as_mut() {
         p.focus_tile = Some((cx, cy));
+        p.nothing_wanted_on = nothing_wanted.then_some(map_id);
         // Judged from the desired set, so a desired tile not yet requested is not there; ground
         // the WDT never authors counts as resident, or the wait would never end.
         p.focus_resident = if desired.contains(&(cx, cy)) {
@@ -988,7 +992,8 @@ pub(crate) fn stream_terrain(
                 p.ready += usize::from(full);
                 p.scene_ready &= full;
             }
-            p.complete = p.scene_ready && p.is_ready();
+            // Never latched on an empty window: the next one with anything in it is counted.
+            p.complete = p.scene_ready && p.total > 0 && p.is_ready();
         }
         // Ground a body would find still loading; published every frame.
         p.facets_pending = usize::from(state.global_wmo && facets.building_pending())

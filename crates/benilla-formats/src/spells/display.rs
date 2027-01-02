@@ -629,23 +629,28 @@ impl SpellDisplay {
         self.effects[0] == SPELL_EFFECT_ATTACK
     }
 
-    /// The tooltip's cast/cooldown line gate (`0x6239ae`, `0x624432`-`0x624457`): passive, `Effect[0]` 47 or 78, or `Attributes & 0x20` with effect 53, 24, 157 or 59 in any slot; [`Self::passive`] must keep reading the attribute alone.
+    /// `Attributes & 0x20` with effect 53, 24, 157 or 59 in any slot (`0x6239ae`-`0x6239ec`).
+    pub fn is_recipe(&self) -> bool {
+        self.attributes & SPELL_ATTR_IS_TRADESKILL != 0
+            && self.effects.iter().any(|&e| {
+                matches!(
+                    e,
+                    SPELL_EFFECT_ENCHANT_ITEM
+                        | SPELL_EFFECT_CREATE_ITEM
+                        | SPELL_EFFECT_CREATE_ITEM_2
+                        | SPELL_EFFECT_CREATE_RANDOM_ITEM
+                )
+            })
+    }
+
+    /// The tooltip's cast/cooldown line gate (`0x624432`-`0x624457`): passive, `Effect[0]` 47 or 78, or a [`Self::is_recipe`] spell; [`Self::passive`] must keep reading the attribute alone.
     pub fn tooltip_omits_cast_line(&self) -> bool {
         self.passive
             || matches!(
                 self.effects[0],
                 SPELL_EFFECT_TRADE_SKILL | SPELL_EFFECT_ATTACK
             )
-            || (self.attributes & SPELL_ATTR_IS_TRADESKILL != 0
-                && self.effects.iter().any(|&e| {
-                    matches!(
-                        e,
-                        SPELL_EFFECT_ENCHANT_ITEM
-                            | SPELL_EFFECT_CREATE_ITEM
-                            | SPELL_EFFECT_CREATE_ITEM_2
-                            | SPELL_EFFECT_CREATE_RANDOM_ITEM
-                    )
-                }))
+            || self.is_recipe()
     }
 
     /// No tooltip range cell: tested before the range lookup, an on-next-swing spell or

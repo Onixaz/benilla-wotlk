@@ -97,17 +97,17 @@ fn pack(out: &mut Vec<u8>, src: &[u8]) {
 /// A token's name (`0x577dbf`-`0x577e2b`): a unit in view reads its own name, one out of view the
 /// player name cache's record with no query, and no guid or no record the global `missing`.
 fn token_name(world: &World, vm: &UiScript, guid: u64, missing: &str) -> String {
-    let entity = (guid != 0)
+    let in_view = (guid != 0)
         .then(|| world.get_resource::<benilla_session::net::GuidIndex>())
         .flatten()
-        .and_then(|i| i.0.get(&guid).copied());
-    let unit = entity.filter(|&e| {
-        world
-            .get::<benilla_session::net::ObjectStore>(e)
-            .is_some_and(benilla_session::net::ObjectStore::is_unit)
-    });
-    if let Some(unit) = unit {
-        return unit_name(world, vm, unit, guid, true);
+        .and_then(|i| i.0.get(&guid).copied())
+        .filter(|&e| {
+            world
+                .get::<benilla_session::net::ObjectStore>(e)
+                .is_some_and(benilla_session::net::ObjectStore::is_unit)
+        });
+    if let Some(unit) = in_view {
+        return unit_name(world, vm, unit, guid);
     }
     let names = world.get_resource::<crate::units::names::NameCache>();
     (guid != 0 && benilla_protocol::guid::is_player(guid))
@@ -117,78 +117,12 @@ fn token_name(world: &World, vm: &UiScript, guid: u64, missing: &str) -> String 
         .unwrap_or_else(|| combat_string(vm, missing))
 }
 
-/// A unit's name (`0x72a000`): with `follow`, the first aura in slot order whose applied effect is
-/// aura 279 names its caster instead (`0x72a043`-`0x72a0a9`), from the caster's object with no
-/// follow (`0x72a16c`) or, out of view, by guid (`0x72a18a`); else the unit's own name, asked on a
-/// miss, and meanwhile its text for a unit it cannot name (`0x72a24d`-`0x72a267`).
-fn unit_name(world: &World, vm: &UiScript, unit: Entity, guid: u64, follow: bool) -> String {
-    let spells = world.get_resource::<crate::frames::action::Spells>();
-    let caster = follow
-        .then(|| world.get::<crate::units::unit_auras::UnitAuras>(unit))
-        .flatten()
-        .and_then(|auras| {
-            image_caster(auras, |id| {
-                spells
-                    .and_then(|s| s.catalog.get(id))
-                    .map(|d| d.effect_apply_aura)
-            })
-        });
-    let names = world
-        .get_resource::<crate::units::names::NameCache>()
-        .zip(world.get_resource::<benilla_session::net::NetCommands>());
-    if let Some(caster) = caster {
-        let in_view = world
-            .get_resource::<benilla_session::net::GuidIndex>()
-            .and_then(|i| i.0.get(&caster).copied())
-            .filter(|&e| {
-                world
-                    .get::<benilla_session::net::ObjectStore>(e)
-                    .is_some_and(benilla_session::net::ObjectStore::is_unit)
-            });
-        if let Some(e) = in_view {
-            return unit_name(world, vm, e, caster, false);
-        }
-        // An out-of-view caster is named by guid (`0x72a18a` -> `0x74d750`): a player's name
-        // joined with its realm (`0x4fd220`), a gameobject's off its cache (`0x74d87e`), an empty
-        // name as none (`0x74d8e6`-`0x74d8ed`), and for none its own text (`0x74d8ef`-`0x74d90b`).
-        return names
-            .and_then(|(names, net)| {
-                crate::units::nameplates::OwnerName::by_guid(
-                    caster,
-                    names,
-                    world.get_resource::<crate::game_world::go_templates::GameObjectTemplates>(),
-                    net,
-                )
-                .text_or_none()
-            })
-            .unwrap_or_else(|| vm.unknown_object());
-    }
-    names
-        .and_then(|(names, net)| {
-            let store = world.get::<benilla_session::net::ObjectStore>(unit);
-            super::super::combat::object_name(guid, store, names, net)
-        })
-        .unwrap_or_else(|| vm.unknown_being())
+/// A token's unit in view, named by the unit name with `follow` on (`0x577dd5` -> `0x72a000`): an
+/// image-aura holder by its caster, one out of view by guid (`0x72a18a` -> `0x74d750`); else its
+/// own name, asked on a miss, and meanwhile the texts for a name it lacks off the calling VM.
+fn unit_name(world: &World, vm: &UiScript, unit: Entity, guid: u64) -> String {
+    crate::units::nameplates::world_unit_text_of(world, vm, unit, guid, true)
 }
-
-/// The caster of the first aura in slot order whose applied effect is aura 279; a spell with no
-/// record walks on (`0x72a087`-`0x72a0cc`).
-fn image_caster(
-    auras: &crate::units::unit_auras::UnitAuras,
-    effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
-) -> Option<u64> {
-    auras
-        .iter()
-        .find(|a| {
-            effect_auras(a.spell_id).is_some_and(|effects| {
-                (0..3).any(|i| effects[i] == AURA_INITIALIZE_IMAGES && a.flags & (1 << i) != 0)
-            })
-        })
-        .map(|a| a.caster)
-}
-
-/// `SPELL_AURA` 279, whose holder is named as the aura's caster (`0x72a092`).
-const AURA_INITIALIZE_IMAGES: u32 = 279;
 
 /// The global string `key` off the calling VM; "" when unset.
 fn combat_string(vm: &UiScript, key: &str) -> String {
@@ -339,10 +273,17 @@ mod tests {
         }
         let vm = UiScript::new().expect("VM");
         let names = |vm: &UiScript| {
-            (
-                unit_name(&world, vm, unit, UNIT, true),
-                unit_name(&world, vm, image, IMAGE, true),
-            )
+            let token = (
+                unit_name(&world, vm, unit, UNIT),
+                unit_name(&world, vm, image, IMAGE),
+            );
+            // The by-guid form the other callers read names each the same.
+            let by_guid = (
+                crate::units::nameplates::world_unit_text_in(&world, vm, UNIT, true),
+                crate::units::nameplates::world_unit_text_in(&world, vm, IMAGE, true),
+            );
+            assert_eq!(by_guid, token);
+            token
         };
         vm.run("UNKNOWNOBJECT = ''").unwrap();
         assert_eq!(
@@ -362,6 +303,7 @@ mod tests {
         use benilla_protocol::field::FIELD_OBJECT_TYPE;
         use benilla_protocol::guid;
         const IMAGE_SPELL: u32 = 58836;
+        const IMAGE: u64 = 0x32;
         const MAGE: u64 = 0x34;
         const EMPTY_ENTRY: u32 = 31217;
         const GO_ENTRY: u32 = 180_001;
@@ -410,7 +352,16 @@ mod tests {
                     crate::units::unit_auras::UnitAuras::of(caster, &[(0, IMAGE_SPELL, 0x1)]),
                 ))
                 .id();
-            unit_name(&world, &vm, image, 0x32, true)
+            world
+                .resource_mut::<benilla_session::net::GuidIndex>()
+                .0
+                .insert(IMAGE, image);
+            let token = unit_name(&world, &vm, image, IMAGE);
+            assert_eq!(
+                crate::units::nameplates::world_unit_text_in(&world, &vm, IMAGE, true),
+                token
+            );
+            token
         };
         assert_eq!(name_by(MAGE), "Khadgar-Dalaran");
         assert_eq!(name_by(go), "Ritual Brazier");
@@ -496,33 +447,6 @@ mod tests {
         );
         // The last draw under a quarter of the level wraps the line.
         assert_eq!(run("ok", &[0.1], false), "ok ...hic!");
-    }
-
-    /// The first aura in slot order with an applied aura-279 effect names its caster; an unapplied
-    /// effect bit, another aura or a spell with no record does not.
-    #[test]
-    fn the_image_caster_is_the_first_applied_279_in_slot_order() {
-        use crate::units::unit_auras::UnitAuras;
-        let effects = |id: u32| match id {
-            100 => Some([0, AURA_INITIALIZE_IMAGES, 0]),
-            101 => Some([AURA_INITIALIZE_IMAGES, 0, 0]),
-            200 => Some([AURA_INITIALIZE_IMAGES - 1, 0, 0]),
-            _ => None,
-        };
-        assert_eq!(
-            image_caster(&UnitAuras::of(7, &[(0, 100, 0x1)]), effects),
-            None
-        );
-        assert_eq!(
-            image_caster(&UnitAuras::of(7, &[(0, 200, 0x1)]), effects),
-            None
-        );
-        assert_eq!(
-            image_caster(&UnitAuras::of(9, &[(4, 100, 0x2)]), effects),
-            Some(9)
-        );
-        let ordered = UnitAuras::of_casters(&[(5, 101, 0x50), (2, 101, 0x20), (1, 300, 0x10)]);
-        assert_eq!(image_caster(&ordered, effects), Some(0x20));
     }
 
     /// The slur writes into 256 bytes, so a full line takes no `h` past 255.
