@@ -19,6 +19,7 @@
 
 use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_formats::SpellDisplay;
+use benilla_protocol::messages::ObjectType;
 use benilla_ui::script::CastAt;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -41,6 +42,12 @@ const TF_UNIT_ASSIST: u32 = 0x0100;
 const TF_CORPSE_ENEMY: u32 = 0x0200;
 pub(super) const TF_EXPLICIT_GATE: u32 = 0x0400;
 const TF_CORPSE_ALLY: u32 = 0x8000;
+/// `UNIT_FIELD_FLAGS & 0x100`, which the plain unit word refuses (`0x80bf9f`, hover `0x803c91`).
+const UNIT_FLAG_IMMUNE_TO_PC: u32 = 0x0000_0100;
+/// `AttributesEx3` and `AttributesEx5` bits, either of which lets the plain unit word take such a
+/// unit (`0x80bfae`, `0x80bfba`; hover `0x803ca1`, `0x803cad`).
+const ATTR_EX3_UNIT_IGNORES_IMMUNE: u32 = 0x1000_0000;
+const ATTR_EX5_UNIT_IGNORES_IMMUNE: u32 = 0x0020_0000;
 /// The corpse words, `0x8600`: the target bind's dead-unit gate lets a dead unit through for any of
 /// them.
 pub(super) const CORPSE_WORD_BITS: u32 = TF_CORPSE_ENEMY | TF_EXPLICIT_GATE | TF_CORPSE_ALLY;
@@ -680,12 +687,22 @@ pub(crate) fn cast_target_mask(def: &SpellDisplay) -> u32 {
 /// NPC itself) PvP-enabled. This keeps friendly ambient NPCs and critters unbindable. The enemy bit
 /// asks the attack check. The party bit needs the party test and then the assist check: the player,
 /// a member of his party, or a unit that answers to one. The raid bit needs the raid test and the
-/// assist check: the same, with the raid roster counting as well as the party slots. The corpse
-/// check is assistable with health 0 here.
-fn clear_satisfied_bits(word: u32, is_self: bool, rel: &TargetRelations) -> u32 {
+/// assist check: the same, with the raid roster counting as well as the party slots. The plain unit
+/// bit refuses a unit immune to players. A corpse bit takes only the dead: the ally one a player or
+/// a unit with a pet number that passes the assist check (`0x80c00a`-`0x80c03a`), the enemy one a
+/// player that fails it (`0x80c06f`-`0x80c096`).
+fn clear_satisfied_bits(
+    def: Option<&SpellDisplay>,
+    word: u32,
+    is_self: bool,
+    rel: &TargetRelations,
+) -> u32 {
     let mut word = word;
     let assist = rel.assistable(is_self);
-    let dead = rel.target_store.is_some_and(|s| !unit_alive(&s.0));
+    let fields = rel.target_store.map(|s| &s.0);
+    let dead = fields.is_some_and(|f| !unit_alive(f));
+    let player = fields.is_some_and(|f| f.object_type() == Some(ObjectType::Player));
+    let has_pet_number = fields.is_some_and(|f| f.unit_pet_number() != 0);
     if word & TF_UNIT_PARTY != 0 && assist && rel.in_party(is_self) {
         word &= !TF_UNIT_PARTY;
     }
@@ -698,26 +715,36 @@ fn clear_satisfied_bits(word: u32, is_self: bool, rel: &TargetRelations) -> u32 
     if word & TF_UNIT_ENEMY != 0 && rel.attackable(is_self) {
         word &= !TF_UNIT_ENEMY;
     }
-    // Bit 1 has no relation check: any unit binds. A dead unit's bind clears bit 10; the gate
-    // refuses a living unit under that word before it gets here.
-    if word & TF_UNIT != 0 {
+    // Bit 1 has no relation check. A dead unit's bind clears bit 10; the gate refuses a living
+    // unit under that word before it gets here.
+    let immune = fields.is_some_and(|f| f.unit_flags() & UNIT_FLAG_IMMUNE_TO_PC != 0)
+        && !def.is_some_and(|d| {
+            d.attributes_ex3 & ATTR_EX3_UNIT_IGNORES_IMMUNE != 0
+                || d.attributes_ex5 & ATTR_EX5_UNIT_IGNORES_IMMUNE != 0
+        });
+    if word & TF_UNIT != 0 && !immune {
         word &= !TF_UNIT;
     }
     if word & TF_EXPLICIT_GATE != 0 && dead {
         word &= !TF_EXPLICIT_GATE;
     }
-    if word & TF_CORPSE_ALLY != 0 && assist && dead {
+    if word & TF_CORPSE_ALLY != 0 && dead && (player || has_pet_number) && assist {
         word &= !TF_CORPSE_ALLY;
     }
-    if word & TF_CORPSE_ENEMY != 0 && !is_self && dead {
+    if word & TF_CORPSE_ENEMY != 0 && dead && player && !assist {
         word &= !TF_CORPSE_ENEMY;
     }
     word
 }
 
 /// Whether the unit arm's relation checks clear the whole standing word for this unit.
-fn unit_word_binds(word: u32, is_self: bool, rel: &TargetRelations) -> bool {
-    word & UNIT_BITS != 0 && clear_satisfied_bits(word, is_self, rel) == 0
+fn unit_word_binds(
+    def: Option<&SpellDisplay>,
+    word: u32,
+    is_self: bool,
+    rel: &TargetRelations,
+) -> bool {
+    word & UNIT_BITS != 0 && clear_satisfied_bits(def, word, is_self, rel) == 0
 }
 
 /// Whether the target bind's unit branch binds this unit under the standing word: the gates
@@ -730,7 +757,8 @@ pub(super) fn unit_binds(
     is_self: bool,
     rel: &TargetRelations,
 ) -> bool {
-    def.is_none_or(|def| bind_gates(def, word, is_self, rel)) && unit_word_binds(word, is_self, rel)
+    def.is_none_or(|def| bind_gates(def, word, is_self, rel))
+        && unit_word_binds(def, word, is_self, rel)
 }
 
 /// The wire target for casting `def`. An unknown spell sends the selection as is, or no target
@@ -945,7 +973,7 @@ mod tests {
         );
         let intellect = spell(0, 21);
         assert!(
-            !unit_word_binds(TF_UNIT_ASSIST, false, &rel),
+            !unit_word_binds(None, TF_UNIT_ASSIST, false, &rel),
             "the cursor's unit binder must reject the same neutral unit as the initial cast arm"
         );
         assert_eq!(
@@ -1010,11 +1038,11 @@ mod tests {
         };
 
         assert!(
-            !unit_word_binds(TF_UNIT_ASSIST, false, &rel(&quiet)),
+            !unit_word_binds(None, TF_UNIT_ASSIST, false, &rel(&quiet)),
             "a friendly ambient NPC is not assistable"
         );
         assert!(
-            unit_word_binds(TF_UNIT_ASSIST, false, &rel(&pvp)),
+            unit_word_binds(None, TF_UNIT_ASSIST, false, &rel(&pvp)),
             "the same friendly NPC becomes assistable with UNIT_FLAG_PVP"
         );
     }
@@ -1203,11 +1231,11 @@ mod tests {
         };
         for is_self in [false, true] {
             assert!(
-                unit_word_binds(0x402, is_self, &rel(&corpse)),
+                unit_word_binds(None, 0x402, is_self, &rel(&corpse)),
                 "a corpse, self {is_self}"
             );
             assert!(
-                !unit_word_binds(0x402, is_self, &rel(&live)),
+                !unit_word_binds(None, 0x402, is_self, &rel(&live)),
                 "a living unit keeps the bit, self {is_self}"
             );
         }
