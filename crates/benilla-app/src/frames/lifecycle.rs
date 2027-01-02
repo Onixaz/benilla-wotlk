@@ -1350,6 +1350,10 @@ pub(crate) fn shutdown_on_exit(world: &mut World) {
     };
     // The game's destroy: our player's destroy, then the UI shutdown (`0x406601`, `0x406641` -> `0x529163` -> `0x528f00`).
     crate::game_destroy::destroy_game_head(world);
+    // The active guid goes with the object manager, ahead of the UI shutdown (`0x406601` -> `0x4d6777`).
+    if let Some(mut guid) = world.get_resource_mut::<benilla_session::net::SelfGuid>() {
+        guid.0 = None;
+    }
     shutdown_head(world, ShutdownRoot::GameDestroy);
     crate::ui_host::script::safe_world::lend(world, |script| {
         shutdown_ui_state(script, identity.as_ref());
@@ -1741,8 +1745,9 @@ mod tests {
         );
         assert_eq!(forced(&world), None, "at a `/reload` too");
 
-        // The leave's gate passes the active player (`0x52d321`-`0x52d333`) and its summon
-        // (`0x52d33b`-`0x52d376`), so a focus on either is kept (`0x528e4e`).
+        // The leave's gate passes the active player by guid (`0x52d321`-`0x52d333`), so a focus on
+        // us is kept (`0x528e4e`); its summon is read off our object (`0x52d33b`-`0x52d353`), gone
+        // by now, so a focus on our pet clears.
         let worldport = |focus: u64| {
             let mut world = world_at();
             world.init_resource::<crate::frames::party::GroupState>();
@@ -1774,13 +1779,10 @@ mod tests {
             (seen(&world), focus)
         };
         let kept = format!("PLAYER_REGEN_ENABLED {leave_unfocused}");
-        assert_eq!(worldport(7), (kept.clone(), 7), "a focus on us is kept");
-        assert_eq!(worldport(0x55), (kept, 0x55), "a focus on our pet is kept");
-        assert_eq!(
-            worldport(9),
-            (format!("PLAYER_REGEN_ENABLED {leave}"), 0),
-            "a stranger's focus clears"
-        );
+        assert_eq!(worldport(7), (kept, 7), "a focus on us is kept");
+        let cleared = (format!("PLAYER_REGEN_ENABLED {leave}"), 0);
+        assert_eq!(worldport(0x55), cleared, "a focus on our pet clears");
+        assert_eq!(worldport(9), cleared, "a stranger's focus clears");
 
         // After the focus leg the leave zeroes the last-friend, last-enemy and last-target
         // memories whatever they name (`0x528e62`-`0x528e80`), a focus kept or not.
