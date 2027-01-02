@@ -422,6 +422,19 @@ pub fn item_count(
     total
 }
 
+/// The charges left on the carried copies of `entry`, at its template's first on-use block, 0 with
+/// none (`0x754d50`).
+pub fn item_type_charges(
+    store: &ObjectFields,
+    objects: &(impl ObjectLookup + ?Sized),
+    record: Option<&ItemInfo>,
+    entry: u32,
+) -> u32 {
+    record
+        .and_then(|t| t.spells.iter().find(|s| s.trigger == 0))
+        .map_or(0, |s| charges_left(store, objects, entry, s.index))
+}
+
 /// The charges left on the carried copies of `entry` (`0x754d50`, mask 0): each copy's on-use
 /// block `slot`'s charges, a spent count read as its magnitude.
 fn charges_left(

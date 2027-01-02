@@ -235,12 +235,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Nil,
                 ]));
             };
-            let texture =
-                Value::String(lua.create_string(row.texture.as_deref().unwrap_or(MISSING_ICON))?);
-            // The coin row's text: each denomination through its global string, newline-joined
-            // (`0x588430` -> `0x7e7d80`).
+            // The coin row's texture (`0x588380`) is nil for an amount below 0 read signed
+            // (`0x5883a5`-`0x5883a7`, pushed as nil at `0x84e356`), the ladder's icon otherwise.
+            let texture = if row.is_coin && (row.coins as i32) < 0 {
+                Value::Nil
+            } else {
+                Value::String(lua.create_string(row.texture.as_deref().unwrap_or(MISSING_ICON))?)
+            };
+            // The coin row's text (`0x588430`): the coin text newline-joined into the binding's
+            // 256 bytes (`0x5885dc`, `0x588466`), and "" for an amount that is not above 0 read
+            // signed (`0x588457`-`0x588459`).
             let item = if row.is_coin {
-                super::cursor::money::currency_text(lua, row.coins as i32, "\n")
+                let coins = row.coins as i32;
+                if coins > 0 {
+                    super::cursor::money::currency_text(lua, coins, "\n", 0x100)
+                } else {
+                    String::new()
+                }
             } else {
                 row.name.clone().unwrap_or_else(|| CACHE_MISS_NAME.into())
             };
@@ -512,6 +523,55 @@ mod tests {
                 }),
             ],
             fishing: false,
+        }
+    }
+
+    /// `0x5883a5`-`0x5883a7`: the coin row's texture is nil for an amount of 2^31 or more (below 0
+    /// read signed); below 2^31 it is the row's icon. Its other returns stay the row's.
+    #[test]
+    fn the_coin_rows_texture_reads_its_amount_signed() {
+        let mut s = UiScript::new().unwrap();
+        for (coins, want) in [
+            (0x8000_0000_u32, None),
+            (u32::MAX, None),
+            (0x7fff_ffff, Some("Interface\\Icons\\INV_Misc_Coin_01")),
+        ] {
+            let mut state = loot();
+            if let Some(Some(row)) = state.rows.first_mut() {
+                row.coins = coins;
+            }
+            s.set_loot(Some(state));
+            let (texture, quantity, quality, locked) = s
+                .eval::<(Option<String>, i64, i64, Option<i64>)>(
+                    "local t, _, n, q, l = GetLootSlotInfo(1) return t, n, q, l",
+                )
+                .unwrap();
+            assert_eq!(texture.as_deref(), want, "{coins:#x}");
+            assert_eq!((quantity, quality, locked), (1, 1, None), "{coins:#x}");
+        }
+    }
+
+    /// `0x588457`-`0x588459`: the coin row's text is "" for an amount not above 0 read signed;
+    /// below 2^31 it is the coin text.
+    #[test]
+    fn the_coin_rows_text_reads_its_amount_signed() {
+        let mut s = UiScript::new().unwrap();
+        s.run(r#"GOLD_AMOUNT = "%d Gold" SILVER_AMOUNT = "%d Silver" COPPER_AMOUNT = "%d Copper""#)
+            .unwrap();
+        for (coins, want) in [
+            (0x8000_0000, ""),
+            (u32::MAX, ""),
+            (0x7fff_ffff, "214748 Gold\n36 Silver\n47 Copper"),
+        ] {
+            let mut state = loot();
+            if let Some(Some(row)) = state.rows.first_mut() {
+                row.coins = coins;
+            }
+            s.set_loot(Some(state));
+            let item = s
+                .eval::<String>("local _, item = GetLootSlotInfo(1) return item")
+                .unwrap();
+            assert_eq!(item, want, "{coins:#x}");
         }
     }
 

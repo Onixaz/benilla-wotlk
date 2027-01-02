@@ -70,8 +70,10 @@ pub struct EditBoxState {
     /// `countInvisibleLetters` (bit 5): `maxLetters` and `GetNumLetters` count every character of
     /// the raw text, escapes included, instead of the visible letters.
     pub count_invisible_letters: bool,
-    /// `maxLetters` (`E+0x2c8`), 0 for unlimited.
-    pub max_letters: usize,
+    /// `maxLetters` (`E+0x2c8`), a signed dword as `SetMaxLetters` and the loader store it: 0 is
+    /// unlimited. A negative cap is unlimited too, Benilla's choice: the reference's trim
+    /// (`0x965b1a`..`0x965c09`) trims toward it and never ends.
+    pub max_letters: i32,
     /// `maxBytes` (`E+0x2c4`); the client's `-1`, unlimited, is `None`.
     pub max_bytes: Option<usize>,
     /// The implicit FontString the text renders through (`E+0x2b0`).
@@ -1000,15 +1002,16 @@ impl EditBoxState {
                 self.text.pop();
             }
         }
-        if self.max_letters > 0 {
+        // 0 is no cap, and a negative one too (Benilla's choice, see the field).
+        if let Some(max_letters) = usize::try_from(self.max_letters).ok().filter(|&m| m > 0) {
             // Each pass deletes as many Backspace steps (links atomic) as there are letters over the
             // cap, then re-counts (`0x965ba3`), so a link at the end goes with the letters before it.
             loop {
                 let letters = self.num_letters();
-                if letters <= self.max_letters {
+                if letters <= max_letters {
                     break;
                 }
-                let excess = (letters - self.max_letters) as isize;
+                let excess = (letters - max_letters) as isize;
                 let map = crate::markup::ClassMap::new(&self.text);
                 let cut = map.advance(self.text.len(), -excess, true);
                 if cut >= self.text.len() {

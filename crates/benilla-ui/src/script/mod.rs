@@ -464,9 +464,9 @@ pub use item_slot::{
 pub use item_stats::equip_loc_token;
 pub use item_stats::{
     item_usable, item_use_refusal, ChrClassRow, ChrRaceRow, EnchantEffectView, EnchantRowView,
-    GemView, ItemLimitView, ItemRecordWait, ItemSetMember, ItemSetView, ItemSpellView, ItemTables,
-    ItemTemplateView, PlayerFields, PlayerReqState, RandPropPointsView, RandomSuffixView,
-    ReqFields,
+    GemView, ItemLimitView, ItemObjectCharges, ItemRecordWait, ItemSetMember, ItemSetView,
+    ItemSpellLine, ItemSpellView, ItemTables, ItemTemplateView, ItemUseLine, PlayerFields,
+    PlayerReqState, RandPropPointsView, RandomSuffixView, ReqFields,
 };
 pub use item_text::ItemTextRead;
 pub use layout_cache::PlacedFrame;
@@ -579,7 +579,7 @@ pub use ui_scale::resolve_ui_scale;
 pub use unit::{
     grey_band, level_reads_unknown, parse_unit_token, power_token, split_name, unit_is_grey,
     unknownobject, ComboBank, ComboBanks, Hop, Hops, HostBases, PlayerRecord, SelectionRequest,
-    UnitBase, UnitCounts, UnitGuids, UnitState, UnitTokenParse, PET_OF_ANYONE,
+    UnheldMember, UnitBase, UnitCounts, UnitGuids, UnitState, UnitTokenParse, PET_OF_ANYONE,
 };
 pub use vehicle::{
     AimRec, AimUnit, PowerDisplayView, VehicleIndicatorView, VehicleRead, VehicleRequest,

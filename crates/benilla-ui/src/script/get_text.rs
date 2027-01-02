@@ -91,6 +91,12 @@ impl super::UiScript {
             .unwrap_or_default()
     }
 
+    /// The coin text (`0x7e7d80`) of `amount` into a buffer of `size` bytes, each template
+    /// through the engine's string lookup; see [`crate::strings::coin_text`].
+    pub fn coin_text(&self, amount: i32, separator: &str, size: usize) -> String {
+        crate::strings::coin_text(amount, separator, size, &|key| global_text(&self.lua, key))
+    }
+
     /// The unit name's text for a unit it cannot name (`0x72a24d`-`0x72a267`), see
     /// [`unknown_being`].
     pub fn unknown_being(&self) -> String {

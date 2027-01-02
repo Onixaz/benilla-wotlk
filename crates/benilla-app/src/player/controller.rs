@@ -21,9 +21,10 @@ pub(super) fn control(world: &mut World) {
     let _ = world.run_system_cached_with(wire_in::body_update, idle_ms);
     wire_in::other_units_update(world);
     server_ride::drive_self_ride(world, idle_ms);
-    let Some(begun) =
-        crate::ui_host::script_calls::raising_step_out_with(world, control_body, idle_ms)
-    else {
+    let begun = crate::ui_host::script_calls::raising_step_out_with(world, control_body, idle_ms);
+    // The body's dry decisions go to the splash, whatever the body's run ended in.
+    swim::hand_mover_decisions_on(world);
+    let Some(begun) = begun else {
         return;
     };
     let Some(begun) = begun else {
@@ -823,6 +824,13 @@ fn control_body(
             if player.control_lost && !player.reseat {
                 if let Ok((_, t, ..)) = body.single() {
                     let yaw = server_ride::yaw_of(t.rotation);
+                    if t.translation != player.pos {
+                        let swims = player
+                            .move_flags()
+                            .intersects(crate::units::creature_anim::move_flags::SWIMMING);
+                        let surface_y = swim::surface_over_feet(world, t.translation);
+                        swim::splash_only(&mut player, surface_y, t.translation.y, swims);
+                    }
                     player.pos = t.translation;
                     player.model_yaw = yaw;
                     // Standing, it only shows the turn to its facing (`0x735f60`), which is its block's.

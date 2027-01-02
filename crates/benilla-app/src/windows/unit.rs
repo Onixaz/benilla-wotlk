@@ -472,6 +472,7 @@ pub(crate) struct SnapshotTables<'w> {
     classes: Option<Res<'w, crate::host::chr_classes::ChrClassTable>>,
     spells: Option<Res<'w, crate::windows::action::Spells>>,
     loot_lists: Option<Res<'w, crate::windows::loot::LootLists>>,
+    areas: Option<Res<'w, crate::game_world::area::AreaTableRes>>,
 }
 
 impl SnapshotTables<'_> {
@@ -485,15 +486,20 @@ impl SnapshotTables<'_> {
         self.classes.as_deref().map(|t| &t.0)
     }
 
+    /// `AreaTable.dbc`, an unheld member's zone name.
+    pub(crate) fn areas(&self) -> Option<&benilla_formats::AreaTableCatalog> {
+        self.areas.as_deref().map(|t| &t.0)
+    }
+
     /// The creature-type resolver's sources: the name cache and the form table.
     pub(crate) fn types<'a>(&'a self, names: &'a NameCache) -> CreatureTypeSources<'a> {
         CreatureTypeSources::of_resources(names, self.spells.as_deref())
     }
 }
 
-/// `UnitReaction(unit, "player")`: [`ring_reaction`] plus one, so `1..=7`, Hated to Revered, and
-/// Exalted reads 7 too. Stock `UnitReactionColor` has seven entries (`TargetFrame.lua:6-14`), one
-/// per value.
+/// `UnitReaction(unit, "player")`: [`ring_reaction`] plus one (`0x60d2dc`), with no clamp, so
+/// `1..=8`, Hated to Exalted; stock `FACTION_BAR_COLORS` has an entry for each. Only a forced
+/// reaction reads past 8.
 pub(crate) fn unit_reaction(
     factions: Option<&Factions>,
     reputations: &Reputations,
@@ -501,11 +507,11 @@ pub(crate) fn unit_reaction(
     store: &ObjectStore,
     self_store: Option<&ObjectStore>,
 ) -> u8 {
-    ring_reaction(factions, reputations, party, Some(store), self_store) + 1
+    ring_reaction(factions, reputations, party, Some(store), self_store).saturating_add(1)
 }
 
 /// Build a unit snapshot from a streamed descriptor, its guid, its cached name, its
-/// `UnitReaction` (`1..=7`, or `0` where none is resolved, as for `"player"`), and whether it
+/// `UnitReaction` (`1..=8`, or `0` where none is resolved, as for `"player"`), and whether it
 /// passes the party-or-raid member/pet test (`0x512a30`, exempting `UnitHealth`/`UnitPower` from
 /// `UNIT_DYNFLAG_DEAD`); `classes` feeds the relic column and `types` the creature type, which
 /// every unit carries, players included.
@@ -888,6 +894,7 @@ fn target_tail_writes(
         viewer: tail.viewer.colour_store(),
         classes: tail.tables.classes(),
         types: tail.tables.types(&tail.names),
+        areas: tail.tables.areas(),
         loot_lists: tail.tables.loot_lists(),
         arena: tail.instance.active(),
         ask: true,

@@ -352,6 +352,21 @@ pub(crate) fn object_charges_left(
         .unwrap_or(0)
 }
 
+/// An item object's charges as the tooltip reads them: each template slot's field (`0x62c305`), the
+/// charges left and the first on-use spell's (`0x62f154`).
+pub(crate) fn tooltip_charges(
+    fields: &ObjectFields,
+    template: Option<&ItemInfo>,
+    cat: Option<&Enchants>,
+) -> benilla_ui::script::ItemObjectCharges {
+    let slot = |i: u8| fields.item_spell_charges(i).unwrap_or(0);
+    benilla_ui::script::ItemObjectCharges {
+        spells: std::array::from_fn(|i| slot(i as u8)),
+        left: object_charges_left(fields, template, cat),
+        first_use: first_use_block(template).map(|b| slot(b.index)),
+    }
+}
+
 /// Which base charges the slot cooldown readers' charge gate takes for a charged item.
 #[derive(Clone, Copy)]
 pub(crate) enum ChargeGate {
@@ -434,6 +449,7 @@ fn enchant_lines_quiet(
                 charges,
                 remaining_ms,
                 use_spell: enchants.0.use_spell(id.unsigned_abs()),
+                use_line: enchants.0.effects(id.unsigned_abs())[0].kind == ENCHANT_USE_SPELL,
                 prismatic_sockets: enchants.0.prismatic_sockets(id.unsigned_abs()),
                 condition: enchants.0.condition(id.unsigned_abs()).map(condition_view),
                 gem_item: enchants.0.gem_item(id.unsigned_abs()).unwrap_or(0),
@@ -1023,6 +1039,7 @@ pub(crate) fn test_template(name: &str) -> ItemInfo {
         scaling_stat_distribution: 0,
         scaling_stat_value: 0,
         armor_damage_modifier: 0.0,
+        holiday: 0,
     }
 }
 

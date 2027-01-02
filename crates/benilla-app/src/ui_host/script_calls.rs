@@ -1330,9 +1330,18 @@ fn apply_one(
             ScriptCall::EquipItem { bag, slot, dst } => {
                 appliers.p5().equip_item(ui.0, bag, slot, dst);
             }
-            ScriptCall::CastPetSpell { spell_id, on_self } => {
+            ScriptCall::CastPetSpell {
+                spell_id,
+                at,
+                via_book,
+            } => {
+                let aim = {
+                    let cast = appliers.p3();
+                    cast.targeting
+                        .aim(&cast.tokens, &at, crate::windows::unit::VmUnits::of(script))
+                };
                 let out = pet_press(&mut appliers.p6(), ui, |p, s| {
-                    crate::windows::pet_book::cast_pet_spell(p, spell_id, on_self, s)
+                    crate::windows::pet_book::cast_pet_spell(p, spell_id, aim, via_book, s)
                 });
                 cast_as_pet(&mut appliers.p3(), out);
             }
@@ -2037,6 +2046,164 @@ mod tests {
                 "{lua}"
             );
             assert_eq!(selected(&f), Some(OLD), "{lua}");
+        }
+    }
+
+    /// The pet as a named cast finds it.
+    #[derive(Clone, Copy, PartialEq)]
+    enum PetIs {
+        Ours,
+        Possessed,
+        Stunned,
+        NotOurs,
+    }
+
+    /// A spell on the bar alone, as a possessed or vehicle unit's are (type 8), and one whose stun
+    /// exemption lets the dispatcher send it for a stunned pet.
+    const BAR_ONLY: u32 = 9002;
+
+    /// A pet whose book holds Growl, with Growl and a type-8 `Hurl` on its bar.
+    fn named_pet(is: PetIs) -> Frame {
+        use benilla_protocol::field;
+        use benilla_protocol::messages::{PetActionEntry, PET_ACT_ENABLED};
+        let mut f = frame(true);
+        let world = f.app.world_mut();
+        let owner = if is == PetIs::NotOurs { 0x99 } else { ME };
+        let mut pairs = vec![
+            (field::FIELD_OBJECT_TYPE, 0x9),
+            (field::FIELD_UNIT_HEALTH, 100),
+            (field::FIELD_UNIT_MAXHEALTH, 100),
+            (field::FIELD_UNIT_SUMMONEDBY, owner as u32),
+            (field::FIELD_UNIT_SUMMONEDBY + 1, 0),
+        ];
+        match is {
+            PetIs::Possessed => pairs.extend([
+                (field::FIELD_UNIT_FLAGS, crate::target::UNIT_FLAG_POSSESSED),
+                (field::FIELD_UNIT_CHARMEDBY, ME as u32),
+                (field::FIELD_UNIT_CHARMEDBY + 1, 0),
+            ]),
+            PetIs::Stunned => pairs.push((field::FIELD_UNIT_FLAGS, 0x0004_0000)),
+            _ => {}
+        }
+        let pet = world
+            .spawn((
+                Guid(PET),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs)),
+            ))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(PET, pet);
+        let display = |name: &str| benilla_formats::SpellDisplay {
+            name: name.into(),
+            attributes_ex5: 0x8,
+            ..Default::default()
+        };
+        world.insert_resource(crate::windows::action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [(GROWL, display("Growl")), (BAR_ONLY, display("Hurl"))]
+                    .into_iter()
+                    .collect(),
+            ),
+            ..crate::windows::action::Spells::empty_for_tests()
+        });
+        let mut bar = world.resource_mut::<crate::windows::pet::PetBar>();
+        bar.spells.pet_guid = PET;
+        let enabled = GROWL | (u32::from(PET_ACT_ENABLED) << 24);
+        bar.spells.spells = vec![PetActionEntry::from(enabled)];
+        bar.spells.bar[3] = PetActionEntry::from(enabled);
+        bar.spells.bar[4] = PetActionEntry::from(BAR_ONLY | (8 << 24));
+        f
+    }
+
+    /// The book's word and the bar's, with its autocast bits.
+    const GROWL_WORD: u32 = 0x0100_0000 | GROWL;
+    const GROWL_ON_BAR: u32 = 0xC100_0000 | GROWL;
+
+    /// `CastSpellByName` on a pet spell (`0x540310`): the pet's word at the unit named, by
+    /// default the selection, which a unit naming nobody falls back to (`0x5d4239`).
+    #[test]
+    fn a_pet_spell_by_name_goes_to_the_pet_at_the_unit_named() {
+        for (lua, word, target) in [
+            (r#"CastSpellByName("Growl")"#, GROWL_WORD, OLD),
+            (r#"CastSpellByName("growl", "party1")"#, GROWL_WORD, NEW),
+            (r#"CastSpellByName("Growl", "player")"#, GROWL_WORD, ME),
+            (r#"CastSpellByName("Growl", "focus")"#, GROWL_WORD, OLD),
+            // On the bar alone: the bar's own word (`0x540566`).
+            (
+                r#"CastSpellByName("Hurl", "party1")"#,
+                0x0800_0000 | BAR_ONLY,
+                NEW,
+            ),
+        ] {
+            let mut f = named_pet(PetIs::Ours);
+            run(&mut f, lua);
+            assert_eq!(pet_actions(&f), vec![(PET, word, target)], "{lua}");
+            assert_eq!(selected(&f), Some(OLD), "{lua}");
+        }
+    }
+
+    /// `!name` (`0x5403bc`): the bar's word, at the guid the unit named, 0 included; a possessed
+    /// pet casts it itself (`0x540520`).
+    #[test]
+    fn a_marked_pet_spell_sends_the_bars_word_or_casts_as_a_possessed_pet() {
+        for (lua, target) in [
+            (r#"CastSpellByName("!Growl")"#, OLD),
+            (r#"CastSpellByName("!Growl", "party1")"#, NEW),
+            (r#"CastSpellByName("!Growl", "focus")"#, 0),
+        ] {
+            let mut f = named_pet(PetIs::Ours);
+            run(&mut f, lua);
+            assert_eq!(pet_actions(&f), vec![(PET, GROWL_ON_BAR, target)], "{lua}");
+        }
+        for name in ["Growl", "!Growl"] {
+            let mut f = named_pet(PetIs::Possessed);
+            run(&mut f, &format!(r#"CastSpellByName("{name}", "party1")"#));
+            let sent: Vec<ClientCommand> = f.rx.try_iter().collect();
+            assert!(
+                sent.iter().any(
+                    |c| matches!(c, ClientCommand::PetCastSpell { spell_id, .. } if *spell_id == GROWL)
+                ),
+                "{name}: {sent:?}"
+            );
+            assert!(
+                !sent
+                    .iter()
+                    .any(|c| matches!(c, ClientCommand::PetAction { .. })),
+                "{name}: {sent:?}"
+            );
+        }
+    }
+
+    /// The `!` leg asks the control test (`0x5403dd`) that the dispatcher's spell arm skips
+    /// (`0x5d4283`), and neither casts for a pet that is not ours.
+    #[test]
+    fn a_pet_we_do_not_control_casts_nothing() {
+        for (is, lua, sends) in [
+            (PetIs::NotOurs, r#"CastSpellByName("Growl")"#, false),
+            (PetIs::NotOurs, r#"CastSpellByName("!Growl")"#, false),
+            (PetIs::Stunned, r#"CastSpellByName("Growl")"#, true),
+            (PetIs::Stunned, r#"CastSpellByName("!Growl")"#, false),
+        ] {
+            let mut f = named_pet(is);
+            run(&mut f, lua);
+            assert_eq!(!pet_actions(&f).is_empty(), sends, "{lua}");
+        }
+    }
+
+    /// A macro's `/cast [target=…]` reaches the pet with that unit: the stock handler hands
+    /// `SecureCmdOptionParse`'s two answers to `CastSpellByName` (`ChatFrame.lua`, `CAST`).
+    #[test]
+    fn a_macros_target_option_aims_the_pets_spell() {
+        for (line, target) in [
+            ("[target=party1] Growl", NEW),
+            ("[target=focus] Growl", OLD),
+            ("[@player] Growl", ME),
+        ] {
+            let mut f = named_pet(PetIs::Ours);
+            run(
+                &mut f,
+                &format!(r#"CastSpellByName(SecureCmdOptionParse("{line}"))"#),
+            );
+            assert_eq!(pet_actions(&f), vec![(PET, GROWL_WORD, target)], "{line}");
         }
     }
 

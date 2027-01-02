@@ -723,6 +723,7 @@ mod tests {
             use crate::script::{MacroBinding, MacroState, MacroView, PetBookState, SpellSlotView};
             let mut s = UiScript::new().unwrap();
             let _book = s.set_pet_book(PetBookState {
+                unlisted: Vec::new(),
                 token: Some("PET".into()),
                 slots: vec![SpellSlotView {
                     spell_id: 3009, // Claw
@@ -783,6 +784,7 @@ mod tests {
                 assert_eq!(ask(&s, n), (2, None, None), "slot {n}");
             }
             let _book = s.set_pet_book(PetBookState {
+                unlisted: Vec::new(),
                 token: Some("PET".into()),
                 slots: vec![SpellSlotView {
                     spell_id: 3009,

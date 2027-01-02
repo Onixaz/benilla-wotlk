@@ -8,7 +8,7 @@ use crate::script::binding_abi::string;
 use crate::script::model_ref_of;
 use mlua::{IntoLuaMulti, Lua, MultiValue, ObjectLike, Table, Value};
 
-use super::binding_abi::{chop_arg, flag, ftol_arg};
+use super::binding_abi::{chop, chop_arg, flag, ftol_arg};
 
 use super::worldmap::QuestPoiPlace;
 use super::Model;
@@ -122,10 +122,11 @@ fn in_log(model: &Model, quest_id: u32) -> bool {
     super::quest_log::quest_row_of(model, quest_id).is_some()
 }
 
-/// The quest a watch verb names: the row at the numeric argument, else the selection (`0x5e67c0`).
+/// The quest a watch verb names: the row at the numeric argument, chopped to a qword and its low
+/// dword kept (`0x5e67f7`, `0x5df736`), else the selection (`0x5e67c0`).
 fn named_quest(lua: &Lua, model: &Model, v: Value) -> mlua::Result<u32> {
     Ok(match lua.coerce_number(v)? {
-        Some(n) => quest_at(model, n as i64).map_or(0, |e| e.quest_id),
+        Some(n) => quest_at(model, i64::from(chop(n))).map_or(0, |e| e.quest_id),
         None => quest_at(model, i64::from(model.quest_log_selection)).map_or(0, |e| e.quest_id),
     })
 }
@@ -363,10 +364,11 @@ fn poi_by_visible_index(model: &Model, index: usize) -> Option<u32> {
         .nth(index)
 }
 
-/// `GetQuestLogCompletionText`'s row (`0x5e06d0`): a numeric index, else the selection.
+/// `GetQuestLogCompletionText`'s row (`0x5e06d0`): a numeric index chopped to a qword and its low
+/// dword kept (`0x5e0709`), else the selection.
 fn completion_row(lua: &Lua, model: &Model, v: Value) -> mlua::Result<Option<usize>> {
     let index = match lua.coerce_number(v)? {
-        Some(n) => n as i64,
+        Some(n) => i64::from(chop(n)),
         None => i64::from(model.quest_log_selection),
     };
     Ok(quest_at(model, index).map(|_| (index - 1) as usize))
@@ -520,7 +522,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "AddQuestWatch",
         lua.create_function(|lua, (v, secs): (Value, Value)| {
-            let secs = lua.coerce_number(secs)?.map_or(0, |n| n as i64);
+            // Chopped to a qword, its low dword the seconds (`0x5e685e`).
+            let secs = lua.coerce_number(secs)?.map_or(0, |n| i64::from(chop(n)));
             let mut model = super::model_mut_of(lua);
             let id = named_quest(lua, &model, v)?;
             add_watch(&mut model, id, secs);
@@ -850,6 +853,53 @@ mod tests {
         edit(&mut state);
         s.seed_quest_log(state);
         s
+    }
+
+    /// 12340 chops each row (and `AddQuestWatch`'s seconds) to a qword and keeps the low dword
+    /// (`0x5e67f7`, `0x5e685e`, `0x5df736`, `0x5e0709`, `0x5e41fc`, `0x5df547`, `0x5e4ef8`), the
+    /// row less one compared signed with the count: 2^32 + 1 is row 1, 2^63 and NaN no row, and for
+    /// the share verbs, whose 0 is the selection, 2^32 the selection.
+    #[test]
+    fn the_quest_rows_take_12340s_chop() {
+        let s = script_with(3, |state| {
+            state.entries[0].complete = 1;
+            state.entries[0].pushable = true;
+            state.entries[0].completion_text = "Done one".into();
+        });
+        s.run("AddQuestWatch(4294967297, 4294967326) AddQuestWatch(2^63) AddQuestWatch(0/0)")
+            .unwrap();
+        assert_eq!(s.quest_log_watched(), vec![1]);
+        let expire = s.model_mut().quest_watch.watches[0].expire_at;
+        let now = s.model_mut().now;
+        assert_eq!(expire - now, 30.0, "2^32 + 30 seconds is 30");
+        s.run("RemoveQuestWatch(-4294967295)").unwrap();
+        assert!(s.quest_log_watched().is_empty());
+        assert_eq!(
+            s.eval::<Option<String>>("return (GetQuestLogCompletionText(4294967297))")
+                .unwrap()
+                .as_deref(),
+            Some("Done one")
+        );
+        assert_eq!(s.arity("GetQuestLogCompletionText(2^63)").unwrap(), 0);
+        assert_eq!(
+            s.eval::<i64>("return GetNumQuestLeaderBoards(4294967297)")
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            s.eval::<i64>("return GetNumQuestLeaderBoards(2^63)")
+                .unwrap(),
+            0
+        );
+        assert_eq!(s.arity("GetQuestLogPushable(4294967297)").unwrap(), 1);
+        assert_eq!(s.arity("GetQuestLogPushable(4294967296)").unwrap(), 0);
+        s.run("SelectQuestLogEntry(1)").unwrap();
+        assert_eq!(
+            s.arity("GetQuestLogPushable(4294967296)").unwrap(),
+            1,
+            "a low dword of 0 reads the selection"
+        );
+        assert_eq!(s.arity("GetQuestLogPushable(2^63)").unwrap(), 1);
     }
 
     /// `GetQuestLogSpecialItemInfo` (`0x5e52d0`) and the use verb read the item the lent view finds in the bags when called (`0x5e0da0`): nothing with no view, the view's item once one is lent, and nothing again when the view's bags no longer hold it.
