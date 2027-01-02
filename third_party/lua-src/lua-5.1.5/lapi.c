@@ -107,6 +107,15 @@ LUA_API int lua_checkstack (lua_State *L, int size) {
 }
 
 
+/* Benilla: lua_checkstack under 3.3.5a's limit (0x84dab0, 0x84dac7), for the
+** library's checks. */
+LUA_API int lua_checkstackref (lua_State *L, int size) {
+  if (size > LUAI_REFCSTACK || (L->top - L->base + size) > LUAI_REFCSTACK)
+    return 0;  /* stack overflow */
+  return lua_checkstack(L, size);
+}
+
+
 LUA_API void lua_xmove (lua_State *from, lua_State *to, int n) {
   int i;
   if (from == to) return;

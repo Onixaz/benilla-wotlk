@@ -114,11 +114,16 @@ static int luaB_setmetatable (lua_State *L) {
 }
 
 
-static void getfunc (lua_State *L, int opt) {
+/*
+** 3.3.5a's getfunc (0x854340) reads the level with luaL_optint for getfenv
+** and setfenv alike (0x85436b), so setfenv(nil, t) sets the caller's
+** environment. Stock 5.1 requires the level for setfenv.
+*/
+static void getfunc (lua_State *L) {
   if (lua_isfunction(L, 1)) lua_pushvalue(L, 1);
   else {
     lua_Debug ar;
-    int level = opt ? luaL_optint(L, 1, 1) : luaL_checkint(L, 1);
+    int level = luaL_optint(L, 1, 1);
     luaL_argcheck(L, level >= 0, 1, "level must be non-negative");
     if (lua_getstack(L, level, &ar) == 0)
       luaL_argerror(L, 1, "invalid level");
@@ -130,19 +135,25 @@ static void getfunc (lua_State *L, int opt) {
 }
 
 
+/*
+** 3.3.5a's getfenv (0x8543e0) ends with luaL_getmetafield(env,
+** "__environment") (0x854413): an environment whose metatable holds that
+** field answers the field in its place.
+*/
 static int luaB_getfenv (lua_State *L) {
-  getfunc(L, 1);
+  getfunc(L);
   if (lua_iscfunction(L, -1))  /* is a C function? */
     lua_pushvalue(L, LUA_GLOBALSINDEX);  /* return the thread's global env. */
   else
     lua_getfenv(L, -1);
+  luaL_getmetafield(L, -1, "__environment");
   return 1;
 }
 
 
 static int luaB_setfenv (lua_State *L) {
   luaL_checktype(L, 2, LUA_TTABLE);
-  getfunc(L, 0);
+  getfunc(L);
   lua_pushvalue(L, 2);
   if (lua_isnumber(L, 1) && lua_tonumber(L, 1) == 0) {
     /* change environment of current thread */
@@ -353,7 +364,7 @@ static int luaB_assert (lua_State *L) {
 ** e = 2147483647, where 3.3.5a's i <= e runs on. 3.3.5a's lua_checkstack
 ** adds the count to the frame's slots in 32 bits (0x84dac5), so a count above
 ** 2147483647 less the number of arguments wraps, passes, and 3.3.5a runs off
-** its stack; here 5.1.5's lua_checkstack tests the count first and raises.
+** its stack; here lua_checkstackref tests the count first and raises.
 */
 static int luaB_unpack (lua_State *L) {
   int i, e, n;
@@ -537,7 +548,7 @@ static int luaB_costatus (lua_State *L) {
 
 static int auxresume (lua_State *L, lua_State *co, int narg) {
   int status = costatus(L, co);
-  if (!lua_checkstack(co, narg))
+  if (!lua_checkstackref(co, narg))  /* Benilla: 3.3.5a's limit */
     luaL_error(L, "too many arguments to resume");
   if (status != CO_SUS) {
     lua_pushfstring(L, "cannot resume %s coroutine", statnames[status]);
@@ -548,7 +559,9 @@ static int auxresume (lua_State *L, lua_State *co, int narg) {
   status = lua_resume(co, narg);
   if (status == 0 || status == LUA_YIELD) {
     int nres = lua_gettop(co);
-    if (!lua_checkstack(L, nres + 1))
+    /* Benilla: 3.3.5a checks the results alone against its limit
+    ** (0x854c84); the slot for resume's boolean comes on top of them. */
+    if (!lua_checkstackref(L, nres) || !lua_checkstack(L, nres + 1))
       luaL_error(L, "too many results to resume");
     lua_xmove(co, L, nres);  /* move yielded values */
     return nres;

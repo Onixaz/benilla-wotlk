@@ -115,11 +115,16 @@ static int tinsert (lua_State *L) {
 }
 
 
+/*
+** 3.3.5a's table.remove is 5.1.1's (0x851a90): only an empty table returns
+** nothing. A position outside 1..e still returns t[pos], shifts the slots
+** from there up to e down by one, and clears t[e]. Stock 5.1.5 returns
+** nothing for such a position and leaves the table as it was.
+*/
 static int tremove (lua_State *L) {
   int e = aux_getn(L, 1);
   int pos = luaL_optint(L, 2, e);
-  if (!(1 <= pos && pos <= e))  /* position is outside bounds? */
-   return 0;  /* nothing to remove */
+  if (e == 0) return 0;  /* table is `empty' */
   luaL_setn(L, 1, e - 1);  /* t.n = n-1 */
   lua_rawgeti(L, 1, pos);  /* result = t[pos] */
   for ( ;pos<e; pos++) {
@@ -129,6 +134,41 @@ static int tremove (lua_State *L) {
   lua_pushnil(L);
   lua_rawseti(L, 1, e);  /* t[e] = nil */
   return 1;
+}
+
+
+/*
+** 3.3.5a's table.removemulti(t [, pos [, count]]) (0x851b20): removes count
+** elements (default 1) from pos (default #t) and returns them. An empty table
+** returns nothing; pos below 1 or past #t, a negative count, or a last
+** element past #t raise "parameters out of bounds". The removed values are
+** pushed first, then t[pos..#t-1] take t[pos+count..], then t[#t] up to
+** t[#t+count-1] are cleared. 3.3.5a adds pos + count - 1 in 32 bits, so a
+** count near 2^31 wraps past its test, and it ignores its stack check's
+** answer (0x851b89), so a count past the 2048-slot limit writes past its
+** stack there. Here the test cannot wrap and a count the stack cannot hold
+** raises.
+*/
+static int tremovemulti (lua_State *L) {
+  int e = aux_getn(L, 1);
+  int pos = luaL_optint(L, 2, e);
+  int count = luaL_optint(L, 3, 1);
+  int i;
+  if (e == 0) return 0;  /* table is `empty' */
+  if (pos <= 0 || count < 0 || pos > e || count > e - pos + 1)
+    return luaL_error(L, "parameters out of bounds");
+  luaL_checkstack(L, count, "too many values to remove");
+  for (i = pos; i < pos + count; i++)  /* the removed values */
+    lua_rawgeti(L, 1, i);
+  for (i = pos; i < e; i++) {  /* t[i] = t[i + count] */
+    lua_rawgeti(L, 1, i + count);
+    lua_rawseti(L, 1, i);
+  }
+  for (; i < e + count; i++) {  /* t[e .. e + count - 1] = nil */
+    lua_pushnil(L);
+    lua_rawseti(L, 1, i);
+  }
+  return count;
 }
 
 
@@ -274,6 +314,7 @@ static const luaL_Reg tab_funcs[] = {
   {"maxn", maxn},
   {"insert", tinsert},
   {"remove", tremove},
+  {"removemulti", tremovemulti},
   {"setn", setn},
   {"sort", sort},
   {NULL, NULL}

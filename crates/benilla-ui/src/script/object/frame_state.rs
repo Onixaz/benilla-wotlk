@@ -223,8 +223,13 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // walk.
     m.set(
         "GetChildren",
-        lua.create_function(|lua, this: Table| {
+        lua.create_function(|lua, (this, rest): (Table, MultiValue)| {
             let ids = children_of(lua, &this)?;
+            // `0x4a2566`: `%s:GetChildren(): Stack overflow` (`0x9ed218`).
+            crate::script::binding_abi::check_list(lua, 1 + rest.len(), ids.len(), || {
+                let who = crate::script::binding_abi::object_name(&this);
+                format!("{who}:GetChildren(): Stack overflow")
+            })?;
             let mut out = Vec::with_capacity(ids.len());
             for id in ids {
                 out.push(Value::Table(frame_wrapper(lua, id)?));
@@ -238,8 +243,13 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
     m.set(
         "GetRegions",
-        lua.create_function(|lua, this: Table| {
+        lua.create_function(|lua, (this, rest): (Table, MultiValue)| {
             let ids = regions_of(lua, &this)?;
+            // `0x4a1f75`: `%s:GetRegions(): Stack overflow` (`0x9ed118`).
+            crate::script::binding_abi::check_list(lua, 1 + rest.len(), ids.len(), || {
+                let who = crate::script::binding_abi::object_name(&this);
+                format!("{who}:GetRegions(): Stack overflow")
+            })?;
             let mut out = Vec::with_capacity(ids.len());
             for id in ids {
                 out.push(Value::Table(crate::script::region::region_wrapper(

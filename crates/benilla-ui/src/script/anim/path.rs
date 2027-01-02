@@ -166,9 +166,14 @@ pub(super) fn install_path_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // GetControlPoints (`0x4a79d0`): every point, in the sorted array's order.
     m.set(
         "GetControlPoints",
-        lua.create_function(|lua, this: Table| {
+        lua.create_function(|lua, (this, rest): (Table, MultiValue)| {
             let path = this_id(lua, &this, false)?;
             let ids = crate::script::model_mut_of(lua).anims.path_points(path);
+            // `0x4a7a11`: `%s:GetControlPoints(): Stack overflow` (`0x9edad8`).
+            crate::script::binding_abi::check_list(lua, 1 + rest.len(), ids.len(), || {
+                let who = crate::script::binding_abi::object_name(&this);
+                format!("{who}:GetControlPoints(): Stack overflow")
+            })?;
             ids.into_iter()
                 .map(|p| wrapper(lua, p).map(Value::Table))
                 .collect::<mlua::Result<MultiValue>>()
