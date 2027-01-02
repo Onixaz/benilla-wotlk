@@ -119,16 +119,6 @@ impl PetPress<'_, '_> {
         }
     }
 
-    /// The guid the pet book's `CastSpell(id, "pet", onSelf)` passes: the active player with
-    /// `onSelf`, else none, which the pet-action send reads as the selection.
-    pub(crate) fn spell_target(&self, on_self: bool) -> Option<u64> {
-        if on_self {
-            self.pet.self_guid.0
-        } else {
-            None
-        }
-    }
-
     /// `PetAttack` and the other one-shot orders, as their slot's packed word. A slot press, an
     /// order and a pet book cast are one press: each reaches the pet-action send (`0x5d4210`). The
     /// slot number only labels logs.
@@ -151,21 +141,71 @@ impl PetPress<'_, '_> {
         self.press(0, entry, PressAt::Passed(guid), sink)
     }
 
-    /// The pet book's `CastSpell(id, "pet")` (`0x53bc40`): the spell word `id | 0x1000000` through
-    /// the bar's dispatcher, at `target` if one is passed.
+    /// The pet book's dispatcher (`0x53bc40`): the spell's word through the bar's, at `target` if
+    /// one is passed; no guid, or a zero one, is the selection (`0x5d4239`).
     pub(crate) fn cast_book_spell(
         &mut self,
-        spell_id: u32,
+        word: PetActionEntry,
         target: Option<u64>,
         sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) -> PetCast {
-        let entry = PetActionEntry::from(0x0100_0000 | (spell_id & 0x00FF_FFFF));
+        let at = target.filter(|&g| g != 0);
         self.press(
             0,
-            entry,
-            target.map_or(PressAt::Selection, PressAt::Passed),
+            word,
+            at.map_or(PressAt::Selection, PressAt::Passed),
             sink,
         )
+    }
+
+    /// `CastSpellByName("!name")` on a pet spell (`0x5403bc`): past the dispatcher, so no aura
+    /// cancel and no stun, flee or confusion test. The control check (`0x5403dd`, which unlike the
+    /// dispatcher's does not ignore control), then the cast as the pet or the word at the guid the
+    /// unit named, 0 included.
+    pub(crate) fn cast_past_book(
+        &mut self,
+        word: PetActionEntry,
+        aim: crate::spell::cast_target::Aim,
+    ) -> PetCast {
+        let Some(pet_store) = self.pet.usable_pet_with(self.seam.pet.bar(), false) else {
+            debug!("ui_pet: !cast refused, the pet's actions are not usable — no packet");
+            return PetCast::Done;
+        };
+        let spell_id = word.action();
+        let Some(spell) = self.spells.as_ref().and_then(|s| s.catalog.get(spell_id)) else {
+            return PetCast::Done;
+        };
+        let target_guid = match aim {
+            crate::spell::cast_target::Aim::Selection => self.selection.guid.unwrap_or(0),
+            crate::spell::cast_target::Aim::Unit(guid) => guid.unwrap_or(0),
+        };
+        let possessing = possessing(Some(pet_store), self.pet.self_guid.0);
+        // `AttributesEx4 & 0x20` (`0x54046a`) or a possessed pet (`0x54047a`).
+        if spell.allows_client_targeting() || possessing {
+            return PetCast::CastAsPet {
+                pet_guid: self.seam.pet.bar().spells.pet_guid,
+                spell_id,
+                target_guid,
+            };
+        }
+        // `0x805d70` (`0x54048f`), then the send.
+        *self.on_hold_start |= arm_pet_gcd(
+            self.seam.pet.bar_mut(),
+            spell_id,
+            spell,
+            possessing,
+            &self.spell_mods,
+            crate::spell::cast_speed(Some(&pet_store.0)),
+            Instant::now(),
+        );
+        debug!(
+            "ui_pet: !cast (word {:#010x}) at {target_guid:#x}",
+            word.packed
+        );
+        PetCast::Send {
+            packed: word.packed,
+            target_guid,
+        }
     }
 
     /// The pet-action send (`0x5d4210`), under [`PetBar`]'s pet guid, never one from the VM, so a

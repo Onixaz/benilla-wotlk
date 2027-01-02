@@ -292,6 +292,11 @@ fn first_use_block(
     template?.spells.iter().find(|s| s.trigger == 0)
 }
 
+/// The template's first on-use block's charges (`0x706bf0`), 0 with none.
+pub(crate) fn template_use_charges(template: &ItemInfo) -> i32 {
+    first_use_block(Some(template)).map_or(0, |b| b.charges)
+}
+
 /// An item object's base charges (`0x706f40`): its use enchant's row `Charges`, else the
 /// template's first on-use block's charges, 0 with neither.
 pub(crate) fn object_base_charges(
@@ -345,6 +350,21 @@ pub(crate) fn object_charges_left(
     first_use_block(template)
         .and_then(|b| fields.item_spell_charges(b.index))
         .unwrap_or(0)
+}
+
+/// An item object's charges as the tooltip reads them: each template slot's field (`0x62c305`), the
+/// charges left and the first on-use spell's (`0x62f154`).
+pub(crate) fn tooltip_charges(
+    fields: &ObjectFields,
+    template: Option<&ItemInfo>,
+    cat: Option<&Enchants>,
+) -> benilla_ui::script::ItemObjectCharges {
+    let slot = |i: u8| fields.item_spell_charges(i).unwrap_or(0);
+    benilla_ui::script::ItemObjectCharges {
+        spells: std::array::from_fn(|i| slot(i as u8)),
+        left: object_charges_left(fields, template, cat),
+        first_use: first_use_block(template).map(|b| slot(b.index)),
+    }
 }
 
 /// A gem enchant's condition row as the VM's tooltip reads it.
@@ -403,6 +423,7 @@ fn enchant_lines_quiet(
                 charges,
                 remaining_ms,
                 use_spell: enchants.0.use_spell(id.unsigned_abs()),
+                use_line: enchants.0.effects(id.unsigned_abs())[0].kind == ENCHANT_USE_SPELL,
                 prismatic_sockets: enchants.0.prismatic_sockets(id.unsigned_abs()),
                 condition: enchants.0.condition(id.unsigned_abs()).map(condition_view),
                 gem_item: enchants.0.gem_item(id.unsigned_abs()).unwrap_or(0),

@@ -702,7 +702,7 @@ impl<'w, 's> LiveView<'w, 's> {
     /// `GetActionCount` (`0x5a7d10`): an item's count (`0x5a8a60`), else a player spell's reagent
     /// uses (`0x801770`).
     pub(super) fn slot_count(&self, r: Resolved) -> u32 {
-        let (Some((_, me)), Some((objects, items, commands))) =
+        let (Some((_, me)), Some((objects, items, _))) =
             (self.me(), self.containers.as_ref().map(|c| c.item_reads()))
         else {
             return 0;
@@ -710,7 +710,12 @@ impl<'w, 's> LiveView<'w, 's> {
         let spells = self.spells.as_deref();
         if r.item != 0 {
             return crate::frames::action::slots::item_count(
-                me, objects, items, commands, spells, r.item,
+                me,
+                objects,
+                items,
+                self.enchants.as_deref(),
+                spells,
+                r.item,
             );
         }
         if r.spell == 0 || r.pet {

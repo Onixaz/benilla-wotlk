@@ -1570,6 +1570,16 @@ fn arena_answers(blocks: &[Block], flags: u32, instance_type: u32) -> [String; 3
 /// The map [`arena_answers`] stands on.
 const ARENA_MAP: u32 = 559;
 
+/// Adds `pairs` to the fields of the item object `guid` of [`food_app`]'s world.
+fn merge_item_fields(app: &mut App, guid: u64, pairs: &[(u16, u32)]) {
+    let entity = app.world().resource::<benilla_session::net::GuidIndex>().0[&guid];
+    app.world_mut()
+        .get_mut::<ObjectStore>(entity)
+        .expect("the item object")
+        .0
+        .merge(benilla_protocol::ObjectFields::from_pairs(pairs));
+}
+
 /// [`arena_answers`]' three answers with the muffins' template `template` (`None`: answered
 /// unknown, so none is cached), on [`ARENA_MAP`] with `Map.dbc` holding `rows` as
 /// `(map, instance type)`.
@@ -1581,6 +1591,21 @@ fn answers_on_map(
 
     const MACRO: u32 = 7;
     let mut app = food_app(false);
+    // The copy's charges as the server makes it: each block's own (`ITEM_FIELD_SPELL_CHARGES`), so
+    // that a used-up item still holds charges for the bar's count (`0x754d50`).
+    if let Some(t) = template.as_ref() {
+        let charges: Vec<(u16, u32)> = t
+            .spells
+            .iter()
+            .map(|b| {
+                (
+                    benilla_protocol::field::FIELD_ITEM_SPELL_CHARGES + u16::from(b.index),
+                    b.charges as u32,
+                )
+            })
+            .collect();
+        merge_item_fields(&mut app, 0xF0, &charges);
+    }
     app.world_mut()
         .resource_mut::<Items>()
         .insert_template(FOOD_ITEM, template);
@@ -2775,4 +2800,429 @@ fn the_worn_copy_with_a_charged_enchant_is_picked_over_an_earlier_bare_one() {
         )]));
     let seen = signalled(&mut app, |w| super::slots::aura_changed(w, ENCHANT_SPELL));
     assert_eq!(seen, [3, 5], "the later copy has the charged enchant");
+}
+
+/// The bar slot's count (`0x5a8a60`) and its two readers, `IsUsableAction` (`0x5a9eb4`, after the
+/// full pass) and `GetActionCount` (`0x5a7d43`), as `usable,noMana|count`.
+fn bar_count_answers(app: &mut App) -> String {
+    full_pass(app);
+    live_eval::<String>(
+        app,
+        "local u, oom = IsUsableAction(1) \
+         return tostring(u) .. ',' .. tostring(oom) .. '|' .. GetActionCount(1)",
+    )
+}
+
+/// The bar's count takes mask `0x80` (`0x5a8a9a`), which becomes `0x2c7`: the muffins count on
+/// the bar in the keyring and in a currency token slot, and a broken copy counts too, which
+/// `GetItemCount` and `IsUsableItem` (mask 0) pass over.
+#[test]
+fn the_bar_counts_an_item_in_any_place_and_any_state() {
+    use benilla_protocol::field::{
+        FIELD_ITEM_DURABILITY, FIELD_ITEM_MAXDURABILITY, FIELD_PLAYER_CURRENCY_TOKEN_SLOT_1,
+        FIELD_PLAYER_KEYRING_SLOT_1,
+    };
+    for (field, place) in [
+        (FIELD_PLAYER_KEYRING_SLOT_1, "the keyring"),
+        (FIELD_PLAYER_CURRENCY_TOKEN_SLOT_1, "a token slot"),
+    ] {
+        let mut app = food_app_at(false, field);
+        assert_eq!(bar_count_answers(&mut app), "1,nil|10", "{place}");
+    }
+    let mut app = food_app(false);
+    merge_item_fields(
+        &mut app,
+        0xF0,
+        &[(FIELD_ITEM_MAXDURABILITY, 50), (FIELD_ITEM_DURABILITY, 0)],
+    );
+    assert_eq!(
+        bar_count_answers(&mut app),
+        "1,nil|10",
+        "broken, on the bar"
+    );
+    assert_eq!(
+        live_eval::<String>(
+            &mut app,
+            "return GetItemCount(1487) .. ',' .. tostring(IsUsableItem(1487))"
+        ),
+        "0,nil",
+        "broken, by id: mask 0 passes it over"
+    );
+}
+
+/// An unstackable item whose base charges are below 0 counts the charges left on the copies held
+/// under mask 0 (`0x5a8b08` -> `0x754d50`, `0x753f60`): the magnitude of each copy's charges at
+/// its template's first on-use block, so a copy with none left reads 0 and greys the bar; a
+/// broken copy's charges are not summed.
+#[test]
+fn a_used_up_item_counts_its_charges_left_on_the_bar() {
+    use benilla_protocol::field::{
+        FIELD_ITEM_DURABILITY, FIELD_ITEM_MAXDURABILITY, FIELD_ITEM_SPELL_CHARGES,
+        FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY, FIELD_PLAYER_PACK_SLOT_1,
+    };
+    use benilla_protocol::messages::{ItemInfo, ItemSpellEntry, ItemUseSpell};
+    use benilla_protocol::ObjectFields;
+
+    let rig =
+        |left: i32, second: Option<(i32, bool)>| {
+            let mut app = food_app(false);
+            // The on-use block second, behind an equip block, so that its own ordinal is read.
+            let block = |index, trigger, charges| ItemSpellEntry {
+                index,
+                spell_id: if trigger == 0 { FOOD_SPELL } else { 7_597 },
+                trigger,
+                charges,
+                cooldown_ms: -1,
+                category: 0,
+                category_cooldown_ms: -1,
+            };
+            app.world_mut().resource_mut::<Items>().insert_template(
+                FOOD_ITEM,
+                Some(ItemInfo {
+                    spells: vec![block(0, 1, 0), block(1, 0, -3)],
+                    use_spell: Some(ItemUseSpell {
+                        spell_id: FOOD_SPELL,
+                        cooldown_ms: -1,
+                        category: 0,
+                        category_cooldown_ms: -1,
+                    }),
+                    ..crate::items::test_template("Wand")
+                }),
+            );
+            merge_item_fields(
+                &mut app,
+                0xF0,
+                &[
+                    (FIELD_ITEM_STACK_COUNT, 1),
+                    (FIELD_ITEM_SPELL_CHARGES + 1, left as u32),
+                ],
+            );
+            if let Some((charges, broken)) = second {
+                let mut fields = vec![
+                    (FIELD_OBJECT_ENTRY, FOOD_ITEM),
+                    (FIELD_ITEM_STACK_COUNT, 1),
+                    (FIELD_ITEM_SPELL_CHARGES + 1, charges as u32),
+                ];
+                if broken {
+                    fields.extend([(FIELD_ITEM_MAXDURABILITY, 50), (FIELD_ITEM_DURABILITY, 0)]);
+                }
+                crate::items::test_spawn_item(
+                    app.world_mut(),
+                    0xF3,
+                    ObjectFields::from_pairs(&fields),
+                    false,
+                );
+                let mut me = app
+                    .world_mut()
+                    .query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+                me.single_mut(app.world_mut()).expect("our player").0.merge(
+                    ObjectFields::from_pairs(&[(FIELD_PLAYER_PACK_SLOT_1 + 2, 0xF3)]),
+                );
+            }
+            bar_count_answers(&mut app)
+        };
+    assert_eq!(
+        rig(-2, None),
+        "1,nil|2",
+        "two charges left, spent ones read as their size"
+    );
+    assert_eq!(rig(0, None), "nil,nil|0", "none left: grey");
+    assert_eq!(
+        rig(-2, Some((-1, false))),
+        "1,nil|3",
+        "every copy held adds its own"
+    );
+    assert_eq!(
+        rig(0, Some((-4, true))),
+        "nil,nil|0",
+        "a broken copy is held, but its charges are not summed: grey"
+    );
+}
+
+/// An unstackable item whose use spell takes reagents counts its casts (`0x5a8b5d` ->
+/// `0x7ffa30`): the least of each reagent held under mask 0 over its count per cast, the keyring
+/// too; with too few for one cast it reads 0 and the bar greys.
+#[test]
+fn an_item_whose_use_spell_takes_reagents_counts_its_casts() {
+    use benilla_protocol::field::{
+        FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY, FIELD_PLAYER_KEYRING_SLOT_1,
+        FIELD_PLAYER_PACK_SLOT_1,
+    };
+    use benilla_protocol::ObjectFields;
+    const REAGENT: u32 = 17_020;
+    let rig = |held: u32, field: u16| {
+        let mut app = food_app(false);
+        let mut reagents = [(0, 0); 8];
+        reagents[0] = (REAGENT, 2);
+        app.world_mut().resource_mut::<Spells>().catalog =
+            benilla_formats::SpellCatalog::from_displays(
+                [(
+                    FOOD_SPELL,
+                    SpellDisplay {
+                        reagents,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+        crate::items::test_spawn_item(
+            app.world_mut(),
+            0xF4,
+            ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_ENTRY, REAGENT),
+                (FIELD_ITEM_STACK_COUNT, held),
+            ]),
+            false,
+        );
+        let mut me = app
+            .world_mut()
+            .query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+        me.single_mut(app.world_mut())
+            .expect("our player")
+            .0
+            .merge(ObjectFields::from_pairs(&[(field, 0xF4)]));
+        bar_count_answers(&mut app)
+    };
+    assert_eq!(
+        rig(5, FIELD_PLAYER_PACK_SLOT_1 + 2),
+        "1,nil|2",
+        "five reagents, two casts"
+    );
+    assert_eq!(
+        rig(1, FIELD_PLAYER_PACK_SLOT_1 + 2),
+        "nil,nil|0",
+        "short of one cast: grey"
+    );
+    assert!(
+        rig(4, FIELD_PLAYER_KEYRING_SLOT_1).ends_with("|2"),
+        "the count reads the keyring's reagents too"
+    );
+}
+
+/// A worn copy's use enchant gives the base charges (`0x5a86b0` -> `0x706f40`): a row with
+/// negative charges counts the charges left in the enchant slot at the use effect's index
+/// (`0x707dc0`), so the worn gloves with none left read 0 and grey, with three left read 3.
+#[test]
+fn a_worn_copys_use_enchant_charges_give_the_bar_count() {
+    use benilla_formats::{EnchantCatalog, EnchantEffect, GemPropertiesCatalog};
+    use benilla_protocol::field::FIELD_ITEM_ENCHANTMENT_1_1;
+    let rig = |left: u32| {
+        let mut app = use_enchant_app(EnchantedCopy::Worn, false, rocket(), None);
+        let mut effects = [EnchantEffect::default(); 3];
+        effects[0] = EnchantEffect {
+            kind: 7,
+            arg: USE_ENCHANT_SPELL,
+            ..Default::default()
+        };
+        app.insert_resource(crate::items::Enchants(
+            EnchantCatalog::from_rows(
+                std::collections::HashMap::new(),
+                std::collections::HashMap::new(),
+                std::collections::HashMap::new(),
+            )
+            .with_row(3_603, u32::MAX, effects),
+            GemPropertiesCatalog::default(),
+        ));
+        merge_item_fields(&mut app, 0xF1, &[(FIELD_ITEM_ENCHANTMENT_1_1 + 2, left)]);
+        // Only the worn gloves: the muffins leave the backpack.
+        let mut me = app
+            .world_mut()
+            .query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+        me.single_mut(app.world_mut()).expect("our player").0.merge(
+            benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_PLAYER_PACK_SLOT_1,
+                0,
+            )]),
+        );
+        app.insert_non_send_resource(UiScript::new().unwrap());
+        bar_count_answers(&mut app)
+    };
+    assert_eq!(rig(3), "1,nil|3", "three charges left in the enchant slot");
+    assert_eq!(rig(0), "nil,nil|0", "none left: grey");
+}
+
+/// The reagent casts pass over the reagent entry `-2` and a count below 0 (`0x7ffa75`,
+/// `0x7ffa81`), as Create Healthstone's row (5699: a Soul Shard and `-2`) has them: the bar's item
+/// count (`0x5a8a60` -> `0x7ffa30`) reads the real reagent's casts. Where the casts are above 0,
+/// only the count is asserted: whether the item is then lit is the usable walk's reagent test
+/// (`0x80926e`-`0x80931f`), which reads the entry -2 as the free bag slots (`0x754d00` ->
+/// `0x754470`) and compares signed; that walk rule is a separate fix.
+#[test]
+fn the_bars_item_count_passes_over_reagent_entry_minus_2() {
+    use benilla_protocol::field::{
+        FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY, FIELD_PLAYER_PACK_SLOT_1,
+    };
+    use benilla_protocol::ObjectFields;
+    const SHARD: u32 = 6_265;
+    let rig_row = |reagents: [(u32, u32); 8]| {
+        let mut app = food_app(false);
+        app.world_mut().resource_mut::<Spells>().catalog =
+            benilla_formats::SpellCatalog::from_displays(
+                [(
+                    FOOD_SPELL,
+                    SpellDisplay {
+                        reagents,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+        crate::items::test_spawn_item(
+            app.world_mut(),
+            0xF4,
+            ObjectFields::from_pairs(&[(FIELD_OBJECT_ENTRY, SHARD), (FIELD_ITEM_STACK_COUNT, 3)]),
+            false,
+        );
+        let mut me = app
+            .world_mut()
+            .query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+        me.single_mut(app.world_mut())
+            .expect("our player")
+            .0
+            .merge(ObjectFields::from_pairs(&[(
+                FIELD_PLAYER_PACK_SLOT_1 + 2,
+                0xF4,
+            )]));
+        bar_count_answers(&mut app)
+    };
+    let rig = |second: (u32, u32)| {
+        let mut reagents = [(0, 0); 8];
+        reagents[0] = (SHARD, 1);
+        reagents[1] = second;
+        rig_row(reagents)
+    };
+    let count = |answers: String| answers.rsplit('|').next().unwrap_or_default().to_owned();
+    assert_eq!(
+        count(rig((benilla_ui::frames::items::REAGENT_PASSED_OVER, 1))),
+        "3",
+        "entry -2 passed over: three shards, three casts"
+    );
+    assert_eq!(
+        count(rig((SHARD + 1, (-1i32).cast_unsigned()))),
+        "3",
+        "a count of -1 takes nothing"
+    );
+    assert_eq!(
+        rig((SHARD + 1, 1)),
+        "nil,nil|0",
+        "a real reagent not held: no cast, grey"
+    );
+    // The pre-loop (`0x5a8b61`-`0x5a8b7d`) takes the entry -2 as a reagent, so a row with only
+    // that entry goes to the casts, which take none of it: 0, grey.
+    let mut only = [(0, 0); 8];
+    only[0] = (benilla_ui::frames::items::REAGENT_PASSED_OVER, 1);
+    assert_eq!(
+        rig_row(only),
+        "nil,nil|0",
+        "only entry -2: the use spell has a reagent, and no cast"
+    );
+}
+
+/// `GetActionCount` of a spell slot reads its reagent casts (`0x5a7d10` -> `0x801770` ->
+/// `0x7ffa30`), which pass over the reagent entry `-2` (`0x7ffa75`) and a count below 0
+/// (`0x7ffa81`): the spell fed by the muffins' pairs still reads 5 casts.
+#[test]
+fn a_spell_slots_count_passes_over_reagent_entry_minus_2() {
+    for (second, what) in [
+        (
+            (benilla_ui::frames::items::REAGENT_PASSED_OVER, 1),
+            "entry -2",
+        ),
+        ((FOOD_ITEM + 1, (-1i32).cast_unsigned()), "a count of -1"),
+    ] {
+        let mut app = bar_app();
+        // bar_app's two rows again, the muffin spell's with the second reagent.
+        let mut reagents = [(0, 0); 8];
+        reagents[0] = (FOOD_ITEM, 2);
+        reagents[1] = second;
+        app.world_mut().resource_mut::<Spells>().catalog =
+            benilla_formats::SpellCatalog::from_displays(
+                [
+                    (
+                        FOOD_SPELL,
+                        SpellDisplay {
+                            attributes: 0x1800_0100,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        MUFFIN_SPELL,
+                        SpellDisplay {
+                            reagents,
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+        assert_eq!(
+            live_eval::<i64>(&mut app, "return GetActionCount(2)"),
+            5,
+            "{what} is passed over"
+        );
+    }
+}
+
+/// The item update signals another item's slot whose use spell takes the updated item as a
+/// reagent (`0x5aa73f`-`0x5aa7f3`), reading that item's base charges and use spell as its count
+/// does: a worn copy's use enchant first (`0x5a86b0` -> `0x706f40`, `0x707c60`). The gloves'
+/// template has no use spell; their enchant's spell takes the shard, so a shard's update signals
+/// their two slots (the item and a macro bound to it); a spell that doesn't take it, or an enchant
+/// whose charges are below 0 (`0x5aa76c`), leaves the slots alone.
+#[test]
+fn an_item_update_signals_a_worn_copys_use_enchant_spell_that_takes_it() {
+    const SHARD: u32 = 6_265;
+    let rig_charged = |takes: bool, spent_on_use: bool| {
+        let mut rocket = rocket();
+        if takes {
+            rocket.reagents[0] = (SHARD, 1);
+        }
+        let mut app = use_enchant_app(EnchantedCopy::Worn, false, rocket, None);
+        // The slot signal reaches Lua through the event queue, which the fixture lacks.
+        app.init_resource::<crate::ui_host::script::live::UiEvents>();
+        if spent_on_use {
+            // The use enchant's row with charges below 0 (`0x706f40`): the leg skips it
+            // (`0x5aa76c`).
+            use benilla_formats::{EnchantCatalog, EnchantEffect, GemPropertiesCatalog};
+            let mut effects = [EnchantEffect::default(); 3];
+            effects[0] = EnchantEffect {
+                kind: 7,
+                arg: USE_ENCHANT_SPELL,
+                ..Default::default()
+            };
+            app.insert_resource(crate::items::Enchants(
+                EnchantCatalog::from_rows(
+                    std::collections::HashMap::new(),
+                    std::collections::HashMap::new(),
+                    std::collections::HashMap::new(),
+                )
+                .with_row(3_603, u32::MAX, effects),
+                GemPropertiesCatalog::default(),
+            ));
+        }
+        live_eval::<()>(
+            &mut app,
+            "Seen = {} \
+             local f = CreateFrame('Frame') f:RegisterEvent('ACTIONBAR_SLOT_CHANGED') \
+             f:SetScript('OnEvent', function(_, _, a) Seen[#Seen + 1] = a end)",
+        );
+        super::slots::update_item(app.world_mut(), SHARD);
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
+        live_eval::<Vec<i64>>(&mut app, "return Seen")
+    };
+    let rig = |takes: bool| rig_charged(takes, false);
+    assert_eq!(
+        rig_charged(true, true),
+        Vec::<i64>::new(),
+        "base charges below 0: no signal"
+    );
+    assert_eq!(
+        rig(true),
+        [1, 2],
+        "the gloves' item slot and macro slot signal"
+    );
+    assert_eq!(rig(false), Vec::<i64>::new(), "no reagent taken: no signal");
 }

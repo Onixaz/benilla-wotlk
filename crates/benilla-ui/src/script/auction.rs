@@ -79,6 +79,8 @@ fn sort_column(name: &str) -> Option<u8> {
 /// One auction row, resolved by the app from a wire record.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AuctionItemRow {
+    /// The listing's spell charges (`0x62fe6f`).
+    pub spell_charges: i32,
     /// The wire auction id a bid or a cancel addresses; never shown.
     pub auction_id: u32,
     pub item_id: u32,

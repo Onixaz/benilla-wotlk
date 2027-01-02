@@ -440,6 +440,7 @@ impl AuctionLookups<'_, '_> {
             time_left: entry.expires_at - self.now(),
             sold: entry.sold,
             link,
+            spell_charges: w.spell_charges,
         }
     }
 }
