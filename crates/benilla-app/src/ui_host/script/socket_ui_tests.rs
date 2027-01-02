@@ -101,7 +101,7 @@ fn description(s: &mut UiScript) -> Vec<String> {
 #[test]
 fn the_socketing_window_places_a_gem_and_accepts_it() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -194,7 +194,7 @@ fn the_socketing_window_places_a_gem_and_accepts_it() {
 #[test]
 fn the_accept_sends_its_gems_where_the_call_applies() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -223,7 +223,7 @@ fn the_accept_sends_its_gems_where_the_call_applies() {
 #[test]
 fn a_socket_result_shows_the_gem_as_existing() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -279,7 +279,7 @@ fn a_socket_result_shows_the_gem_as_existing() {
 #[test]
 fn a_refundable_purchase_raises_the_refund_confirm() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =

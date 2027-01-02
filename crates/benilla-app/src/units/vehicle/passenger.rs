@@ -1673,7 +1673,7 @@ fn post(world: &mut World, unit: Entity) {
         .unwrap_or(0);
     let grouped = guid == me
         || world
-            .get_resource::<crate::windows::party::GroupState>()
+            .get_resource::<crate::frames::party::GroupState>()
             .is_some_and(|g| g.is_member_or_pet(guid));
     let told = world
         .get_resource::<VehicleTables>()

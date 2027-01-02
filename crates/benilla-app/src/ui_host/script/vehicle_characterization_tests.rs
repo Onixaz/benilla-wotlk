@@ -132,7 +132,7 @@ fn control(mover: u64) -> SessionEvent {
 /// The movement's last update no later than the frame's clock, as the input pass finds it.
 fn clock_is_the_last_update(rig: &mut Rig) {
     let world = rig.app.world_mut();
-    let now = crate::host::async_clock::frame_now(world);
+    let now = crate::runtime::async_clock::frame_now(world);
     world.resource_mut::<crate::player::Player>().driven.last_ms = Some(now);
 }
 
@@ -1631,13 +1631,13 @@ fn mouse_aim_sets_the_pitch_at_each_moves_own_clock() {
         .init_resource::<InputQueue>()
         .add_systems(
             PreUpdate,
-            deliver.after(crate::glue::loading_screen::input::CoverInput),
+            deliver.after(crate::ui_host::loading_screen::input::CoverInput),
         )
         .add_systems(
             Update,
             snapshot_input_queue
                 .in_set(GameLoop::Input)
-                .after(crate::host::bindings::BindingSet),
+                .after(crate::runtime::bindings::BindingSet),
         );
     super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(&format!(
@@ -1713,7 +1713,7 @@ fn mouse_aim_route_follows_the_movers_flags_on_each_move() {
     rig.app.init_resource::<NextFlags>().add_systems(
         Update,
         flip.in_set(GameLoop::Input)
-            .before(crate::host::bindings::BindingSet),
+            .before(crate::runtime::bindings::BindingSet),
     );
     // Off land: the camera's pitch turns and the mover follows it past the row's offset.
     let before = cam_pitch(&mut rig);
@@ -1777,7 +1777,7 @@ fn the_camera_route_sets_the_offset_and_resets_a_key_moved_pitch_on_a_horizontal
         Update,
         snapshot_input_queue
             .in_set(GameLoop::Input)
-            .after(crate::host::bindings::BindingSet),
+            .after(crate::runtime::bindings::BindingSet),
     );
     // The pitch keys moved the mover away from the camera's aim.
     let aim = cam_pitch(&mut rig);
@@ -1864,7 +1864,7 @@ fn a_gated_mouse_move_sets_no_vehicle_pitch() {
         Update,
         snapshot_input_queue
             .in_set(GameLoop::Input)
-            .after(crate::host::bindings::BindingSet),
+            .after(crate::runtime::bindings::BindingSet),
     );
     let sets = |rig: &mut Rig| -> Vec<f32> {
         rig.app
@@ -2544,7 +2544,7 @@ fn the_battlefield_vehicle_list_follows_its_units() {
         call(&mut rig, "return tostring(GetNumBattlefieldVehicles())"),
         "40"
     );
-    assert!(crate::ui_host::script::run_leave_world_sweep(
+    assert!(crate::frames::lifecycle::run_leave_world_sweep(
         rig.app.world_mut()
     ));
     assert_eq!(listed(&rig), [0u64; 0]);

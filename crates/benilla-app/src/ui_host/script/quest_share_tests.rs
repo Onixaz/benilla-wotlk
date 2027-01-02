@@ -1,5 +1,5 @@
 //! The stock escort-quest confirm, `QUEST_ACCEPT`, raised by the `QUEST_ACCEPT_CONFIRM` that
-//! `windows::quest_share`'s feed fires. Yes sends; there is no decline packet.
+//! `frames::quest_share`'s feed fires. Yes sends; there is no decline packet.
 
 use benilla_ui::script::{ScriptValue, UiScript};
 

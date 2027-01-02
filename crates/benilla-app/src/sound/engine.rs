@@ -13,7 +13,7 @@
 
 use bevy::prelude::*;
 
-use crate::host::cvars::{CvarChanged, Cvars};
+use crate::runtime::cvars::{CvarChanged, Cvars};
 
 use super::{output, SoundOutput};
 
@@ -109,7 +109,7 @@ fn settings_from(drivers: &OutputDrivers, get: impl Fn(&str) -> Option<String>) 
 /// the plugin's build.
 pub(super) fn boot_settings() -> (OutputDrivers, EngineSettings) {
     let drivers = OutputDrivers(output::device_names());
-    let settings = settings_from(&drivers, crate::host::cvars::boot_cvar);
+    let settings = settings_from(&drivers, crate::runtime::cvars::boot_cvar);
     (drivers, settings)
 }
 

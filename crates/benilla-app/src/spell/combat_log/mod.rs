@@ -12,10 +12,10 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::MissType;
 use bevy::prelude::*;
 
+use crate::frames::chat::ChatSink as _;
 use crate::net::NetHandlerApp;
 use crate::units::combat_text::CombatTextSpawn;
 use crate::units::creature_anim::{defends, DefenseAnim, SpellClang};
-use crate::windows::chat::ChatSink as _;
 use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid, ServerSoundMessage};
 
 pub(crate) mod chat;
@@ -501,7 +501,7 @@ struct Progress<'w, 's> {
 fn on_xp_gain(
     In(ev): In<SessionEvent>,
     mut p: Progress,
-    rest_states: Option<Res<crate::windows::unit::RestStates>>,
+    rest_states: Option<Res<crate::frames::unit::RestStates>>,
 ) {
     if let SessionEvent::XpGain(x) = ev {
         let me = p.self_guid.0.and_then(|g| p.index.0.get(&g).copied());

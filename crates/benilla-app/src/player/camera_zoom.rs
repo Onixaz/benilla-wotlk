@@ -165,7 +165,7 @@ pub(crate) fn set_vehicle_zoom(
     rig: &mut CameraControl,
     (enabled, duration, animate): (bool, f32, bool),
     cam: Option<&super::camera::FlyCam>,
-    cvars: &mut crate::host::cvars::Cvars,
+    cvars: &mut crate::runtime::cvars::Cvars,
 ) {
     if rig.vehicle_zoom == enabled {
         return;
@@ -245,7 +245,7 @@ pub(crate) fn zoom_in_call(world: &mut World, scroll: f32) {
         return;
     };
     let now = world
-        .get_resource::<crate::host::async_clock::InputEventTime>()
+        .get_resource::<crate::runtime::async_clock::InputEventTime>()
         .map_or(0, |t| t.0);
     if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
         // Nothing zooms over a vehicle seat's zoom (`0x5ff956`, `0x5ffa66`).
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn the_vehicle_zoom_glides_out_to_its_saved_distance_and_back() {
-        let mut cvars = crate::host::cvars::Cvars::default();
+        let mut cvars = crate::runtime::cvars::Cvars::default();
         let mut rig = CameraControl {
             target_distance: 12.0,
             distance: 12.0,
@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn an_unanimated_toggle_saves_and_keeps_the_distance() {
-        let mut cvars = crate::host::cvars::Cvars::default();
+        let mut cvars = crate::runtime::cvars::Cvars::default();
         let mut rig = CameraControl {
             target_distance: 20.0,
             distance: 20.0,

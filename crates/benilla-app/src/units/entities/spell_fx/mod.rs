@@ -1245,7 +1245,7 @@ pub(super) fn model_attach_local(a: &benilla_formats::ModelAttach) -> (Vec3, Qua
 
 /// Whether an `EffectApplyAuraName` slot is `SPELL_AURA_MOD_ROOT` (26): the client's
 /// `spellRec+0x16c[0..2] == 0x1a` scan that arms the re-plant flag `0x4000`.
-fn spell_has_root_aura(spells: Option<&crate::windows::action::Spells>, spell_id: u32) -> bool {
+fn spell_has_root_aura(spells: Option<&crate::frames::action::Spells>, spell_id: u32) -> bool {
     const SPELL_AURA_MOD_ROOT: u32 = 26;
     spells
         .and_then(|s| s.catalog.get(spell_id))
@@ -1258,7 +1258,7 @@ const SPELL_ATTR_EX5_FORCE_PROJECTION: u32 = 0x4000_0000;
 /// Whether the spell's kit effects keep their particles' full rate at any distance: a `Spell.dbc`
 /// missile id (column 227, record `+0x28c`) above 0 (`0x745312`-`0x74531b`, `0x802374`-`0x80237b`).
 pub(super) fn keeps_full_rate(
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
     spell_id: u32,
 ) -> bool {
     spells
@@ -1269,7 +1269,7 @@ pub(super) fn keeps_full_rate(
 /// Whether `spell_id`'s effects draw their projected batches whatever `projectedTextures` says
 /// (attribute ExE `0x40000000`, `0x6f9acf`, [`benilla_world::model_render::ForcedProjection`]).
 pub(super) fn spell_forces_projection(
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
     spell_id: u32,
 ) -> bool {
     spells
@@ -1326,7 +1326,7 @@ pub(super) struct EffectLists<'w, 's> {
         ),
     >,
     points: Query<'w, 's, (Entity, &'static mut super::dest_fx::GroundFx)>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
 }
 
 /// Apply the router's [`SpellKitFx`] edges per unit in emission order: `Begin` records instances,
@@ -1655,7 +1655,7 @@ const LOOT_SPARKLE_KEY: u32 = u32::MAX;
 fn clear_effect_list(
     instances: &mut Vec<FxInstance>,
     mode: EffectListClear,
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
     commands: &mut Commands,
     emitters: &mut Query<&mut benilla_world::particles::ParticleEmitter>,
 ) {
@@ -1770,7 +1770,7 @@ pub(super) struct HangFx<'w, 's> {
     >,
     fx: Option<ResMut<'w, SpellFx>>,
     asset_server: Res<'w, AssetServer>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     sizes: crate::units::entities::effect_size::EffectSizes<'w>,
     visuals: Option<Res<'w, crate::units::creature_anim::SpellVisuals>>,
     time: Res<'w, Time>,
@@ -2092,7 +2092,7 @@ struct KeyTarget {
 pub(super) struct FxKeys<'w> {
     sounds: MessageWriter<'w, AnimSoundEvent>,
     wounds: MessageWriter<'w, crate::units::creature_anim::KeyWound>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     visuals: Option<Res<'w, crate::units::creature_anim::SpellVisuals>>,
 }
 
@@ -2371,9 +2371,9 @@ mod tests {
             };
             (id, spell)
         });
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(spells.into()),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let mut dm = crate::units::entities::empty_shell();
         dm.parts = Some(Vec::new());
@@ -2683,9 +2683,9 @@ mod tests {
         app.add_message::<AnimSoundEvent>()
             .add_message::<KeyWound>()
             .init_resource::<benilla_assets::AnimRng>()
-            .insert_resource(crate::windows::action::Spells {
+            .insert_resource(crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(spells.into()),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             })
             .insert_resource(SpellVisuals(
                 benilla_formats::SpellVisualCatalog::from_tables(visuals.into(), HashMap::new()),

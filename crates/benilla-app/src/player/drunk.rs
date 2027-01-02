@@ -124,12 +124,12 @@ const ALWAYS_ALLOW_PITCHING: u16 = 0x20;
 pub(crate) fn wobble_mover(world: &mut World) {
     // The world frame's update reads the clock and hands it to the display update (`0x86ae20` at
     // `0x4f8752`, `0x6deb30` at `0x4f875a`).
-    let now_ms = crate::host::async_clock::now(world);
+    let now_ms = crate::runtime::async_clock::now(world);
     let Ok(pitched) = world.run_system_cached_with(queue_wobble, now_ms) else {
         return;
     };
     if pitched {
-        crate::windows::loot::close_on_move_start_now(world);
+        crate::frames::loot::close_on_move_start_now(world);
     }
 }
 
@@ -140,7 +140,7 @@ fn queue_wobble(
     follow: Res<super::FollowState>,
     approach: Res<super::Approach>,
     rig: Res<super::CameraControl>,
-    binds: Option<Res<crate::host::bindings::BindingsState>>,
+    binds: Option<Res<crate::runtime::bindings::BindingsState>>,
     mode: Option<Res<crate::spell::auto_combat::CombatModeFlags>>,
     body: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::Embodied>>,
     hold: crate::units::vehicle::MoverHold,

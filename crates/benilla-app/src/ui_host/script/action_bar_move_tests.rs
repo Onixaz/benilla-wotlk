@@ -76,7 +76,7 @@ fn bar_errors(s: &mut UiScript) -> Vec<String> {
 #[test]
 fn a_drag_onto_an_empty_button_moves_the_action_and_clears_the_cursor() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = bar("barmove-drag-empty", false);
@@ -101,7 +101,7 @@ fn a_drag_onto_an_empty_button_moves_the_action_and_clears_the_cursor() {
 #[test]
 fn a_drag_onto_an_occupied_button_hops_the_displaced_action() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = bar("barmove-drag-occupied", true);
@@ -138,7 +138,7 @@ fn a_drag_onto_an_occupied_button_hops_the_displaced_action() {
 #[test]
 fn a_pickup_then_a_click_places_the_action() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = bar("barmove-click", false);

@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::game_loop::{GameLoop, GameLoopPlugin, PaintStep};
-use crate::glue::loading_screen::LoadingScreen;
 use crate::net::NetHandlerApp;
+use crate::ui_host::loading_screen::LoadingScreen;
 use benilla_session::net::{NetEvents, SelfPlayer};
 use benilla_ui::script::UiScript;
 use crossbeam_channel::Sender;
@@ -13,7 +13,7 @@ use crossbeam_channel::Sender;
 fn on_cover(
     In(ev): In<SessionEvent>,
     mut pending: ResMut<PendingTransfer>,
-    mut cover: crate::glue::loading_screen::TransferRaise,
+    mut cover: crate::ui_host::loading_screen::TransferRaise,
 ) {
     match ev {
         SessionEvent::TransferPending {
@@ -109,7 +109,7 @@ fn no_on_update_runs_from_a_transfers_packet_to_our_create() {
     assert_eq!(n, 1, "the new world loads");
     assert!((t - t0 - 0.75).abs() < 1e-6, "{t0} -> {t}");
     app.world_mut().spawn(SelfPlayer);
-    crate::glue::loading_screen::see_through_at_create(app.world_mut());
+    crate::ui_host::loading_screen::see_through_at_create(app.world_mut());
     assert!(app.world().resource::<LoadingScreen>().covering());
     assert_eq!(pass(&mut app).0, 2, "our create");
 }

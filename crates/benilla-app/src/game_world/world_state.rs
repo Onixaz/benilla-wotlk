@@ -1,7 +1,7 @@
 //! The world-state table, the server's key/value scoreboard from `SMSG_INIT_WORLD_STATES` and
 //! `SMSG_UPDATE_WORLD_STATE`. Read by the NPC-text `$<n>w`/`$<n>e` tokens
 //! ([`crate::ui_host::npc_text`]) and by the world map's landmark pass
-//! ([`crate::windows::world_map`]), where an `AreaPOI.dbc` row with a `WorldStateID` shows only
+//! ([`crate::frames::world_map`]), where an `AreaPOI.dbc` row with a `WorldStateID` shows only
 //! while that state is nonzero.
 //!
 //! The reference keeps an open hash keyed by the raw wire dword (bucket `mask & key`, value at node
