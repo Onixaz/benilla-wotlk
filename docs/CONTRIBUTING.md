@@ -28,12 +28,34 @@ that says `Fixes #N` as soon as you have a first commit.
 - Features 3.3.5a does not have and behaviour changed because it seems better.
   They live on top of benilla ("Building on top"), so that what benilla does is what 3.3.5a does,
   for everyone who builds on it. A deviation from the reference is the maintainer's call and is
-  recorded where it lives; a pull request is not the place to propose one.
+  recorded as "Deviations" below says; a pull request is not the place to propose one.
 - Anything from a WoW install: art, models, sounds, maps, data, and interface code (FrameXML and
   GlueXML), which runs off the player's own install (`docs/METHOD.md`).
 - Big or mixed changes. One change per pull request, small enough to read in one sitting.
 - A DBC table read and never used. A table comes in with the feature that reads it, built from
   12340's readers of it (`crates/benilla-formats/tests/dbc_coverage.rs`).
+
+## Deviations
+
+Where benilla differs from 12340 on purpose, `docs/DEVIATIONS.md` says so. It holds the links
+alone; each deviation stands on its topic's page under `docs/deviations/`. So that the pages stay
+true and in order:
+
+- **In the same pull request.** Once the maintainer has agreed to a deviation, the change that
+  makes it adds its entry. A change that alters one updates the entry, one that brings 12340's
+  behaviour back deletes it, and one that moves the file an entry names corrects the name.
+- **In the code too.** The comment beside the code names the reference fact and why we differ. A
+  comment alone is not enough, and neither is an entry alone.
+- **In its place.** An entry goes on the page and under the heading of its topic, next to the
+  entries on the same thing, or last in that table when there are none. Look for one that already
+  covers it first. A new heading or page is for a topic that no page has, and a new page gets its
+  row in `docs/DEVIATIONS.md`.
+- **In the page's form.** A table row says what it is and in which file, what 12340 does, with the
+  address checked in the client, and what benilla does, with the reason where it is not plain. One
+  that needs more room gets a heading with a **12340** and a **benilla** point, as in
+  `docs/deviations/bugs.md`.
+- **Only deviations.** Work not done yet is an issue. A bug in 12340 that benilla copies is no
+  deviation, and a difference nobody can see or hear stays in the code's comment.
 
 ## Building on top
 

@@ -9,10 +9,11 @@ benilla does what 3.3.5a does, as a modern, idiomatic client.
 
 A change is right when it makes benilla more like 3.3.5a or fixes a bug, with evidence from the
 reference, in one small piece, with the gates green. A deviation from the reference is the
-maintainer's call alone, and each one is written down where it lives: a CVar's `Deviates` row, a
-comment naming the reference fact and why we differ. Anything else lives on top of benilla, in a
-crate of its own or a fork, and benilla opens a piece of itself to such a crate only when its own
-3.3.5a work creates that piece (`docs/CONTRIBUTING.md`, "Building on top").
+maintainer's call alone, and each one is written down twice in the same change: where it lives (a
+CVar's `Deviates` row, a comment naming the reference fact and why we differ) and on its topic's
+page under `docs/deviations/` (`docs/CONTRIBUTING.md`, "Deviations"). Anything else lives on top of
+benilla, in a crate of its own or a fork, and benilla opens a piece of itself to such a crate only
+when its own 3.3.5a work creates that piece (`docs/CONTRIBUTING.md`, "Building on top").
 
 ## The loop
 
