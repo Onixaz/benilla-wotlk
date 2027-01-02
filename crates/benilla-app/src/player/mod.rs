@@ -447,7 +447,7 @@ impl Plugin for PlayerPlugin {
                 PreUpdate,
                 camera::poll_macos_mouse_delta
                     .after(bevy::input::InputSystems)
-                    .before(crate::glue::loading_screen::CoverInput)
+                    .before(crate::ui_host::loading_screen::CoverInput)
                     .run_if(resource_equals(
                         crate::runtime::bindings::RelativeMoves::Polled,
                     ))

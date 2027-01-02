@@ -51,7 +51,7 @@ impl GlueScreen {
 /// builder's steps from the toc on. Returns every failure; a loader error is tagged
 /// `"GlueXML/<file>: <error>"`, a handler that raised during the walk is one too. The load's record
 /// is left for [`finish_glue_load_log`].
-pub(super) fn load_glue(script: &mut UiScript) -> Vec<String> {
+pub(crate) fn load_glue(script: &mut UiScript) -> Vec<String> {
     let mut failures = match reference_ui::glue() {
         Some(glue) => {
             let mut toc = benilla_ui::status::Status::default();
@@ -90,13 +90,13 @@ pub(super) fn load_glue(script: &mut UiScript) -> Vec<String> {
 }
 
 /// Drain the glue load's record into `Logs\GlueXML.log`, as the builder does after `FRAMES_LOADED`.
-pub(super) fn finish_glue_load_log(script: &mut UiScript) {
+pub(crate) fn finish_glue_load_log(script: &mut UiScript) {
     script.finish_ui_load_log();
     super::load_log::write_glue(script.take_load_log_writes());
 }
 
 /// Put `screen` up: `SET_GLUE_SCREEN` with its key as `arg1` (event 0).
-pub(super) fn set_glue_screen(script: &mut UiScript, screen: GlueScreen) {
+pub(crate) fn set_glue_screen(script: &mut UiScript, screen: GlueScreen) {
     script.fire_event(
         "SET_GLUE_SCREEN",
         vec![ScriptValue::Str(screen.key().to_string())],

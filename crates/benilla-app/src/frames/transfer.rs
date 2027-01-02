@@ -48,7 +48,7 @@ fn load_map_difficulties(mut commands: Commands, assets: Option<Res<WorldAssets>
 /// `SMSG_TRANSFER_PENDING` clears the client controls first (`0x4014ce` -> `0x5194c0`): the cursor
 /// cleared (`0x5194c4` -> `0x519280`), its signal raised at once, then our casts (`0x5194cc`), our
 /// own spell's targeting cursor first, as the handler's next step. The screen is
-/// [`crate::glue::loading_screen`]'s, off the same latch.
+/// [`crate::ui_host::loading_screen`]'s, off the same latch.
 fn on_transfer_pending(In(ev): In<SessionEvent>, world: &mut World) {
     if !matches!(ev, SessionEvent::TransferPending { .. }) {
         return;
@@ -74,7 +74,7 @@ fn on_difficulty_change(
     In(ev): In<SessionEvent>,
     mut group: ResMut<crate::frames::party::GroupState>,
     mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
-    mut screen: ResMut<crate::glue::loading_screen::LoadingScreen>,
+    mut screen: ResMut<crate::ui_host::loading_screen::LoadingScreen>,
     instance: Option<Res<crate::frames::instance::InstanceState>>,
     difficulties: Res<MapDifficulties>,
     time: Res<Time<Real>>,
@@ -259,7 +259,7 @@ mod tests {
             let mut world = World::new();
             world.init_resource::<crate::frames::party::GroupState>();
             world.init_resource::<crate::ui_host::script::live::UiEvents>();
-            world.init_resource::<crate::glue::loading_screen::LoadingScreen>();
+            world.init_resource::<crate::ui_host::loading_screen::LoadingScreen>();
             world.init_resource::<MapDifficulties>();
             world.init_resource::<Time<Real>>();
             world.init_resource::<crate::frames::instance::InstanceState>();
@@ -274,7 +274,7 @@ mod tests {
                 )
                 .unwrap();
             world
-                .resource::<crate::glue::loading_screen::LoadingScreen>()
+                .resource::<crate::ui_host::loading_screen::LoadingScreen>()
                 .map()
         };
         assert_eq!(raise(Some(36)), Some(36), "the UI's map");

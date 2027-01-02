@@ -1554,7 +1554,7 @@ pub(super) fn seat(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_host::script_calls::raise_step_tests::RaiseRig;
+    use crate::frames::lua_api::calls::raise_step_tests::RaiseRig;
     use benilla_session::net::ClientCommand;
 
     /// Each pitch stop the executor ran clears the stored target, then reports the angle before
@@ -1572,7 +1572,7 @@ mod tests {
             raw_facing: 0.0,
         });
         world.insert_resource(crate::units::vehicle::MoverGlobal(
-            crate::ui_host::script_calls::raise_step_tests::ME,
+            crate::frames::lua_api::calls::raise_step_tests::ME,
         ));
         let stops = |world: &mut World| {
             let mut asked = driven::Asked {

@@ -163,8 +163,8 @@ impl RigSpec {
                 format!(
                     "{} {} {}",
                     if g == 1 { "female" } else { "male" },
-                    crate::frames::unit::race_names(r).map_or("?", |(d, _)| d),
-                    crate::frames::unit::class_names(c).map_or("?", |(d, _)| d),
+                    crate::runtime::locale_names::race_names(r).map_or("?", |(d, _)| d),
+                    crate::runtime::locale_names::class_names(c).map_or("?", |(d, _)| d),
                 )
             });
         let mut extras = Vec::new();

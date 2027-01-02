@@ -33,6 +33,8 @@ pub(crate) mod logging;
 mod net;
 #[cfg(test)]
 mod notice_tests;
+/// The chat's steps on the handler queue.
+mod queued;
 /// The `AUTO_JOIN_GUILD_CHANNEL` cascade, the one place the client joins or leaves
 /// `GuildRecruitment - City` on its own.
 mod recruitment;
@@ -65,6 +67,7 @@ pub(crate) use feed::{
 pub(crate) use frames::{
     add_chat_line_in_call, add_chat_line_now, add_combat_line_now, ChatWindows,
 };
+pub(crate) use queued::LineArg;
 pub(crate) use recruitment::{
     set_mode_from_cvar as set_guild_recruitment_mode, update_guild_status_step,
     zone_text_runs_zone_update, zone_update_after_cinematic, zone_update_on_landing,

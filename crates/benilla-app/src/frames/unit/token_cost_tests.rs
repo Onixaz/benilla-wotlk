@@ -6,9 +6,10 @@ use benilla_protocol::ObjectFields;
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
+use crate::frames::lua_api::live::VIEW_BUILDS;
 use crate::frames::party::{GroupState, GROUPTYPE_RAID};
 use crate::target::Selection;
-use crate::ui_host::script::live::{with_live_world, VIEW_BUILDS};
+use crate::ui_host::script::live::with_live_world;
 use benilla_session::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 
 const ME: u64 = 0x10;

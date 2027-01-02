@@ -1132,7 +1132,7 @@ fn run_container_clicks(world: &mut World) {
     else {
         return;
     };
-    crate::ui_host::script_calls::in_call_order(&mut script, |_, call| {
+    crate::frames::lua_api::calls::in_call_order(&mut script, |_, call| {
         crate::ui_host::script::safe_world::lend(world, |_| {
             crate::ui_host::script::safe_world::with_world(|world| match call {
                 ScriptCall::UseContainerItem { bag, slot } => {

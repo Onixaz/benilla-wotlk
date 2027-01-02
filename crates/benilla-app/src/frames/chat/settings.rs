@@ -985,15 +985,15 @@ POSITION "
         );
 
         let mut world = World::new();
-        world.init_resource::<crate::ui_host::script::AddOnIdentity>();
+        world.init_resource::<crate::frames::lifecycle::AddOnIdentity>();
         world.init_resource::<crate::frames::minimap::MinimapZoom>();
-        world.init_resource::<crate::ui_host::script::ReloadUiPending>();
+        world.init_resource::<crate::frames::lifecycle::ReloadUiPending>();
         world.init_resource::<super::super::edit::ChannelState>();
         world.init_resource::<ChatWindowFile>();
         let path = ready_chat_slot(&mut world, &tmp);
-        crate::ui_host::script::setup_script(&mut world);
+        crate::frames::lifecycle::setup_script(&mut world);
         world.insert_resource(probe_roster("Reloadprobe"));
-        crate::ui_host::script::load_ingame_ui_on_world_entry(&mut world);
+        crate::frames::lifecycle::load_ingame_ui_on_world_entry(&mut world);
 
         world
             .non_send_resource_mut::<UiScript>()
@@ -1005,9 +1005,9 @@ POSITION "
             benilla_session::char_select::ClientState::InWorld,
         ));
         world
-            .resource_mut::<crate::ui_host::script::ReloadUiPending>()
+            .resource_mut::<crate::frames::lifecycle::ReloadUiPending>()
             .0 = true;
-        crate::ui_host::script::run_pending_reload(&mut world);
+        crate::frames::lifecycle::run_pending_reload(&mut world);
 
         let on_disk = std::fs::read_to_string(&path).expect("the shutdown wrote the file");
         assert!(
@@ -1095,15 +1095,15 @@ POSITION "
              Kicked\nSilent\nEND\n\nZONECHANNELS 3\n\nEND\n";
         std::fs::write(&path, file).expect("seed the file");
 
-        world.init_resource::<crate::ui_host::script::AddOnIdentity>();
+        world.init_resource::<crate::frames::lifecycle::AddOnIdentity>();
         world.init_resource::<crate::frames::minimap::MinimapZoom>();
-        world.init_resource::<crate::ui_host::script::ReloadUiPending>();
+        world.init_resource::<crate::frames::lifecycle::ReloadUiPending>();
         world.init_resource::<super::super::edit::ChannelState>();
         world.init_resource::<super::super::channels::ZoneChannelWalk>();
         world.init_resource::<ChatWindowFile>();
-        crate::ui_host::script::setup_script(&mut world);
+        crate::frames::lifecycle::setup_script(&mut world);
         world.insert_resource(roster);
-        crate::ui_host::script::load_ingame_ui_on_world_entry(&mut world);
+        crate::frames::lifecycle::load_ingame_ui_on_world_entry(&mut world);
 
         // A temporary join, then the server's answers through the real feed arm.
         world.resource_scope(

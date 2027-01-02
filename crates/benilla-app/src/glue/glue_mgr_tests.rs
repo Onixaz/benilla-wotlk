@@ -1019,7 +1019,7 @@ pub(super) fn stock_app() -> (
             Update,
             (
                 // A verb a test ran with no `World` lent acts here, ahead of the idle.
-                crate::ui_host::script_calls::apply_recorded_calls,
+                crate::frames::lua_api::calls::apply_recorded_calls,
                 drive_glue_mgr,
                 super::super::glue_scene::feed_stock_glue_preview,
                 crate::glue::login::answer_glue,
@@ -1029,9 +1029,12 @@ pub(super) fn stock_app() -> (
     let mut s = UiScript::new_glue().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.register_cvars(crate::runtime::cvars::registered_pairs());
-    let _ = super::super::glue::load_glue(&mut s);
+    let _ = crate::ui_host::script::glue::load_glue(&mut s);
     seat_glue_vm(app.world_mut(), &mut s);
-    super::super::glue::set_glue_screen(&mut s, super::super::glue::GlueScreen::Login);
+    crate::ui_host::script::glue::set_glue_screen(
+        &mut s,
+        crate::ui_host::script::glue::GlueScreen::Login,
+    );
     let _ = s.take_errors();
     app.insert_non_send_resource(s);
     app.update();
@@ -1371,7 +1374,7 @@ fn live_app_with(
             Update,
             (
                 pump,
-                crate::ui_host::script_calls::apply_recorded_calls,
+                crate::frames::lua_api::calls::apply_recorded_calls,
                 drive_glue_mgr,
                 super::super::glue_scene::feed_stock_glue_preview,
                 crate::glue::login::answer_glue,
@@ -1382,8 +1385,11 @@ fn live_app_with(
     s.set_screen_size(1024.0, 768.0);
     s.register_cvars(crate::runtime::cvars::registered_pairs());
     s.set_cvar_host(benilla_session::realm_select::CVAR_REALM_NAME, realm_name);
-    let _ = super::super::glue::load_glue(&mut s);
-    super::super::glue::set_glue_screen(&mut s, super::super::glue::GlueScreen::Login);
+    let _ = crate::ui_host::script::glue::load_glue(&mut s);
+    crate::ui_host::script::glue::set_glue_screen(
+        &mut s,
+        crate::ui_host::script::glue::GlueScreen::Login,
+    );
     s.run("AcceptEULA() AcceptTOS() AccountLogin_ShowUserAgreements()")
         .unwrap();
     let _ = s.take_errors();

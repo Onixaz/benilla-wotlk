@@ -361,13 +361,31 @@ fn splice_simple(eq: &benilla_ui::script::ExtractedQuad) -> bool {
     }
 }
 
+/// This frame's `<Minimap>` slot, parked by [`paint_script`] for the minimap's own draw; `None`
+/// when hidden.
+#[derive(Resource, Default)]
+pub(crate) struct MinimapWidget(pub(crate) Option<MinimapSlot>);
+
+/// One extracted Minimap widget: its rect (y-down logical px), paint key and live state.
+#[derive(PartialEq)]
+pub(crate) struct MinimapSlot {
+    pub(crate) rect: Rect,
+    pub(crate) z: u64,
+    pub(crate) alpha: f32,
+    /// The player texture's size in pixels, from `Minimap:SetPlayerTextureWidth/Height`.
+    pub(crate) player_texture: Vec2,
+    /// The facing of what the camera follows, as the layer update stored it (`0x57bcc0`): the
+    /// map, its blips and the player arrow turn by it (`0x5820e5`, `0x57bcc0`).
+    pub(crate) facing: f32,
+}
+
 /// Re-run the full conversion and log the first quad or span where the spliced list differs, or a
 /// parked minimap slot that does; of the side channels only `booths.panes` is written, and
 /// re-adding its tokens is idempotent.
 fn verify_splice(
     prev: &GateInputs,
     quads: &UiQuads,
-    parked: &Option<crate::frames::minimap::MinimapSlot>,
+    parked: &Option<MinimapSlot>,
     s: f32,
     w: f32,
     h: f32,
@@ -379,7 +397,7 @@ fn verify_splice(
     text_ui: Option<&benilla_ui::script::EditBoxTextUi>,
     caret_pinned: bool,
     script: &UiScript,
-    movie: Option<&crate::frames::movie::player::MovieShared>,
+    movie: Option<&crate::ui_host::movie_pane::MoviePicture>,
 ) {
     let mut check: Vec<UiQuad> = Vec::with_capacity(quads.quads.len());
     let mut spans: Vec<u32> = Vec::with_capacity(prev.extracted.len());
@@ -614,7 +632,7 @@ pub(crate) fn tick_script(
 }
 
 /// Whether the paint reaches the UI's layer this frame. 12340's loading screen goes up opaque on a
-/// layer above the UI's ([`crate::glue::loading_screen::LoadingScreen::hides_the_ui`]), from
+/// layer above the UI's ([`crate::ui_host::loading_screen::LoadingScreen::hides_the_ui`]), from
 /// `SMSG_TRANSFER_PENDING` or the glue's world entry to our create, and the paint gives a layer with
 /// nothing visible no update (`0x4a88b7`). The in-game UI with no player of ours waits for that
 /// create too, whether or not a screen announced it. The loading cover itself is no gate: ours
@@ -626,7 +644,7 @@ pub(crate) fn ui_layer_painted(
     me: &mut Option<QueryState<(), With<benilla_session::net::SelfPlayer>>>,
 ) -> bool {
     let hidden = world
-        .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+        .get_resource::<crate::ui_host::loading_screen::LoadingScreen>()
         .is_some_and(|s| s.hides_the_ui());
     !hidden
         && (!crate::ui_host::script::ingame_ui_up_in(world)
@@ -971,7 +989,7 @@ fn paint_extract(
         Res<super::UiCostWanted>,
     ),
     // The `<Minimap>` widget slot, parked for `minimap::emit_minimap` to fill later in the frame.
-    mut parked_minimap: ResMut<crate::frames::minimap::MinimapWidget>,
+    mut parked_minimap: ResMut<MinimapWidget>,
     // The extract gate's memory. The conversion is a pure function of the extracted list, the
     // editbox text UI, the raster (window size, seam scale, `scale_factor`), the portraits and the
     // glyph-sheet generation. A `VmMemo`, since a skip also skips pushes into the VM, so a new
@@ -980,7 +998,7 @@ fn paint_extract(
     mut ui_cost: ResMut<super::UiFrameCost>,
     pass: Res<super::UiPassState>,
     // The playing movie, which a MovieFrame's quad draws.
-    movie: Option<Res<crate::frames::movie::player::MovieShared>>,
+    movie: Option<Res<crate::ui_host::movie_pane::MoviePicture>>,
 ) {
     let (capture, _) = run;
     let (Some(mut script), Ok(window)) = (script, window.single()) else {
@@ -1586,8 +1604,8 @@ fn convert_entry(
         String,
         String,
     )>,
-    minimap_slot: &mut Option<crate::frames::minimap::MinimapSlot>,
-    movie: Option<&crate::frames::movie::player::MovieShared>,
+    minimap_slot: &mut Option<MinimapSlot>,
+    movie: Option<&crate::ui_host::movie_pane::MoviePicture>,
 ) {
     let Some(r) = eq.rect else { return };
     // WoW UI space is y-up from the bottom-left: scale ×s, then flip through the window height.
@@ -1619,7 +1637,7 @@ fn convert_entry(
             player_texture,
             facing,
         } => {
-            *minimap_slot = Some(crate::frames::minimap::MinimapSlot {
+            *minimap_slot = Some(MinimapSlot {
                 rect,
                 z: eq.z,
                 alpha: eq.alpha,
@@ -1631,7 +1649,7 @@ fn convert_entry(
         // frame's rect.
         QuadContent::Movie { handle } => {
             if let Some((draw, shared)) = movie.and_then(|m| Some((m.draw_for(handle)?, m))) {
-                out.extend(crate::frames::movie::player::emit_quads(
+                out.extend(crate::ui_host::movie_pane::emit_quads(
                     draw,
                     &shared.image,
                     eq.z,
@@ -1661,7 +1679,7 @@ fn convert_entry(
             use crate::ui_host::portrait::PortraitSource;
             // A `ModelFFX`'s scene draws once, at its own bucket's ARTWORK callback (`0x4e6330`),
             // so every UI region paints over it. The scene is the glue booth's, which renders the
-            // stage the glue VM feeds it (`crate::ui_host::script::glue_scene`) as the pass's
+            // stage the glue VM feeds it (`crate::glue::glue_scene`) as the pass's
             // ground.
             if ffx {
                 if matches!(
@@ -2184,7 +2202,7 @@ mod clip_plumb_tests {
 
     use benilla_ui::script::UiScript;
 
-    use super::{paint_script, tick_script, UiQuad, UiQuads};
+    use super::{paint_script, tick_script, MinimapWidget, UiQuad, UiQuads};
     use crate::ui_host::portrait::PortraitImages;
 
     /// A ScrollFrame with a coloured marker in its scroll child, on a 1024×768 window (`s = 1`).
@@ -2216,7 +2234,7 @@ mod clip_plumb_tests {
         app.init_resource::<crate::ui_host::model_frame::ModelFrameRects>();
         app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
         app.init_resource::<crate::ui_host::models::UiModelTiles>();
-        app.init_resource::<crate::frames::minimap::MinimapWidget>();
+        app.init_resource::<MinimapWidget>();
         app.init_resource::<crate::ui_host::script::UiFrameCost>();
         app.init_resource::<crate::ui_host::script::UiCostWanted>();
         app.init_resource::<Time>();
@@ -2393,7 +2411,7 @@ mod clip_plumb_tests {
         app.init_resource::<crate::ui_host::model_frame::ModelFrameRects>();
         app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
         app.init_resource::<crate::ui_host::models::UiModelTiles>();
-        app.init_resource::<crate::frames::minimap::MinimapWidget>();
+        app.init_resource::<MinimapWidget>();
         app.init_resource::<crate::ui_host::script::UiFrameCost>();
         app.init_resource::<crate::ui_host::script::UiCostWanted>();
         app.init_resource::<Time>();
@@ -2558,7 +2576,7 @@ mod extract_gate_tests {
 
     use benilla_ui::script::UiScript;
 
-    use super::{paint_script, tick_script, UiQuads};
+    use super::{paint_script, tick_script, MinimapWidget, UiQuads};
     use crate::ui_host::portrait::PortraitImages;
 
     fn app_with_marker() -> App {
@@ -2594,7 +2612,7 @@ mod extract_gate_tests {
         app.init_resource::<crate::ui_host::model_frame::ModelFrameRects>();
         app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
         app.init_resource::<crate::ui_host::models::UiModelTiles>();
-        app.init_resource::<crate::frames::minimap::MinimapWidget>();
+        app.init_resource::<MinimapWidget>();
         app.init_resource::<crate::ui_host::script::UiFrameCost>();
         app.init_resource::<crate::ui_host::script::UiCostWanted>();
         app.init_resource::<Time>();
@@ -3167,7 +3185,7 @@ mod extract_gate_tests {
         };
         let slot_facing = |app: &App| {
             app.world()
-                .resource::<crate::frames::minimap::MinimapWidget>()
+                .resource::<MinimapWidget>()
                 .0
                 .as_ref()
                 .map(|slot| slot.facing)
@@ -3208,13 +3226,8 @@ mod extract_gate_tests {
             "spliced output equals the full conversion of the same model"
         );
         assert!(
-            app.world()
-                .resource::<crate::frames::minimap::MinimapWidget>()
-                .0
-                == reference
-                    .world()
-                    .resource::<crate::frames::minimap::MinimapWidget>()
-                    .0,
+            app.world().resource::<MinimapWidget>().0
+                == reference.world().resource::<MinimapWidget>().0,
             "and so does the parked slot"
         );
 
@@ -3325,7 +3338,7 @@ mod layer_tests {
     /// stands past our create takes nothing.
     #[test]
     fn an_opaque_screen_hides_the_ui_layer_with_our_player_standing() {
-        use crate::glue::loading_screen::{see_through_at_create, LoadingScreen};
+        use crate::ui_host::loading_screen::{see_through_at_create, LoadingScreen};
         let mut world = World::new();
         let mut held = None;
         world.insert_resource(State::new(ClientState::InWorld));

@@ -15,8 +15,9 @@ use benilla_ui::script::{DressUpIntent, LiveState, UiScript};
 use bevy::prelude::*;
 
 use crate::frames::action::{PlayerActions, Spells};
+use crate::frames::lua_api::live::with_world_view;
 use crate::items::{test_spawn_item, test_template, Items};
-use crate::ui_host::script::live::{with_live_world, with_world_view};
+use crate::ui_host::script::live::with_live_world;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// Titan's Grip, as `Spell.dbc` ships it: first effect 155, weapons, types 21 and 22.

@@ -268,7 +268,7 @@ pub(super) fn zone_audio(
     world: benilla_world::world_point::WorldPoint,
     mut slots: ResMut<ZoneSoundSlots>,
     screen_effect: Res<crate::player::death::screen_effect::ActiveScreenEffect>,
-    movie: Option<Res<crate::frames::movie::MoviePlaying>>,
+    movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
     ids: Option<Res<crate::game_world::area::ZoneIds>>,
 ) {
     let (Some(areas), Some(mut kits), Some(assets)) = (areas, kits, assets) else {
@@ -1048,7 +1048,7 @@ pub(super) fn on_enable_cvar(
     zone: Option<NonSendMut<ZoneAudio>>,
     mut slots: Option<ResMut<ZoneSoundSlots>>,
     config: Res<SoundConfig>,
-    movie: Option<Res<crate::frames::movie::MoviePlaying>>,
+    movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
     time: Res<Time>,
 ) {
     let music = ev.is("Sound_EnableMusic");
@@ -1473,7 +1473,7 @@ fn play_music(
     out: Option<NonSendMut<SoundOutput>>,
     assets: Option<Res<WorldAssets>>,
     config: Option<Res<SoundConfig>>,
-    movie: Option<Res<crate::frames::movie::MoviePlaying>>,
+    movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
     mut slots: Option<ResMut<ZoneSoundSlots>>,
 ) {
     let (Some(mut zone), Some(mut out), Some(config)) = (zone, out, config) else {
@@ -1645,7 +1645,7 @@ fn music_context_of(world: &World) -> zone_slots::MusicContext {
             .get_resource::<Time>()
             .map_or(0.0, |t| t.elapsed_secs_f64()),
         world.get_resource::<SoundConfig>(),
-        world.get_resource::<crate::frames::movie::MoviePlaying>(),
+        world.get_resource::<crate::game_world::movie::MoviePlaying>(),
     )
 }
 
@@ -1769,7 +1769,7 @@ pub(super) fn stop_for_restart(world: &mut World) {
         .map_or(0.0, |t| t.elapsed_secs_f64());
     let cx = {
         let config = world.get_resource::<SoundConfig>();
-        let movie = world.get_resource::<crate::frames::movie::MoviePlaying>();
+        let movie = world.get_resource::<crate::game_world::movie::MoviePlaying>();
         zone_slots::music_context(now, config, movie)
     };
     if let Some(mut slots) = world.get_resource_mut::<ZoneSoundSlots>() {
@@ -3018,7 +3018,7 @@ mod tests {
                 ambience: [7, 8],
                 reverb: 9,
             };
-            world.insert_resource(crate::glue::loading_screen::LoadingScreen::test_covering());
+            world.insert_resource(crate::ui_host::loading_screen::LoadingScreen::test_covering());
         }
         app.world_mut()
             .run_system_cached(crate::sound::feed_world_hold)
@@ -3039,7 +3039,7 @@ mod tests {
         );
 
         app.world_mut()
-            .insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+            .insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
         app.world_mut()
             .run_system_cached(crate::sound::feed_world_hold)
             .expect("runs");
@@ -4625,7 +4625,7 @@ mod tests {
     /// (`0x4c93d1`, `0x4c93dc`). Timed on the mock device's own clock.
     #[test]
     fn the_loading_screen_keeps_the_streams_and_its_drop_stops_them() {
-        use crate::glue::loading_screen::LoadingScreen;
+        use crate::ui_host::loading_screen::LoadingScreen;
         let (mut device, mut app) = enable_rig();
         app.insert_resource(LoadingScreen::test_covering())
             .add_systems(bevy::prelude::PreUpdate, crate::sound::feed_world_hold);
@@ -4951,7 +4951,7 @@ mod tests {
     /// The drop stops what the screen covered, never a `PlayMusic` of the frame it drops in or later.
     #[test]
     fn a_play_after_the_loading_screens_drop_is_not_stopped() {
-        use crate::glue::loading_screen::LoadingScreen;
+        use crate::ui_host::loading_screen::LoadingScreen;
         let mut app = bevy::prelude::App::new();
         app.insert_resource(bevy::prelude::Time::<()>::default())
             .init_resource::<crate::sound::SoundConfig>()

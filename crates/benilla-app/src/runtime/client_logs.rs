@@ -48,7 +48,7 @@ impl SessionLog {
         if truncate {
             self.written_bytes = 0;
         }
-        let line = format!("{}  {text}\r\n", crate::frames::chat::logging::stamp());
+        let line = format!("{}  {text}\r\n", crate::runtime::local_time::stamp());
         let written = std::fs::create_dir_all(dir).and_then(|()| {
             let mut file = std::fs::OpenOptions::new()
                 .create(true)

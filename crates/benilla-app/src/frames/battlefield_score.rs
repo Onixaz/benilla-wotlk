@@ -109,8 +109,9 @@ pub(crate) fn score_name(
             Some(realm) => format!("{name}-{realm}"),
             None => name.to_string(),
         },
-        race: crate::frames::unit::race_names(race).map(|(n, _)| n.to_string()),
-        class: crate::frames::unit::class_names(class).map(|(n, t)| (n.to_string(), t.to_string())),
+        race: crate::runtime::locale_names::race_names(race).map(|(n, _)| n.to_string()),
+        class: crate::runtime::locale_names::class_names(class)
+            .map(|(n, t)| (n.to_string(), t.to_string())),
         class_id: u32::from(class),
         side: i32::from(crate::frames::unit::race_pvp_team(race)),
     })

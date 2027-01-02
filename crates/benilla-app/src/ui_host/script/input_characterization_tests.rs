@@ -47,9 +47,9 @@ pub(super) fn right_click(rig: &mut Rig, pick: crate::target::PressPick) {
 fn click(rig: &mut Rig, button: bevy::input::mouse::MouseButton, pick: crate::target::PressPick) {
     let world = rig.app.world_mut();
     // The rig's loading cover down, as a live login's is by now ([`uncovered`]).
-    let mut screen = world.resource_mut::<crate::glue::loading_screen::LoadingScreen>();
+    let mut screen = world.resource_mut::<crate::ui_host::loading_screen::LoadingScreen>();
     if screen.covering() {
-        *screen = crate::glue::loading_screen::LoadingScreen::default();
+        *screen = crate::ui_host::loading_screen::LoadingScreen::default();
     }
     // The pointer over the world frame, at the window's centre.
     let mut windows =
@@ -2568,7 +2568,7 @@ fn each_relative_move_is_handled_at_its_own_read_in_the_windows_order() {
         .init_resource::<Burst>()
         .add_systems(
             PreUpdate,
-            deliver.after(crate::glue::loading_screen::input::CoverInput),
+            deliver.after(crate::ui_host::loading_screen::input::CoverInput),
         );
     lua(
         &mut rig,
@@ -2977,7 +2977,7 @@ fn a_binding_after_a_relative_move_reads_the_camera_the_move_turned() {
     uncovered(&mut rig);
     rig.app.init_resource::<Burst>().add_systems(
         PreUpdate,
-        deliver.after(crate::glue::loading_screen::input::CoverInput),
+        deliver.after(crate::ui_host::loading_screen::input::CoverInput),
     );
     lua(&mut rig, r#"SetBinding("F7", "CAMERAORSELECTORMOVE")"#);
     looking(&mut rig, &rx);
@@ -3497,9 +3497,9 @@ pub(super) fn uncovered(rig: &mut Rig) {
     use bevy::prelude::ResMut;
     rig.app.add_systems(
         bevy::prelude::First,
-        |mut screen: ResMut<crate::glue::loading_screen::LoadingScreen>| {
+        |mut screen: ResMut<crate::ui_host::loading_screen::LoadingScreen>| {
             if screen.covering() {
-                *screen = crate::glue::loading_screen::LoadingScreen::default();
+                *screen = crate::ui_host::loading_screen::LoadingScreen::default();
             }
         },
     );

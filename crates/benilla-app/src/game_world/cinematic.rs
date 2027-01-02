@@ -34,7 +34,7 @@ use benilla_formats::{CinematicCatalog, CinematicPath};
 use benilla_world::view::WorldCamera;
 use bevy::prelude::*;
 
-use crate::glue::loading_screen::LoadingScreen;
+use crate::ui_host::loading_screen::LoadingScreen;
 use benilla_session::char_select::ClientState;
 use benilla_session::net::{ClientCommand, NetCommands};
 
@@ -229,7 +229,7 @@ impl Plugin for CinematicPlugin {
 /// ([`crate::ui_host::script`] re-seats them on a resize).
 fn hide_cursor(
     cine: Res<Cinematic>,
-    movie: Option<Res<crate::frames::movie::MoviePlaying>>,
+    movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
     mut cursor: Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     mut ours: Local<Takeover>,
 ) {
@@ -1586,7 +1586,7 @@ mod ui_edges {
     fn a_movie_hides_the_cursor_while_it_plays() {
         let mut world = World::new();
         world.init_resource::<Cinematic>();
-        world.insert_resource(crate::frames::movie::MoviePlaying::playing_for_test());
+        world.insert_resource(crate::game_world::movie::MoviePlaying::playing_for_test());
         world.spawn((
             bevy::window::CursorOptions::default(),
             bevy::window::PrimaryWindow,
@@ -1601,7 +1601,7 @@ mod ui_edges {
         world.run_system_cached(hide_cursor).unwrap();
         assert!(!visible(&mut world), "hidden while the movie plays");
         world
-            .resource_mut::<crate::frames::movie::MoviePlaying>()
+            .resource_mut::<crate::game_world::movie::MoviePlaying>()
             .stop_for_test();
         world.run_system_cached(hide_cursor).unwrap();
         assert!(visible(&mut world), "back at its stop");

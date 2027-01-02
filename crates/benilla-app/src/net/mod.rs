@@ -231,7 +231,7 @@ pub(crate) fn enter_world_at_create(world: &mut World, guid: u64) {
         world.entity_mut(me).insert(SelfPlayer);
     }
     // A create's world entry runs outside any UI reload (`0xbd0790` clear).
-    if let Some(mut reload) = world.get_resource_mut::<crate::ui_host::script::ReloadEntry>() {
+    if let Some(mut reload) = world.get_resource_mut::<crate::frames::lifecycle::ReloadEntry>() {
         reload.0 = false;
     }
     if benilla_assets::trace::enabled() {

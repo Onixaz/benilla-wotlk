@@ -128,12 +128,12 @@ fn the_world_exit_queues_lines_until_the_next_entry() {
     let (mut world, _sent) = world();
     enter_world(&mut world);
     add(&mut world, addon_line());
-    world.init_resource::<crate::ui_host::script::LeavingWorldArmed>();
-    world.init_resource::<Messages<crate::ui_host::script::WorldLeaveSweepMessage>>();
+    world.init_resource::<crate::frames::lifecycle::LeavingWorldArmed>();
+    world.init_resource::<Messages<crate::frames::lifecycle::WorldLeaveSweepMessage>>();
     world
-        .resource_mut::<crate::ui_host::script::LeavingWorldArmed>()
+        .resource_mut::<crate::frames::lifecycle::LeavingWorldArmed>()
         .arm();
-    assert!(crate::ui_host::script::run_leave_world_sweep(&mut world));
+    assert!(crate::frames::lifecycle::run_leave_world_sweep(&mut world));
     add(&mut world, system_line("loading"));
     world
         .resource_mut::<crate::units::names::NameCache>()

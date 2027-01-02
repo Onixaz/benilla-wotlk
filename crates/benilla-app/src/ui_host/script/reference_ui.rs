@@ -29,7 +29,7 @@ pub(super) fn is_chain_entry(entry: &str) -> bool {
 
 /// The stock interface's table of contents, which the UI init hands to the `.toc` runner, once per
 /// UI build, `ReloadUI` included.
-pub(super) const TOC: &str = r"Interface\FrameXML\FrameXML.toc";
+pub(crate) const TOC: &str = r"Interface\FrameXML\FrameXML.toc";
 
 /// The stock key-binding commands, which the UI init loads after the [`TOC`] walk.
 pub(super) const BINDINGS: &str = r"Interface\FrameXML\Bindings.xml";
@@ -96,7 +96,7 @@ fn named_addon(name: &str, files: Vec<String>) -> Addon {
 
 /// One file's bytes off the player's patch chain, by internal path. Bytes, not a string: Lua
 /// takes a chunk as stored, and a cp1252 file is not valid UTF-8.
-pub(super) fn read(req: &str) -> Option<Vec<u8>> {
+pub(crate) fn read(req: &str) -> Option<Vec<u8>> {
     #[cfg(test)]
     if let Some(overlaid) = fixture::read(req) {
         return overlaid;
@@ -222,7 +222,7 @@ pub(crate) fn seat_class_names(script: &benilla_ui::script::UiScript) {
 /// Files a test lays over the chain, per test thread: an entry with bytes reads as a chain file,
 /// one with `None` as a file the chain lacks, and any other path falls through to the chain.
 #[cfg(test)]
-pub(super) mod fixture {
+pub(crate) mod fixture {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
@@ -235,7 +235,7 @@ pub(super) mod fixture {
     }
 
     /// Lays `files` over the chain until the guard drops.
-    pub(in crate::ui_host::script) fn lay(files: &[(&str, Option<&[u8]>)]) -> Guard {
+    pub(crate) fn lay(files: &[(&str, Option<&[u8]>)]) -> Guard {
         OVERLAY.with(|o| {
             let mut o = o.borrow_mut();
             o.clear();
@@ -252,7 +252,7 @@ pub(super) mod fixture {
     }
 
     /// Clears the overlay on drop.
-    pub(in crate::ui_host::script) struct Guard;
+    pub(crate) struct Guard;
 
     impl Drop for Guard {
         fn drop(&mut self) {

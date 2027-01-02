@@ -107,7 +107,7 @@ fn world(over_ui: bool) -> World {
 /// The input pass's head for the world's buttons, the loading cover as it stands.
 fn head(world: &mut World) {
     let covered = world
-        .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+        .get_resource::<crate::ui_host::loading_screen::LoadingScreen>()
         .is_some_and(|c| c.covering());
     world_mouse_head(world, covered);
 }
@@ -723,7 +723,7 @@ fn the_cover_ends_a_scripted_mouselook() {
     let mut w = world(false);
     lua(&mut w, "MouselookStart()");
     frame(&mut w, 0.0);
-    w.insert_resource(crate::glue::loading_screen::LoadingScreen::test_covering());
+    w.insert_resource(crate::ui_host::loading_screen::LoadingScreen::test_covering());
     frame(&mut w, 0.0);
     assert_eq!(w.resource::<CameraControl>().look, None);
     assert!(!is_mouselooking(&w));

@@ -231,7 +231,7 @@ mod tests {
         assert!(sent.is_empty());
     }
 
-    use crate::ui_host::script_calls::raise_step_tests::RaiseRig;
+    use crate::frames::lua_api::calls::raise_step_tests::RaiseRig;
 
     /// Two chains, 101 to 102 and 201 to 202, whose top ranks alone are known, their first ranks on
     /// slots 0 and 1; each event's listener reads both slots' spells.

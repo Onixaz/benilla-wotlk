@@ -129,13 +129,13 @@ pub(crate) fn register_dev_commands(script: &benilla_ui::script::UiScript, dev: 
 /// Build the table in `PostStartup`, after `Startup` has inserted the VM and the emote catalog,
 /// off the boot VM's `GlobalStrings.lua` and emote tokens. Where the stock glue screens hold the
 /// world instead, their VM has neither, so a boot VM's contents are built for this read alone
-/// ([`crate::ui_host::script::strings_vm`]).
+/// ([`crate::frames::lifecycle::strings_vm`]).
 pub(crate) fn build_slash_commands(world: &mut World) {
     let glue_side = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
         .is_some_and(|s| s.vm_kind() == benilla_ui::script::VmKind::Glue);
     let own = if glue_side {
-        crate::ui_host::script::strings_vm(world)
+        crate::frames::lifecycle::strings_vm(world)
     } else {
         None
     };

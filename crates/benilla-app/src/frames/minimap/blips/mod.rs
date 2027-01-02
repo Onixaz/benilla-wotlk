@@ -1650,10 +1650,10 @@ mod tests {
         };
         let mut world = World::new();
         world.insert_resource(lists.clone());
-        let mut armed = crate::ui_host::script::LeavingWorldArmed::default();
+        let mut armed = crate::frames::lifecycle::LeavingWorldArmed::default();
         armed.arm();
         world.insert_resource(armed);
-        assert!(crate::ui_host::script::run_leave_world_sweep(&mut world));
+        assert!(crate::frames::lifecycle::run_leave_world_sweep(&mut world));
         assert_eq!(
             *world.resource::<MinimapBlipLists>(),
             MinimapBlipLists {

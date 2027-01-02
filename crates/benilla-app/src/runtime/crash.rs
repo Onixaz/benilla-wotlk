@@ -54,7 +54,7 @@ fn report(info: &PanicHookInfo<'_>, build: BuildId, uptime: Duration) {
     let Some(dir) = crate::runtime::local_state::errors_dir() else {
         return;
     };
-    let now = crate::frames::chat::logging::local_now();
+    let now = crate::runtime::local_time::local_now();
     let location = info
         .location()
         .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
@@ -125,7 +125,7 @@ fn render(r: &Report<'_>) -> String {
 }
 
 /// 12340's error-log filename stem (`0x77128a`): `YYYY-MM-DD HH.MM.SS Crash.<ext>`.
-fn file_name(now: crate::frames::chat::logging::LocalTime, ext: &str) -> String {
+fn file_name(now: crate::runtime::local_time::LocalTime, ext: &str) -> String {
     format!(
         "{:04}-{:02}-{:02} {:02}.{:02}.{:02} Crash.{ext}",
         now.year, now.month, now.day, now.hour, now.min, now.sec
@@ -135,7 +135,7 @@ fn file_name(now: crate::frames::chat::logging::LocalTime, ext: &str) -> String 
 /// Writes `<YYYY-MM-DD HH.MM.SS> Crash.txt` under `dir` (`0x7711c0`), creating the folder only
 /// now. Plain `fs::write`, not `write_atomic`: the process is dying, and a partial report beats
 /// none.
-fn write(dir: &Path, now: crate::frames::chat::logging::LocalTime, text: &str) -> Option<PathBuf> {
+fn write(dir: &Path, now: crate::runtime::local_time::LocalTime, text: &str) -> Option<PathBuf> {
     let path = dir.join(file_name(now, "txt"));
     std::fs::create_dir_all(dir).ok()?;
     let crlf = text.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -146,7 +146,7 @@ fn write(dir: &Path, now: crate::frames::chat::logging::LocalTime, text: &str) -
 /// Writes `<YYYY-MM-DD HH.MM.SS> Crash.dmp` via `DbgHelp.dll` `MiniDumpWriteDump` (`0x7723a1`),
 /// best-effort: missing `DbgHelp.dll` or a failed write leaves the `.txt` standing.
 #[cfg(windows)]
-fn write_minidump(dir: &Path, now: crate::frames::chat::logging::LocalTime) {
+fn write_minidump(dir: &Path, now: crate::runtime::local_time::LocalTime) {
     use std::os::windows::io::AsRawHandle as _;
     use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE};
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
@@ -250,7 +250,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("benilla-crash-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let now = crate::frames::chat::logging::LocalTime {
+        let now = crate::runtime::local_time::LocalTime {
             year: 2026,
             month: 11,
             day: 27,

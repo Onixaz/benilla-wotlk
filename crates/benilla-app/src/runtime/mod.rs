@@ -12,6 +12,7 @@ pub(crate) mod crash;
 pub(crate) mod cvars;
 pub(crate) mod fps_limit;
 pub(crate) mod local_state;
+pub(crate) mod local_time;
 pub(crate) mod locale_names;
 pub(crate) mod loose_files;
 /// Ships in part (the FPS journal and the clocks it reads); the rest is `dev`.

@@ -618,7 +618,7 @@ impl GlueMgr {
     }
 
     /// The alert fetch the glue init began.
-    pub(super) fn set_alert_fetch(&mut self, fetch: crossbeam_channel::Receiver<Option<Vec<u8>>>) {
+    pub(crate) fn set_alert_fetch(&mut self, fetch: crossbeam_channel::Receiver<Option<Vec<u8>>>) {
         self.alert_fetch = Some(fetch);
     }
 
@@ -1061,7 +1061,7 @@ impl GlueMgr {
             .cvar(benilla_session::realm_select::CVAR_REALM_NAME)
             .unwrap_or_default();
         let roster: Vec<String> = self.roster.iter().map(|c| c.name.clone()).collect();
-        super::addons::register_for_glue(s, &realm, &roster, reply);
+        crate::ui_host::script::addons::register_for_glue(s, &realm, &roster, reply);
     }
 
     /// The glue world entry (`0x4d9bd0`) for the record at the VM's selection: nothing with no
@@ -1649,11 +1649,20 @@ fn status_text(code: u8) -> (Text, Option<u8>) {
     }
 }
 
-/// The manager's packet handlers.
-pub(super) fn register(app: &mut App) {
+/// The manager, its step in the glue idle and its packet handlers.
+pub(crate) fn plugin(app: &mut App) {
     use crate::net::NetHandlerApp;
     use benilla_protocol::SessionEventKind as K;
-    app.net_handler(K::RealmSplit, on_realm_split)
+    app.init_resource::<GlueMgr>()
+        // The glue idle (`0x4dab40`), after the frame's packets: the alert, the native
+        // login's news and the screen state's arm, each raise with the `World` lent; the
+        // status poll's screen move (`0x4dacd1`, `0x4dacf6`). Its world-entry leg is the game's
+        // start ([`crate::game_start`]).
+        .add_systems(
+            crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Glue),
+            (drive_glue_mgr, crate::glue::login::to_select_on_auth).chain(),
+        )
+        .net_handler(K::RealmSplit, on_realm_split)
         .net_handler(K::CharRename, on_char_service)
         .net_handler(K::CharCustomize, on_char_service)
         .net_handler(K::CharFactionChange, on_char_service)
@@ -1946,7 +1955,7 @@ fn apply_request(
         // `0x4dc050` -> `0x4d8350`.
         GlueRequest::QuitGame => logins.push(GlueLogin::Quit),
         // `0x4dc1c0`, past the whitelist the verb applied.
-        GlueRequest::LaunchUrl(url) => super::server_alert::launch(world, &url),
+        GlueRequest::LaunchUrl(url) => crate::ui_host::script::server_alert::launch(world, &url),
         // `0x4d9610`.
         GlueRequest::RequestRealmList { dialog } => mgr.request_realm_list(dialog),
         // `0x4d9590`.
@@ -1972,7 +1981,7 @@ fn apply_request(
             let realm = s
                 .cvar(benilla_session::realm_select::CVAR_REALM_NAME)
                 .unwrap_or_default();
-            super::addons::save_glue_addons(&realm, &lists);
+            crate::ui_host::script::addons::save_glue_addons(&realm, &lists);
         }
         // The sound effects and the credits music have no glue player yet.
         GlueRequest::StopAllSfx(_) | GlueRequest::PlayCreditsMusic(_) => {}
@@ -2038,7 +2047,7 @@ fn enter_world_step(world: &mut World, mgr: &mut GlueMgr, s: &mut UiScript) {
                 roster.pending_pick = Some(guid);
             }
             // The raise (`0x4d9ecd`), ahead of this pass's paint, which leaves the glue out under it.
-            crate::glue::loading_screen::raise_for_entry(world);
+            crate::ui_host::loading_screen::raise_for_entry(world);
             crate::runtime::cvars::save_config_now(world);
             if let Some(mut m) = world
                 .get_resource_mut::<Messages<benilla_session::char_select::WorldEntryCommitted>>()
@@ -2725,7 +2734,7 @@ fn resolve(
 /// and seeds the realm setup, the AddOn registry and the per-frame slots (the connection, the
 /// server), so the screen's `OnShow` reads them as the reference's glue build leaves them
 /// (the glue resume `0x4da5f0` before the screen is set).
-pub(super) fn seat_glue_vm(world: &mut World, script: &mut UiScript) {
+pub(crate) fn seat_glue_vm(world: &mut World, script: &mut UiScript) {
     let Some(mut mgr) = world.remove_resource::<GlueMgr>() else {
         return;
     };

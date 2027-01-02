@@ -117,7 +117,12 @@ impl Plugin for UiCharPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SkillInfo>()
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
-            .add_systems(PostUpdate, sync_char_booth.in_set(RenderStep::UiRender));
+            .add_systems(
+                PostUpdate,
+                sync_char_booth
+                    .in_set(crate::ui_host::portrait::PaneFeed)
+                    .in_set(RenderStep::UiRender),
+            );
     }
 }
 

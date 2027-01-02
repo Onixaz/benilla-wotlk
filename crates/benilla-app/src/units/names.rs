@@ -504,8 +504,8 @@ impl NameCache {
         Some(benilla_ui::script::NameRecord {
             name,
             realm: self.player_realms.get(&guid).cloned().unwrap_or_default(),
-            class: traits.and_then(|t| crate::frames::unit::class_names(t.1)),
-            race: traits.and_then(|t| crate::frames::unit::race_names(t.0)),
+            class: traits.and_then(|t| crate::runtime::locale_names::class_names(t.1)),
+            race: traits.and_then(|t| crate::runtime::locale_names::race_names(t.0)),
             gender: traits.map_or(0, |t| t.2),
         })
     }

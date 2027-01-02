@@ -65,7 +65,7 @@ pub(super) fn key_code(rig: &mut Rig, code: KeyCode, down: bool) {
     if !rig.app.world().contains_resource::<RigKeys>() {
         rig.app.init_resource::<RigKeys>().add_systems(
             PreUpdate,
-            deliver_keys.after(crate::glue::loading_screen::input::CoverInput),
+            deliver_keys.after(crate::ui_host::loading_screen::input::CoverInput),
         );
     }
     rig.app
@@ -1478,11 +1478,11 @@ fn a_cinematic_begins_after_the_frames_on_update() {
     // dropped the client's screen (`0x6e81d3`), so the UI paints.
     rig.app.add_systems(
         PostUpdate,
-        (|mut screen: ResMut<crate::glue::loading_screen::LoadingScreen>| {
-            *screen = crate::glue::loading_screen::LoadingScreen::test_loaded();
+        (|mut screen: ResMut<crate::ui_host::loading_screen::LoadingScreen>| {
+            *screen = crate::ui_host::loading_screen::LoadingScreen::test_loaded();
             screen.see_through();
         })
-        .after(crate::glue::loading_screen::LoadingCoverLayer)
+        .after(crate::ui_host::loading_screen::LoadingCoverLayer)
         .before(crate::game_world::cinematic::FadeLayer),
     );
     for _ in 0..600 {
@@ -1509,7 +1509,7 @@ fn a_cinematic_begins_after_the_frames_on_update() {
         c.in_progress(),
         c.is_waiting(),
         c.holds_loading_screen(),
-        w.resource::<crate::glue::loading_screen::LoadingScreen>().covering(),
+        w.resource::<crate::ui_host::loading_screen::LoadingScreen>().covering(),
         w.get_resource::<crate::ui_host::screen_fade::ScreenFade>().map(|f| f.is_black()),
     );
 }

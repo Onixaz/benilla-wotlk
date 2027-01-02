@@ -331,7 +331,7 @@ mod tests {
         }
     }
 
-    use crate::ui_host::script_calls::raise_step_tests::RaiseRig;
+    use crate::frames::lua_api::calls::raise_step_tests::RaiseRig;
 
     /// Our death knight at 20 s with `ready` runes, the rest spent at 1 ms and due at 10 s.
     fn rig(ready: u32, reads: &str) -> RaiseRig {

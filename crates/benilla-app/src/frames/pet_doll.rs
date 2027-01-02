@@ -19,6 +19,7 @@ impl Plugin for UiPetDollPlugin {
         app.add_systems(
             PostUpdate,
             sync_pet_booth
+                .in_set(crate::ui_host::portrait::PaneFeed)
                 .in_set(RenderStep::UiRender)
                 .run_if(crate::ui_host::script::ingame_ui_up),
         );

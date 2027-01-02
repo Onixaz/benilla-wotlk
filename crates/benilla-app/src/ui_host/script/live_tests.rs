@@ -235,8 +235,8 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the focus and the names a token resolves through off the model",
     ),
     (
-        "ui_host/portrait/mod.rs",
-        "sync_portraits",
+        "frames/portraits.rs",
+        "feed_portrait_subjects",
         "reads the focus off the model for the focus portrait",
     ),
     (
@@ -285,7 +285,7 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the cursor payload and coins off the model; the trade add and the initiate run in `UiEvents::world` closures, which `press_step` fires with the `World` lent",
     ),
     (
-        "ui_host/script_calls.rs",
+        "frames/lua_api/calls.rs",
         "apply_one",
         "applies one script call, reading the model's tokens; it raises on the handler queue, which its caller fires with the `World` lent",
     ),
@@ -385,12 +385,12 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "the inline module's cursor driver: reads the payload's icon off the model",
     ),
     (
-        "ui_host/script/glue_mgr.rs",
+        "glue/glue_mgr.rs",
         "head",
         "the glue idle's head: reads the agreements' CVars and seats tables on a new glue VM; every raise is `drive_glue_mgr`'s, with the `World` lent",
     ),
     (
-        "ui_host/script/glue_scene.rs",
+        "glue/glue_scene.rs",
         "feed_stock_glue_preview",
         "reads the shown glue pane and the select cells off the model for the booth",
     ),
@@ -693,7 +693,7 @@ fn a_verbs_unique_signal_shares_the_queue_and_the_shutdown_empties_it() {
     super::live::with_live_world(app.world_mut(), |s| {
         s.run("CollapseQuestHeader(0)").unwrap()
     });
-    super::lifecycle::shutdown_tail(app.world_mut());
+    crate::frames::lifecycle::shutdown_tail(app.world_mut());
     app.update();
     assert_eq!(seen(&app), "", "the shutdown emptied the queue");
 }
@@ -1053,7 +1053,8 @@ fn no_scheduled_system_writes_the_handler_queue_without_the_world() {
 #[test]
 fn the_live_view_has_no_conflicting_access() {
     let mut world = World::new();
-    let _ = bevy::ecs::system::SystemState::<super::live::LiveView>::new(&mut world);
+    let _ =
+        bevy::ecs::system::SystemState::<crate::frames::lua_api::live::LiveView>::new(&mut world);
 }
 
 #[test]
@@ -1103,7 +1104,7 @@ fn batch5_live_verbs_wire_to_world_state_and_commands() {
     app.insert_resource(GuidIndex([(ME, me), (other_guid, other)].into()));
 
     let mut script = UiScript::new().unwrap();
-    benilla_ui::script::set_apply(script.lua(), crate::ui_host::script_calls::apply_in_call);
+    benilla_ui::script::set_apply(script.lua(), crate::frames::lua_api::calls::apply_in_call);
     script.set_unit_guids(&benilla_ui::script::UnitGuids {
         player: ME,
         target: other_guid,

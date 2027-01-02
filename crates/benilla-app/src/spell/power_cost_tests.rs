@@ -18,10 +18,10 @@ use super::shapeshift_waiver_tests::{cast, refused, Rig, ASKED, ME, PET};
 use super::{SpellModifiers, OP_COST};
 use crate::frames::action::usable_cache::{Pass, UsableRun};
 use crate::frames::action::ACTION_KIND_PET;
+use crate::frames::lua_api::live::with_world_view;
 use crate::frames::macros::MacroBoundSpells;
 use crate::frames::spellbook::SkillLines;
 use crate::items::Items;
-use crate::ui_host::script::live::with_world_view;
 use benilla_ui::frames::macros::run::BoundSpell;
 
 /// The cast-failure reason a press short of power is refused with.
@@ -183,7 +183,7 @@ impl Bar {
         mods.set(false, MASKED, OP_COST, pct);
     }
 
-    fn view<R>(&mut self, f: impl FnOnce(&mut crate::ui_host::script::live::LiveView) -> R) -> R {
+    fn view<R>(&mut self, f: impl FnOnce(&mut crate::frames::lua_api::live::LiveView) -> R) -> R {
         with_world_view(self.0.app.world_mut(), f)
     }
 

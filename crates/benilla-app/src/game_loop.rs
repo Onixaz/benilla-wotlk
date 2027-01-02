@@ -359,7 +359,7 @@ pub(crate) struct UiIdleReloaded(pub(crate) bool);
 /// event timers and the network poll stand ([`GameLoop::Timers`], [`GameLoop::Net`]); inside a
 /// `/reload`, a call inside the UI idle (`0x52b03e`, `0x52b043`), the idle walk stands too, and
 /// only the reload's own continuation runs in its slot ([`IdleStep::Held`]). The input is the
-/// loading screen's to cut ([`crate::glue::loading_screen::CoverInput`]).
+/// loading screen's to cut ([`crate::ui_host::loading_screen::CoverInput`]).
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct UiInitInFlight {
     /// The init is a `/reload`'s, which holds the idle walk too.
@@ -1170,7 +1170,7 @@ pub(crate) fn map_post_sets(app: &mut App) {
                 .in_set(RenderStep::UiRender),
             // The layers over the UI's, by z: the loading screen's (9.0), the fading screen's (10.0).
             (
-                crate::glue::loading_screen::LoadingCoverLayer,
+                crate::ui_host::loading_screen::LoadingCoverLayer,
                 crate::game_world::cinematic::FadeLayer,
             )
                 .chain()
@@ -1373,8 +1373,8 @@ pub(crate) mod tests {
             ("EguiPrimaryContextPass", "benilla_app::dev::debug_panel::journal::journal_ui", "an instrument: the dev panel"),
             ("EguiPrimaryContextPass", "benilla_app::dev::debug_panel::track_pointer_over_ui", "an instrument: the dev panel"),
             ("First", "benilla_app::dev::capture::probes::act::stamp_probe_frame", "an instrument: a probe's frame number"),
-            ("First", "benilla_app::glue::loading_screen::count_entry_cover", "the covered frames counted ahead of the entry load that waits for them, so the cover is on the screen first"),
             ("First", "benilla_app::runtime::perf::main_split::stamp_first", "an instrument: the frame's clock"),
+            ("First", "benilla_app::ui_host::loading_screen::count_entry_cover", "the covered frames counted ahead of the entry load that waits for them, so the cover is on the screen first"),
             ("First", "benilla_world::frame_pace::pace_virtual_time", "the frame's delta, ahead of every step that reads it"),
             ("First", "benilla_world::rig_palette::begin_rig_palette_frame", "the renderer's own, no 12340 step"),
             ("First", "benilla_world::wmo_portal::interior::clear_link_cast_memo", "one frame's cache of ground casts, emptied between frames"),
@@ -1390,6 +1390,7 @@ pub(crate) mod tests {
             ("Last", "benilla_app::dev::capture::probes::stall::drive_stall", "an instrument"),
             ("Last", "benilla_app::dev::drawn_frame::frame_check::check_flushed", "a check of the drawn frame, dev builds only"),
             ("Last", "benilla_app::dev::drawn_frame::frame_check::check_frame", "a check of the drawn frame, dev builds only"),
+            ("Last", "benilla_app::frames::lifecycle::shutdown_on_exit", "the client going down, after its last frame: the UI's shutdown (`0x406641`)"),
             ("Last", "benilla_app::runtime::account_data::save_on_exit", "the client going down, after its last frame: the account data's uploads and files (`0x406510`)"),
             ("Last", "benilla_app::runtime::cvars::save_config_on_exit", "the client going down, after its last frame: `Config.wtf` (`0x7673f7`)"),
             ("Last", "benilla_app::runtime::fps_limit::limit_frame", "the frame limiter (`0x6836d0`), after the present"),
@@ -1408,22 +1409,21 @@ pub(crate) mod tests {
             ("Last", "benilla_app::runtime::video::validate_refresh", "the boot format against the monitor (`0x769e10`), once the window names one"),
             ("Last", "benilla_app::runtime::wdb::save", "the client going down, after its last frame: the query caches' files (`0x66a0dd`)"),
             ("Last", "benilla_app::ui_host::pass::count_material_events", "an instrument: the UI's cost"),
-            ("Last", "benilla_app::ui_host::script::lifecycle::shutdown_on_exit", "the client going down, after its last frame: the UI's shutdown (`0x406641`)"),
             ("Last", "benilla_world::ext_shadow::check_no_cascade_layers", "a check of the drawn frame, dev builds only"),
             ("Last", "benilla_world::ext_shadow::cover_late_views", "the renderer's own, no 12340 step"),
             ("Last", "benilla_world::particles::buffer::clear_effect_frame_flag", "the renderer's own, no 12340 step"),
-            ("OnEnter(InWorld)", "benilla_app::ui_host::script::lifecycle::arm_entry_ui_load", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: the UI load (`0x4db8f5`), which the glue idle runs once the cover has been drawn"),
+            ("OnEnter(InWorld)", "benilla_app::frames::lifecycle::arm_entry_ui_load", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: the UI load (`0x4db8f5`), which the glue idle runs once the cover has been drawn"),
             ("OnTransition { exited: InWorld, entered: InWorld }", "benilla_app::game_destroy::destroy_kept_game", "no 12340 step: an unattended run reconnects a lost link with its game still up, and its next entry destroys that game first (`0x406510`), ahead of the init's own steps"),
             ("PreUpdate", "benilla_app::dev::capture::probe_taxi::hold_w_post_land", "an instrument: a probe's key"),
             ("PreUpdate", "benilla_app::dev::capture::probes::act::fire_probe_key", "an instrument: a probe's key"),
             ("PreUpdate", "benilla_app::dev::capture::probes::stretch::press_keys", "an instrument: a probe's key"),
             ("PreUpdate", "benilla_app::dev::debug_panel::strip_egui_tab_focus", "an instrument: the dev panel's input"),
             ("PreUpdate", "benilla_app::dev::train::press_keys", "an instrument: a probe's key"),
-            ("PreUpdate", "benilla_app::glue::loading_screen::input::swallow_input_under_the_cover", "the window's messages made ready, ahead of the input pass that reads them: none gets past the loading screen, whose handlers stand above every other"),
             #[cfg(target_os = "macos")]
             ("PreUpdate", "benilla_app::player::camera::poll_macos_mouse_delta", "the window's messages made ready, ahead of the input pass that reads them: the mouse's travel, which macOS gives by a poll"),
             ("PreUpdate", "benilla_app::runtime::bindings::layout::record_layout_names", "the window's messages made ready, ahead of the input pass that reads them: each key's name on its layout"),
             ("PreUpdate", "benilla_app::sound::feed_world_hold", "the cover's hold on the sounds, a frame behind its raise so the click that raised it is heard, with the drop's stop (`0x409550`) ahead of the frame's own plays"),
+            ("PreUpdate", "benilla_app::ui_host::loading_screen::input::swallow_input_under_the_cover", "the window's messages made ready, ahead of the input pass that reads them: none gets past the loading screen, whose handlers stand above every other"),
             #[cfg(not(target_os = "macos"))]
             ("PreUpdate", "benilla_world::layout_keys::remap", "the window's messages made ready, ahead of the input pass that reads them: a remapped key's code"),
             ("PreUpdate", "benilla_world::liquid::spatial::maintain_water_index", "the water surfaces' index, off the loaded tiles, ahead of every step that reads it"),
@@ -1567,7 +1567,7 @@ pub(crate) mod tests {
             ("::frames::minimap::draw_minimap", &[]),
             ("::ui_host::models::sync_tiles", &[]),
             ("::game_world::cinematic::feed_ui", &[]),
-            ("::frames::movie::player::drive_movie", &[]),
+            ("::frames::movie::drive_movie", &[]),
             // Instruments.
             ("::runtime::perf::hud::refresh_hud_snapshot", &[]),
             (
@@ -2039,7 +2039,7 @@ pub(crate) mod tests {
         ),
         ("benilla_app::frames::items::", "Net"),
         ("benilla_app::frames::loot::", "Net"),
-        ("benilla_app::ui_host::script::lifecycle::", "Net"),
+        ("benilla_app::frames::lifecycle::", "Net"),
         ("benilla_app::units::vehicle::passenger::", "Net"),
         // The mover's vehicle rig facts after the packet stream: the legal facing range
         // (`0x6eaa50`, read by the key turn clamp `0x6f0f70` and the free-look sync `0x6023d0`
@@ -2054,7 +2054,7 @@ pub(crate) mod tests {
         ("benilla_app::game_loop::run_idle", "Idle"),
         // A held `/reload`'s next slice, in the walk's place (`0x52b043`, inside the UI idle).
         (
-            "benilla_app::ui_host::script::lifecycle::continue_reload_load",
+            "benilla_app::frames::lifecycle::continue_reload_load",
             "Idle",
         ),
         // The UI's layer update (`0x495810`): the frames' updates and the Lua they run.
@@ -2482,11 +2482,9 @@ pub(crate) mod tests {
         ("benilla_app::ui_host::gamma::", "Render/UiRender"),
         ("benilla_app::ui_host::models::", "Render/UiRender"),
         ("benilla_app::frames::pet_doll::", "Render/UiRender"),
+        ("benilla_app::frames::portraits::", "Render/UiRender"),
         ("benilla_app::frames::stable::", "Render/UiRender"),
-        (
-            "benilla_app::ui_host::script::glue_scene::",
-            "Render/UiRender",
-        ),
+        ("benilla_app::glue::glue_scene::", "Render/UiRender"),
         // The connection's status moves, after the glue scene's read; 12340's is the glue idle's
         // poll (`0x4dacd1`), whose move is #1787.
         ("benilla_app::glue::login::", "Render/UiRender"),
@@ -2500,8 +2498,8 @@ pub(crate) mod tests {
             "benilla_app::ui_host::pass::rebuild_ui_mesh",
             "Render/Layers",
         ),
-        ("benilla_app::glue::loading_screen::", "Render/Layers"),
-        ("benilla_app::glue::game_tip::", "Render/Layers"),
+        ("benilla_app::ui_host::loading_screen::", "Render/Layers"),
+        ("benilla_app::ui_host::game_tip::", "Render/Layers"),
         ("benilla_app::ui_host::screen_fade::", "Render/Layers"),
         (
             "benilla_app::game_world::cinematic::feed_ui",
@@ -2631,10 +2629,7 @@ pub(crate) mod tests {
             "::player::mover_sync::sync_tracking_bits",
             IdleHandler::WorldFrame,
         ),
-        (
-            "::ui_host::script::glue_mgr::drive_glue_mgr",
-            IdleHandler::Glue,
-        ),
+        ("::glue::glue_mgr::drive_glue_mgr", IdleHandler::Glue),
         ("::glue::login::to_select_on_auth", IdleHandler::Glue),
         ("::game_start::send_owed_login", IdleHandler::Glue),
         ("::game_start::run_pending_start", IdleHandler::Glue),
@@ -2654,10 +2649,7 @@ pub(crate) mod tests {
             IdleHandler::WaterSounds,
         ),
         ("::runtime::console::console_idle", IdleHandler::Console),
-        (
-            "::ui_host::script::lifecycle::run_pending_reload",
-            IdleHandler::Ui,
-        ),
+        ("::frames::lifecycle::run_pending_reload", IdleHandler::Ui),
         ("::frames::rune::tick_runes", IdleHandler::Ui),
         (
             "::frames::chat::input::throttle::drain_queued_lines",
@@ -4158,7 +4150,7 @@ pub(crate) mod tests {
             // queues `0x95f2e0` at `0x95f362`), after the walk and the batches' build.
             (
                 "::ui_host::script::extract::paint_script",
-                "::frames::movie::player::drive_movie",
+                "::frames::movie::drive_movie",
             ),
             (
                 "::ui_host::models::compose_tiles",
@@ -4787,7 +4779,7 @@ pub(crate) mod tests {
         // The cinematic's begin edges (`0x5ed429`), raised to Lua.
         "::game_world::cinematic::feed_ui",
         // The movie's timing, which uploads its frame into the movie's image.
-        "::frames::movie::player::drive_movie",
+        "::frames::movie::drive_movie",
         // Instruments that read the drawn frame.
         "::dev::capture::probes::sched_census::",
         "::dev::capture::probes::world_census::",
@@ -4851,7 +4843,7 @@ pub(crate) mod tests {
             ],
         ),
         // The movie's frame uploaded into its image.
-        ("::frames::movie::player::drive_movie", &[IMAGE]),
+        ("::frames::movie::drive_movie", &[IMAGE]),
     ];
 
     /// Every asset type a system of the paint's tail writes (`Assets<A>`), by `A`'s path, with its

@@ -77,7 +77,7 @@ pub(crate) fn clear_list(world: &mut World) {
 /// The UI's world leave empties the list (`0x528d46`), but not on a `/reload` (`0x54e333`).
 pub(crate) fn list_leave_world(world: &mut World) {
     let reloading = world
-        .get_resource::<crate::ui_host::script::ReloadEntry>()
+        .get_resource::<crate::frames::lifecycle::ReloadEntry>()
         .is_some_and(|r| r.0);
     if !reloading {
         clear_list(world);

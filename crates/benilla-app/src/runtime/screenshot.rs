@@ -124,7 +124,7 @@ impl ScreenshotState {
     ///
     /// A second capture in the same second gets `_2`, `_3`: the reference overwrites, so a burst
     /// leaves one file, a data loss not copied.
-    fn next_name(&mut self, t: crate::frames::chat::logging::LocalTime, ext: &str) -> String {
+    fn next_name(&mut self, t: crate::runtime::local_time::LocalTime, ext: &str) -> String {
         let stamp = format!(
             "{:02}{:02}{:02}_{:02}{:02}{:02}",
             t.month,
@@ -192,10 +192,7 @@ fn write_capture(
         return;
     };
     let format = Format::from_cvars(cvars.as_deref());
-    let name = state.next_name(
-        crate::frames::chat::logging::local_now(),
-        format.extension(),
-    );
+    let name = state.next_name(crate::runtime::local_time::local_now(), format.extension());
     let path = dir.join(name);
 
     // Drop alpha: on an HDR target it carries brightness, not opacity.
@@ -289,7 +286,7 @@ impl Plugin for ScreenshotPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frames::chat::logging::LocalTime;
+    use crate::runtime::local_time::LocalTime;
 
     fn at(year: u32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> LocalTime {
         LocalTime {
@@ -484,7 +481,7 @@ mod tests {
     fn the_glue_verb_stores_the_request() {
         let mut world = World::new();
         world.init_resource::<ScreenshotState>();
-        world.init_resource::<crate::ui_host::script::glue_mgr::GlueMgr>();
+        world.init_resource::<crate::glue::glue_mgr::GlueMgr>();
         world.insert_non_send_resource(UiScript::new_glue().unwrap());
         crate::ui_host::script::safe_world::lend(&mut world, |s| s.run("Screenshot()"))
             .unwrap()

@@ -249,9 +249,9 @@ impl Rig {
                 move |mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
                       mut press: PetPress| {
                     let f = f.take().expect("one run");
-                    crate::ui_host::script_calls::pet_press(
+                    crate::frames::lua_api::calls::pet_press(
                         &mut press,
-                        &mut crate::ui_host::script_calls::StepSink(&mut ui),
+                        &mut crate::frames::lua_api::calls::StepSink(&mut ui),
                         f,
                     )
                 },

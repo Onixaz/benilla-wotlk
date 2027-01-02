@@ -1386,7 +1386,7 @@ mod tests {
         app.add_systems(
             Update,
             (
-                crate::ui_host::script_calls::apply_recorded_calls,
+                crate::frames::lua_api::calls::apply_recorded_calls,
                 crate::runtime::cvars::fire_cvar_changes,
                 read_plate_cvars,
             )

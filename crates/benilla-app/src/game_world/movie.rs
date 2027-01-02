@@ -5,14 +5,12 @@
 //! no other caller. `GameMovieFinished()` stops it inside the call (`0x518870`), which sends
 //! `CMSG_COMPLETE_MOVIE`.
 //!
-//! The stock `MovieFrame` plays it ([`player`]) and calls `GameMovieFinished()` when it
-//! ends or is skipped; one it cannot start ends at once, so the server still hears the end.
+//! The stock `MovieFrame` plays it ([`crate::frames::movie`]) and calls `GameMovieFinished()` when
+//! it ends or is skipped; one it cannot start ends at once, so the server still hears the end.
 //!
 //! The input control's cursor bit `0x40` that the start sets (`0x523604`) hides the cursor while the
 //! movie plays ([`crate::game_world::cinematic`]); the play and the stop each run the input
 //! control's world enter (`0x51d7a6`, `0x5188e5`).
-
-pub(crate) mod player;
 
 use benilla_formats::MovieCatalog;
 use benilla_protocol::{SessionEvent, SessionEventKind};

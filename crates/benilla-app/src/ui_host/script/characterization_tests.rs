@@ -691,7 +691,9 @@ impl Rig {
         app.insert_resource(crate::runtime::bindings::RelativeMoves::Messages);
         // A UI load in one slice however long it takes: the game's 250 ms of wall clock would spread
         // it over as many frames as the machine is slow, and a rig counts frames.
-        app.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::MAX));
+        app.insert_resource(crate::frames::lifecycle::EntryLoadSlice(
+            std::time::Duration::MAX,
+        ));
         let (tx, rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetEvents(rx));
         if let Some(tap) = tap {
@@ -732,7 +734,7 @@ impl Rig {
             .world_mut()
             .resource_mut::<benilla_session::char_select::Roster>()
             .pending_pick = Some(ME);
-        crate::glue::loading_screen::raise_for_entry(rig.app.world_mut());
+        crate::ui_host::loading_screen::raise_for_entry(rig.app.world_mut());
         rig.app
             .world_mut()
             .write_message(benilla_session::char_select::WorldEntryCommitted { guid: ME });
@@ -13474,7 +13476,9 @@ fn the_inspect_talent_packet_raises_inspect_talent_ready_for_the_target_alone() 
         2,
     );
     let paladin = first_talent(1, 2);
-    let moved = super::live::with_world_view(rig.app.world_mut(), |l| l.notify_inspect(OTHER));
+    let moved = crate::frames::lua_api::live::with_world_view(rig.app.world_mut(), |l| {
+        l.notify_inspect(OTHER)
+    });
     assert!(moved);
     assert_eq!(
         rig.live_now().line(&["itabs", "iunspent"]),

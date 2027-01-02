@@ -35,6 +35,7 @@ use benilla_ui::widget::MINIMAP_DEFAULT_ZOOM;
 
 use crate::player::Player;
 use crate::ui_host::pass::{UiQuad, UiQuadMask, UiQuads, UvRect};
+use crate::ui_host::script::extract::{MinimapSlot, MinimapWidget};
 use benilla_assets::MapCatalogRes;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::wmo_portal::WmoPortalInstance;
@@ -155,11 +156,6 @@ fn probe_minimap_widget(
         facing,
     });
 }
-
-/// This frame's `<Minimap>` slot, from `ui_host::script::extract::paint_script`; `None` when
-/// hidden.
-#[derive(Resource, Default)]
-pub(crate) struct MinimapWidget(pub(crate) Option<MinimapSlot>);
 
 /// The minimap update's held state, which the world leave clears (`0x57fbd9` -> `0x7f4e50`,
 /// `0x7f4eb9`).
@@ -282,19 +278,6 @@ impl Default for MinimapZoom {
             inside: MINIMAP_DEFAULT_ZOOM,
         }
     }
-}
-
-/// One extracted Minimap widget: its rect (y-down logical px), paint key and live state.
-#[derive(PartialEq)]
-pub(crate) struct MinimapSlot {
-    pub(crate) rect: Rect,
-    pub(crate) z: u64,
-    pub(crate) alpha: f32,
-    /// The player texture's size in pixels, from `Minimap:SetPlayerTextureWidth/Height`.
-    pub(crate) player_texture: Vec2,
-    /// The facing of what the camera follows, as the layer update stored it (`0x57bcc0`): the
-    /// map, its blips and the player arrow turn by it (`0x5820e5`, `0x57bcc0`).
-    pub(crate) facing: f32,
 }
 
 /// The loaded minimap fixtures; absent, the map draws nothing and its XML children still render.
@@ -2070,7 +2053,7 @@ mod mask_tests {
     fn the_world_leave_sweep_resets_the_minimap_until_the_next_entry() {
         let mut world = World::new();
         world.init_resource::<Assets<Image>>();
-        world.init_resource::<Messages<crate::ui_host::script::WorldLeaveSweepMessage>>();
+        world.init_resource::<Messages<crate::frames::lifecycle::WorldLeaveSweepMessage>>();
         let mut m = mask(&mut world);
         let stock = world.resource_mut::<Assets<Image>>().add(Image::default());
         m.create(DEFAULT_MASK, |_| Some(stock.clone()));
@@ -2093,10 +2076,10 @@ mod mask_tests {
             active: true,
             tiles: Vec::new(),
         });
-        let mut armed = crate::ui_host::script::LeavingWorldArmed::default();
+        let mut armed = crate::frames::lifecycle::LeavingWorldArmed::default();
         armed.arm();
         world.insert_resource(armed);
-        assert!(crate::ui_host::script::run_leave_world_sweep(&mut world));
+        assert!(crate::frames::lifecycle::run_leave_world_sweep(&mut world));
         let at = world.resource::<crate::frames::minimap::MinimapIndoorAt>();
         assert_eq!(at.held, None);
         assert!(!at.tiles_pending, "the dirty bits clear");

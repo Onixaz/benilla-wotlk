@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 
+use crate::frames::lifecycle::LeavingWorldArmed;
 use crate::game_world::go_templates::GameObjectTemplates;
 use crate::game_world::world_state::WorldStates;
 use crate::ui_host::script::live::UiEvents;
-use crate::ui_host::script::LeavingWorldArmed;
 use benilla_session::net::{GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 
 /// The warning's spacing, 300000 ms (`0x5285e0`).

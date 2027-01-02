@@ -264,6 +264,49 @@ impl crate::frames::action::signals::SignalSink for PressSignals<'_> {
     }
 }
 
+impl crate::ui_host::script::live::QueuedStep for CastBarEdge {
+    fn run(self: Box<Self>, world: &mut World) {
+        apply_edge(world, *self);
+    }
+
+    #[cfg(test)]
+    fn name(&self) -> &'static str {
+        "<cast edge>"
+    }
+}
+
+impl UiEvents {
+    /// Apply a cast or channel edge to its caster in turn with the events around it, as the
+    /// handler or press that made it does; its `UNIT_SPELLCAST_*` events fire next.
+    pub(crate) fn cast_edge(&mut self, edge: CastBarEdge) {
+        self.step(edge);
+    }
+
+    /// The cast refusals queued, taken.
+    #[cfg(test)]
+    pub(crate) fn take_refusals(&mut self) -> Vec<crate::frames::action::CastFail> {
+        self.take_steps(|e| matches!(e, CastBarEdge::Refused { .. }))
+            .into_iter()
+            .filter_map(|e| match e {
+                CastBarEdge::Refused { fail, .. } => Some(fail),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The press steps queued (a send's rest, an attempt's rest), taken in order.
+    #[cfg(test)]
+    pub(crate) fn take_press_steps(&mut self) -> Vec<CastBarEdge> {
+        self.take_steps(CastBarEdge::is_step)
+    }
+
+    /// The cast edges queued, in order.
+    #[cfg(test)]
+    pub(crate) fn cast_edges(&self) -> Vec<CastBarEdge> {
+        self.steps::<CastBarEdge>().cloned().collect()
+    }
+}
+
 /// A press's refusal joins its edges, in order with its signals.
 impl crate::frames::action::CastRefusals for PressSignals<'_> {
     fn refuse(&mut self, fail: crate::frames::action::CastFail) {

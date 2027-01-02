@@ -925,7 +925,7 @@ pub(crate) struct ZoneSoundParams<'w> {
     overrides: Option<Res<'w, crate::sound::zone_slots::ZoneSoundOverrides>>,
     world_states: Option<Res<'w, crate::game_world::world_state::WorldStates>>,
     config: Option<Res<'w, crate::sound::SoundConfig>>,
-    movie: Option<Res<'w, crate::frames::movie::MoviePlaying>>,
+    movie: Option<Res<'w, crate::game_world::movie::MoviePlaying>>,
 }
 
 /// `0x4c6710`: the zone sound refresh `SMSG_UPDATE_WORLD_STATE` runs; it sends no zone update.
@@ -939,7 +939,7 @@ pub(crate) struct ForceZoneSounds<'w, 's> {
     world_states: Option<Res<'w, crate::game_world::world_state::WorldStates>>,
     time: Option<Res<'w, Time>>,
     config: Option<Res<'w, crate::sound::SoundConfig>>,
-    movie: Option<Res<'w, crate::frames::movie::MoviePlaying>>,
+    movie: Option<Res<'w, crate::game_world::movie::MoviePlaying>>,
     movers: Query<
         'w,
         's,

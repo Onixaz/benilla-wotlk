@@ -10,8 +10,9 @@ use bevy::prelude::*;
 
 use benilla_session::char_select::{ClientState, Roster};
 
+use crate::frames::lifecycle::{self, EntryLoad, EntryLoaded};
 use crate::game_loop::{register_idle, IdleHandler, IdleWork};
-use crate::ui_host::script::{self, EntryLoad, EntryLoaded, LoginOwed};
+use crate::ui_host::script::LoginOwed;
 
 /// The start in the glue's idle (`0x4dab40`), behind that idle's own polls.
 pub(crate) fn plugin(app: &mut App) {
@@ -22,7 +23,7 @@ pub(crate) fn plugin(app: &mut App) {
         },
         crate::game_destroy::destroy_kept_game,
     )
-    .add_systems(OnEnter(ClientState::InWorld), script::arm_entry_ui_load)
+    .add_systems(OnEnter(ClientState::InWorld), lifecycle::arm_entry_ui_load)
     .add_systems(
         IdleWork(IdleHandler::Glue),
         (send_owed_login, run_pending_start)
@@ -34,10 +35,10 @@ pub(crate) fn plugin(app: &mut App) {
 /// The start of the entry that is armed, once the loading screen has been drawn (`0x4db864`), then
 /// its UI load's next files each frame, then its end.
 pub(crate) fn run_pending_start(world: &mut World) {
-    let load = match script::entry_load_turn(world) {
+    let load = match lifecycle::entry_load_turn(world) {
         EntryLoad::Due { covering } => {
             let login = start_game(world);
-            script::begin_entry_load(world, login, covering)
+            lifecycle::begin_entry_load(world, login, covering)
         }
         load => load,
     };
@@ -145,6 +146,7 @@ mod tests {
     use crate::game_world::area_trigger::area_trigger_timer_due;
     use crate::spell::combo::{Banked, ComboPoints};
     use crate::spell::mods::SpellModifiers;
+    use crate::ui_host::script::PendingEntryUiLoad;
     use benilla_session::net::ControlFlag;
 
     /// The client at an armed entry, over what an earlier game left. A capture loads no UI.
@@ -160,7 +162,7 @@ mod tests {
         world.resource_mut::<SpellModifiers>().set_class_family(3);
         world.resource_mut::<InstanceDifficulty>().0 = 1;
         world.resource_mut::<ControlFlag>().0 = false;
-        script::arm_entry_ui_load(world);
+        lifecycle::arm_entry_ui_load(world);
         app
     }
 
@@ -183,7 +185,7 @@ mod tests {
         assert_eq!(left_over(world), [true; 5], "armed, not started");
         run_pending_start(world);
         assert_eq!(left_over(world), [false; 5]);
-        assert!(!world.contains_resource::<script::PendingEntryUiLoad>());
+        assert!(!world.contains_resource::<PendingEntryUiLoad>());
     }
 
     /// The start waits for the loading screen to be drawn (`0x4db864`), and resets nothing before.
@@ -191,17 +193,17 @@ mod tests {
     fn a_start_waits_for_its_loading_screen() {
         let mut app = armed_entry();
         let world = app.world_mut();
-        world.insert_resource(crate::glue::loading_screen::LoadingScreen::test_covering());
-        world.insert_resource(crate::glue::loading_screen::EntryCover::default());
+        world.insert_resource(crate::ui_host::loading_screen::LoadingScreen::test_covering());
+        world.insert_resource(crate::ui_host::loading_screen::EntryCover::default());
         for _ in 0..2 {
             world
-                .resource_mut::<crate::glue::loading_screen::EntryCover>()
+                .resource_mut::<crate::ui_host::loading_screen::EntryCover>()
                 .tick(true);
             run_pending_start(world);
             assert_eq!(left_over(world), [true; 5]);
         }
         world
-            .resource_mut::<crate::glue::loading_screen::EntryCover>()
+            .resource_mut::<crate::ui_host::loading_screen::EntryCover>()
             .tick(true);
         run_pending_start(world);
         assert_eq!(left_over(world), [false; 5]);
@@ -215,6 +217,6 @@ mod tests {
         world.insert_resource(State::new(ClientState::CharSelect));
         run_pending_start(world);
         assert_eq!(left_over(world), [true; 5]);
-        assert!(!world.contains_resource::<script::PendingEntryUiLoad>());
+        assert!(!world.contains_resource::<PendingEntryUiLoad>());
     }
 }

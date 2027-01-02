@@ -2,7 +2,8 @@
 
 use bevy::prelude::*;
 
-use crate::ui_host::script::live::{LineArg, UiEvents};
+use crate::frames::chat::LineArg;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{ObjectStore, SelfPlayer};
 
 /// The latch of an all-free day already told (`0xc9ec6c`), so a reset's many slots print one line.

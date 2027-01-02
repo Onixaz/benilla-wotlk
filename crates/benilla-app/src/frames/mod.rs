@@ -1,5 +1,6 @@
 //! The stock UI's frames, one module each: what a frame keeps, its packet handlers and what its Lua
-//! functions ask of the game.
+//! functions ask of the game; and over them all, the load and the end of the UI ([`lifecycle`]) and
+//! the Lua functions themselves ([`lua_api`]).
 
 pub(crate) mod achievement;
 pub(crate) mod action;
@@ -36,9 +37,12 @@ pub(crate) mod instance;
 pub(crate) mod item_text;
 pub(crate) mod items;
 pub(crate) mod lfg;
+/// The UI session's lifecycle: the VM's birth, identity, death and reload.
+pub(crate) mod lifecycle;
 pub(crate) mod logout;
 pub(crate) mod loot;
 pub(crate) mod loot_roll;
+pub(crate) mod lua_api;
 pub(crate) mod macros;
 pub(crate) mod mail;
 pub(crate) mod merchant;
@@ -52,6 +56,7 @@ pub(crate) mod pet_book;
 pub(crate) mod pet_doll;
 pub(crate) mod pet_stats;
 pub(crate) mod petition;
+pub(crate) mod portraits;
 pub(crate) mod quest;
 pub(crate) mod quest_log;
 pub(crate) mod quest_share;

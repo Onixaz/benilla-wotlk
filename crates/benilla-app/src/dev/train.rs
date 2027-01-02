@@ -85,7 +85,7 @@ pub(crate) fn train_systems(app: &mut App) {
         press_keys
             .after(bevy::input::InputSystems)
             // After the loading cover empties every button plane, so the press survives.
-            .after(crate::glue::loading_screen::CoverInput),
+            .after(crate::ui_host::loading_screen::CoverInput),
     );
 }
 

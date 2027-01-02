@@ -26,6 +26,7 @@ impl Plugin for UiCompanionPlugin {
             .add_systems(
                 PostUpdate,
                 sync_companion_booth
+                    .in_set(crate::ui_host::portrait::PaneFeed)
                     .in_set(crate::game_loop::RenderStep::UiRender)
                     .run_if(crate::ui_host::script::ingame_ui_up),
             );

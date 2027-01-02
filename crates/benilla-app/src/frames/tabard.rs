@@ -358,7 +358,12 @@ impl Plugin for TabardUiPlugin {
         app.init_resource::<TabardOpen>()
             .init_resource::<TabardDesign>()
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
-            .add_systems(PostUpdate, sync_tabard_booth.in_set(RenderStep::UiRender));
+            .add_systems(
+                PostUpdate,
+                sync_tabard_booth
+                    .in_set(crate::ui_host::portrait::PaneFeed)
+                    .in_set(RenderStep::UiRender),
+            );
     }
 }
 

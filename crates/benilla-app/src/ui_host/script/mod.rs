@@ -6,8 +6,6 @@
 
 use bevy::prelude::*;
 
-use benilla_ui::script::UiScript;
-
 use benilla_world::schedule::WorldStage;
 
 /// The addon folder: discovery, manifests, the enable file and the load walk.
@@ -16,9 +14,6 @@ mod content;
 pub(crate) mod extract;
 /// The stock glue screens.
 pub(crate) mod glue;
-/// The glue manager's screen states over the native login, for the stock glue screens.
-pub(crate) mod glue_mgr;
-pub(crate) mod glue_scene;
 mod input;
 pub(crate) mod live;
 #[cfg(test)]
@@ -36,8 +31,8 @@ pub(crate) mod characterization_tests;
 mod feed_census_tests;
 #[cfg(test)]
 mod layer_tests;
-mod load_log;
-mod manifest;
+pub(crate) mod load_log;
+pub(crate) mod manifest;
 #[cfg(test)]
 mod raise_step_census_tests;
 #[cfg(test)]
@@ -50,12 +45,18 @@ mod stock_load_tests;
 mod ui_scale_tests;
 
 /// The stock FrameXML this client runs off the player's own patch chain; its header is the rule.
-mod reference_ui;
+pub(crate) mod reference_ui;
 
 /// What the host remembers per VM, so a seed or change-memo never outlives the VM it was for.
 mod session;
 
+pub(crate) use safe_world::with_vm_out;
 pub(crate) use session::VmMemo;
+
+mod ui_state;
+pub(crate) use ui_state::{
+    ingame_ui_up, ingame_ui_up_in, LoginOwed, PendingEntryUiLoad, UiLoadProgress,
+};
 
 // Not test-only: the addon harness loads the whole shipped interface under each addon.
 pub(crate) use manifest::default_bindings;
@@ -446,24 +447,10 @@ pub(crate) fn on_cvar(
     }
 }
 
-/// `/console reloadUI`: the same deferred rebuild `ReloadUI()` and `/reload` queue.
-fn console_reload_ui(world: &mut World, _args: &str) -> Vec<String> {
-    if world.get_non_send_resource::<UiScript>().is_none() {
-        return vec!["reloadUI: no interface to reload".to_string()];
-    }
-    crate::frames::logout::run_request(world, benilla_ui::script::SessionRequest::ReloadUi);
-    Vec::new()
-}
-
 impl Plugin for UiScriptPlugin {
     fn build(&self, app: &mut App) {
-        use crate::runtime::console::ConsoleCommandApp;
-        app.add_observer(on_cvar);
-        app.console_command("reloadUI", "Reload the interface.", console_reload_ui);
-        // The quit root runs in `Last`: the close button's `AppExit` is written in `PostUpdate`.
-        crate::runtime::shutdown::on_app_exit(app, shutdown_on_exit.into_configs());
-        glue_mgr::register(app);
-        app.init_resource::<UiScaleCvar>()
+        app.add_observer(on_cvar)
+            .init_resource::<UiScaleCvar>()
             .init_resource::<UiScaleSetting>()
             // Before anything reads the scale: at boot after the file's rows land, then each frame
             // first, so a resize or a row write reaches this frame's seam.
@@ -472,7 +459,6 @@ impl Plugin for UiScriptPlugin {
                 resolve_ui_scale.after(crate::runtime::cvars::CvarLoad),
             )
             .add_systems(PreUpdate, resolve_ui_scale)
-            .init_resource::<glue_mgr::GlueMgr>()
             .init_resource::<UiFrameCost>()
             .init_resource::<UiCostWanted>()
             .init_resource::<PointerOverUi>()
@@ -486,41 +472,6 @@ impl Plugin for UiScriptPlugin {
             .init_resource::<UiKeyboardCapture>()
             .init_resource::<PlayerUiClickConsumed>()
             .init_resource::<UiClock>()
-            .init_resource::<AddOnIdentity>()
-            // After `AssetSet::Open`: the VM's first load is the chain's `GlobalStrings.lua`.
-            .add_systems(
-                Startup,
-                setup_script
-                    .after(benilla_assets::AssetSet::Open)
-                    .after(crate::runtime::cvars::CvarLoad)
-                    .after(resolve_ui_scale),
-            )
-            // `init_` here and in `UiUnitPlugin`: either plugin may be built alone in a test.
-            .init_resource::<LeavingWorldArmed>()
-            .add_message::<WorldLeaveSweepMessage>()
-            .add_systems(
-                Update,
-                // Our player's create, in the poll's packet.
-                lifecycle::arm_leaving_world_on_self_create
-                    .in_set(crate::game_loop::NetStep::Handlers),
-            )
-            // A queued `ReloadUI()` runs in the UI idle (`0x52b03e`): the frame's, when the call came
-            // ahead of it, else the next.
-            .init_resource::<ReloadUiPending>()
-            .init_resource::<ReloadEntry>()
-            // The glue idle (`0x4dab40`), after the frame's packets: the alert, the native
-            // login's news and the screen state's arm, each raise with the `World` lent; the
-            // status poll's screen move (`0x4dacd1`, `0x4dacf6`). Its world-entry leg is the game's
-            // start ([`crate::game_start`]).
-            .init_resource::<lifecycle::EntryLoadSlice>()
-            .add_systems(
-                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Glue),
-                (
-                    glue_mgr::drive_glue_mgr,
-                    crate::glue::login::to_select_on_auth,
-                )
-                    .chain(),
-            )
             // The feeds read what the poll's packets wrote; the drains follow the tick and end
             // before the target update, in the layer update ahead of the world's (`0x495823`, `0x49582c`).
             .configure_sets(
@@ -540,25 +491,15 @@ impl Plugin for UiScriptPlugin {
                 Update,
                 record_frame_time.in_set(crate::game_loop::StreamStep::FrameTime),
             )
-            // The UI idle (`0x52af40`): the reload, then the watch timers and the frame's unique
+            // The UI idle (`0x52af40`): behind its reload, the watch timers and the frame's unique
             // signals after every handler and feed (`0x52b229`, `0x52b247` -> `0x614760`); a signal
             // queued before the interface is up waits for it.
             .init_non_send_resource::<live::UniqueSignals>()
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
-                (
-                    run_pending_reload.in_set(crate::game_loop::UiIdleStep::Reload),
-                    live::flush_unique_signals
-                        .run_if(ingame_ui_up)
-                        .in_set(crate::game_loop::UiIdleStep::Rest),
-                ),
-            )
-            // A `/reload`'s load after its first call, in the idle it holds.
-            .add_systems(
-                Update,
-                lifecycle::continue_reload_load
-                    .in_set(crate::game_loop::IdleStep::Held)
-                    .run_if(crate::game_loop::idle_held),
+                live::flush_unique_signals
+                    .run_if(ingame_ui_up)
+                    .in_set(crate::game_loop::UiIdleStep::Rest),
             )
             // The press hit-tests the rects the last tick resolved, the ones on screen, in-world
             // or on the stock glue screens.
@@ -576,24 +517,6 @@ impl Plugin for UiScriptPlugin {
             );
     }
 }
-
-/// The session lifecycle: the VM's birth, identity, death and reload.
-mod lifecycle;
-pub(crate) use lifecycle::{
-    arm_entry_ui_load, begin_entry_load, end_ui_session, entry_load_turn, fire_armed_player_login,
-    ingame_ui_up, ingame_ui_up_in, resume_glue, run_leave_world_sweep, run_pending_reload,
-    setup_script, strings_vm, with_vm_out, AddOnIdentity, EntryLoad, EntryLoaded,
-    LeavingWorldArmed, LoginOwed, PendingEntryUiLoad, ReloadEntry, ReloadUiPending, UiLoadProgress,
-    WorldLeaveSweepMessage,
-};
-// Test-only: other modules' tests consume these, and a plain re-export would warn unused.
-#[cfg(test)]
-pub(crate) use lifecycle::load_ingame_ui_on_world_entry;
-pub(crate) use lifecycle::shutdown_on_exit;
-#[cfg(test)]
-pub(crate) use lifecycle::{
-    finish_ui_load, install_boot_vm, is_emote_token_line, seat_from_roster, shutdown_ui_state,
-};
 
 /// `SetUIVisibility`'s flag (`[0xac80a8]`), which `TOGGLEUI` clears as it hides `UIParent`: each
 /// mark the world draws for the player tests it for itself. The client's own, so it outlives a VM.

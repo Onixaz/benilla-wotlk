@@ -1,5 +1,5 @@
 //! The social verbs' app-side steps, run inside the Lua call that made them
-//! ([`crate::ui_host::script_calls::apply_in_call`]): each send goes out before the verb returns,
+//! ([`crate::frames::lua_api::calls::apply_in_call`]): each send goes out before the verb returns,
 //! as 12340 sends from the verb's own body (`0x6b44f0`, `0x6b5400`, `0x6b5630`, `0x50dfd0`).
 
 use benilla_protocol::messages::contact_flag;

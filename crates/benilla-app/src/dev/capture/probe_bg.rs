@@ -206,7 +206,7 @@ struct BgProbe {
     phase: Phase,
     /// The Lua event tap is in and believed live; cleared when a drain finds it gone, because the
     /// interface VM is minted fresh on every world entry
-    /// (`ui_host::script::lifecycle::mint_entry_vm`).
+    /// (`frames::lifecycle::mint_entry_vm`).
     tap_installed: bool,
     /// The tap raised on install, so an `EVENTS` line says the tap is broken, not that nothing
     /// fired.

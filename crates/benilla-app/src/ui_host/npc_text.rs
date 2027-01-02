@@ -76,9 +76,9 @@ impl Subject {
         // The reference reads the rows at the client's locale column; we read
         // [`crate::frames::unit`]'s.
         let row = if matches!(token, 'R' | 'r') {
-            crate::frames::unit::race_names(race)
+            crate::runtime::locale_names::race_names(race)
         } else {
-            crate::frames::unit::class_names(class)
+            crate::runtime::locale_names::class_names(class)
         };
         let (word, _) = row?;
         Some(if token.is_ascii_lowercase() {

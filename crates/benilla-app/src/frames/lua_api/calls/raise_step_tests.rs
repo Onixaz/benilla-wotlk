@@ -140,6 +140,6 @@ fn a_raise_left_to_a_command_reads_the_later_system() {
         commands.queue(fire_handler_events);
     };
     assert_eq!(rig.frame(left_to_a_command), ["PLAYER_MONEY nil"]);
-    let at_its_site = |world: &mut World| super::raising_step(world, raise);
+    let at_its_site = |world: &mut World| crate::ui_host::script_calls::raising_step(world, raise);
     assert_eq!(rig.frame(at_its_site), ["PLAYER_MONEY 1"]);
 }

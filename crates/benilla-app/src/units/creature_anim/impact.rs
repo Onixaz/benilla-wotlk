@@ -724,7 +724,7 @@ mod tests {
     /// (`0x755a60`).
     #[test]
     fn each_keys_unit_combat_fires_inside_the_step() {
-        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(
             &["UNIT_COMBAT"],
             "(...), (select(2, ...)), (select(4, ...))",
         );
