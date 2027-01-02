@@ -412,17 +412,18 @@ mod tests {
             show: true,
             next: 1,
         });
-        world
-            .resource_mut::<crate::runtime::cvars::Cvars>()
-            .set("gameTip", "1");
+        let stored = world
+            .resource::<crate::runtime::cvars::Cvars>()
+            .get("gameTip")
+            .map(str::to_owned);
         world.insert_resource(tips(&["a", "b", "c"]));
         world.init_resource::<crate::ui_host::loading_screen::LoadingScreen>();
         // The very same level-1 character, with a nonzero first-login byte, then without it.
         let mut row = crate::glue::char_select::test_character(7, "New");
         for (byte, shown, next, cvar) in [
-            (1, None, 1, "1"),
-            (0x80, None, 1, "1"),
-            (0, Some("b"), 2, "2"),
+            (1, None, 1, stored.as_deref()),
+            (0x80, None, 1, stored.as_deref()),
+            (0, Some("b"), 2, Some("2")),
         ] {
             row.first_login = byte;
             let body = crate::net::io::fake::char_enum_body(std::slice::from_ref(&row));
@@ -439,7 +440,7 @@ mod tests {
                 world
                     .resource::<crate::runtime::cvars::Cvars>()
                     .get("gameTip"),
-                Some(cvar)
+                cvar
             );
         }
     }
