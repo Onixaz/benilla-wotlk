@@ -1178,7 +1178,6 @@ fn traceback_frame(
     current_line: Option<usize>,
     names_by: FrameNames,
 ) -> String {
-    use std::fmt::Write as _;
     let short = src
         .source
         .as_deref()
@@ -1190,7 +1189,8 @@ fn traceback_frame(
     line.push_str(&short);
     line.push(':');
     if let Some(n) = current_line {
-        let _ = write!(line, "{n}:");
+        line.push_str(&n.to_string());
+        line.push(':');
     }
     // A tail call has nothing to name it from and takes the `" ?"` arm, known by its `what` or as
     // the `(tail call)` pseudo-frame.
@@ -1212,7 +1212,9 @@ fn traceback_frame(
         _ => {
             line.push_str(" in function <");
             line.push_str(&short);
-            let _ = write!(line, ":{}>", src.line_defined.unwrap_or(0));
+            line.push(':');
+            line.push_str(&src.line_defined.unwrap_or(0).to_string());
+            line.push('>');
         }
     }
     line
@@ -1237,8 +1239,9 @@ fn traceback_frames(
     let exists = |level: i32| lua.inspect_stack(at(level), |_| ()).is_some();
     let limit = (start as u32).wrapping_add(count1 as u32);
     let mut lines: Vec<String> = Vec::new();
-    // Each line's level and kind, `None` for `...`.
-    let mut shown: Vec<Option<(i32, FrameKind)>> = Vec::new();
+    // The last two lines' level and kind, newest first: `Some(None)` for `...`, `None` for no line.
+    // The wrapper looks back at most two lines and then the walk ends, so two slots are enough.
+    let mut shown: [Option<Option<(i32, FrameKind)>>; 2] = [None, None];
     let mut level = start;
     let mut first_part = true;
     while exists(level) {
@@ -1249,7 +1252,7 @@ fn traceback_frames(
                 level = level.wrapping_sub(1); // nothing to elide: print this level after all
             } else {
                 lines.push("...".to_string());
-                shown.push(None);
+                shown = [Some(None), shown[0]];
                 while exists(level.wrapping_add(count2)) {
                     level = level.wrapping_add(1);
                 }
@@ -1267,10 +1270,10 @@ fn traceback_frames(
             // and every level above it is real.
             if let FrameKind::Wrapper(site) = kind {
                 let mut pop_if = |lv: i32, k: FrameKind| {
-                    let is = shown.last() == Some(&Some((lv, k)));
+                    let is = shown[0] == Some(Some((lv, k)));
                     if is {
                         lines.pop();
-                        shown.pop();
+                        shown = [shown[1], None];
                     }
                     is
                 };
@@ -1283,7 +1286,7 @@ fn traceback_frames(
                 break;
             }
             lines.push(f);
-            shown.push(Some((here, kind)));
+            shown = [Some(Some((here, kind))), shown[0]];
         }
     }
     if lines.is_empty() {
