@@ -1780,6 +1780,7 @@ mod loader_tests {
                 <Frame name="IdTail" id="7x"/>
                 <Frame name="IdNegative" id="-7"/>
                 <Frame name="IdEmpty" id=""/>
+                <Frame name="IdWrapped" id="3000000000"/>
                 <Frame name="LevelTail" frameLevel="4x"/>
                 <Frame name="LevelHost" frameLevel="5">
                     <Frames>
@@ -1787,6 +1788,7 @@ mod loader_tests {
                         <Frame name="LevelZero" frameLevel="0"/>
                         <Frame name="LevelNegative" frameLevel="-3"/>
                         <Frame name="LevelSpace" frameLevel=" 4"/>
+                        <Frame name="LevelWrapped" frameLevel="4294967295"/>
                     </Frames>
                 </Frame>
                 <Frame name="LevelEmpty" frameLevel=""/>
@@ -1822,6 +1824,7 @@ mod loader_tests {
         );
         assert_eq!(get("IdNegative:GetID()"), 0, "a negative id is skipped");
         assert_eq!(get("IdEmpty:GetID()"), 0);
+        assert_eq!(get("IdWrapped:GetID()"), 0, "negative in 32 bits: skipped");
         // Under a parent at level 5 a child keeps the level it was given (6), not 0.
         let level = get("LevelPlain:GetFrameLevel()");
         assert!(level > 0, "{level}");
@@ -1837,6 +1840,11 @@ mod loader_tests {
             level,
             "\" 4\" is 0: nothing"
         );
+        assert_eq!(
+            get("LevelWrapped:GetFrameLevel()"),
+            level,
+            "-1 in 32 bits: nothing"
+        );
         assert!(
             !report
                 .warnings
@@ -1849,6 +1857,7 @@ mod loader_tests {
             "Unknown frame level: 0",
             "Unknown frame level: -3",
             "Unknown frame level:  4",
+            "Unknown frame level: 4294967295",
         ] {
             assert!(
                 report.warnings.iter().any(|w| w.ends_with(text)),
