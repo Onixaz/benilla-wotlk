@@ -49,9 +49,10 @@ fn unit_stats<T>(lua: &Lua, token: &str, absent: T, f: impl FnOnce(&UnitCombatSt
 /// `GetMaxCombatRatingBonus` take it (`0x60ddfc`, `0x60debc`, `0x60830b`): `is-number`, then the
 /// inline cast under the chop control word (truncation, the qword's low dword), 1 off and an
 /// unsigned test against the count; a non-number raises the verb's usage, an index past the count
-/// the range text.
-fn rating_index(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<usize> {
-    let n = super::binding_abi::number_of(lua, v)?.ok_or_else(|| mlua::Error::runtime(usage))?;
+/// the range text. `usage` names the text without holding it, so each verb's copy keeps no more
+/// registers across the read than the index alone.
+fn rating_index(lua: &Lua, v: Value, usage: impl FnOnce() -> &'static str) -> mlua::Result<usize> {
+    let n = super::binding_abi::number_of(lua, v)?.ok_or_else(|| mlua::Error::runtime(usage()))?;
     let i = super::binding_abi::chop(n).wrapping_sub(1) as u32;
     if i >= COMBAT_RATINGS {
         return Err(mlua::Error::runtime(RATING_RANGE_ERROR));
@@ -62,11 +63,11 @@ fn rating_index(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<usize>
 /// A 1-based school as `GetSpellCritChance` takes it: `lua_tonumber` then `_ftol2` (`0x88b9c0`,
 /// called at `0x60e2a3` and `0x60e324`) less one, checked unsigned against 6, so a non-number is
 /// school 0 and raises the verb's usage, and so do NaN and anything past the i32 range.
-fn school_index(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<usize> {
+fn school_index(lua: &Lua, v: Value, usage: impl FnOnce() -> &'static str) -> mlua::Result<usize> {
     let n = lua.coerce_number(v)?.unwrap_or(0.0);
     let i = i64::from(super::binding_abi::ftol(n)) - 1;
     if !(0..7).contains(&i) {
-        return Err(mlua::Error::runtime(usage));
+        return Err(mlua::Error::runtime(usage()));
     }
     Ok(i as usize)
 }
@@ -105,7 +106,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetCombatRating",
         lua.create_function(|lua, i: Value| {
-            let i = rating_index(lua, i, "Usage: GetCombatRating(ratingIndex)")?;
+            let i = rating_index(lua, i, || "Usage: GetCombatRating(ratingIndex)")?;
             Ok(player_stats(lua, 0, |s| i64::from(s.combat_ratings[i])))
         })?,
     )?;
@@ -114,7 +115,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetCombatRatingBonus",
         lua.create_function(|lua, i: Value| {
-            let i = rating_index(lua, i, "Usage: GetCombatRatingBonus(ratingIndex)")?;
+            let i = rating_index(lua, i, || "Usage: GetCombatRatingBonus(ratingIndex)")?;
             Ok(player_stats(lua, 0.0, |s| {
                 f64::from(s.combat_rating_bonus[i])
             }))
@@ -126,7 +127,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetMaxCombatRatingBonus",
         lua.create_function(|lua, i: Value| {
-            let i = rating_index(lua, i, "Usage: GetMaxCombatRatingBonus(ratingIndex)")?;
+            let i = rating_index(lua, i, || "Usage: GetMaxCombatRatingBonus(ratingIndex)")?;
             Ok(if (14..=16).contains(&i) {
                 f64::from_bits(0x4040_8000_0b00_0000)
             } else {
@@ -151,7 +152,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSpellCritChance",
         lua.create_function(|lua, school: Value| {
-            let i = school_index(lua, school, "Usage: GetSpellCritChance(school)")?;
+            let i = school_index(lua, school, || "Usage: GetSpellCritChance(school)")?;
             Ok(player_stats(lua, 0.0, |s| {
                 f64::from(s.spell_crit_percent[i])
             }))
@@ -162,7 +163,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSpellBonusDamage",
         lua.create_function(|lua, school: Value| {
-            let i = school_index(lua, school, "Usage: GetSpellBonusDamage(school)")?;
+            let i = school_index(lua, school, || "Usage: GetSpellBonusDamage(school)")?;
             Ok(player_stats(lua, 0, |s| i64::from(s.spell_damage_bonus[i])))
         })?,
     )?;
