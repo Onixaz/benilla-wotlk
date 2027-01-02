@@ -3572,6 +3572,17 @@ impl LiveState for LiveView<'_, '_> {
         self.achievements.name_or_ask(guid)
     }
 
+    fn wait_item_creator(&mut self, guid: u64, tooltip: benilla_ui::widget::FrameHandle) -> bool {
+        let Some(waits) = self.name_waits.as_deref_mut() else {
+            return false;
+        };
+        waits.wait_once(
+            crate::units::names::NameKey::Player(guid),
+            crate::units::names::NameWait::ItemTooltip(tooltip),
+        );
+        true
+    }
+
     fn wait_achievement_name(
         &mut self,
         guid: u64,

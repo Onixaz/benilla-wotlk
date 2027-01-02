@@ -99,7 +99,7 @@ fn item_line_law_and_red_requirements() {
             "[MOD_STRENGTH +9]",
             "[MOD_STAMINA +12]",
             "[RESIST_SINGLE +10 [SCHOOL5]]",
-            "[DURABILITY 90/90]",
+            // No durability line: an id render has no item object (`0x62a9df`-`0x62aa2e`).
             "[CLASSES Warrior, Rogue]",
             "[MIN_LEVEL 37]",
             "[ONPROC] Ravager",
@@ -112,13 +112,13 @@ fn item_line_law_and_red_requirements() {
         [0.0, 112.0 / 255.0, 221.0 / 255.0, 1.0],
         "rare-blue name (0070dd)"
     );
-    let class_line = &lines[10];
+    let class_line = &lines[9];
     assert_eq!(
         class_line.1,
         [1.0, 1.0, 1.0, 1.0],
         "class list passes → white"
     );
-    let level_line = &lines[11];
+    let level_line = &lines[10];
     assert_eq!(
         level_line.1,
         [1.0, 32.0 / 255.0, 32.0 / 255.0, 1.0],

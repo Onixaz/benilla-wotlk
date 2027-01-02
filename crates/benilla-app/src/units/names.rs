@@ -181,6 +181,8 @@ pub(crate) enum NameWait {
     GuildBank(crate::frames::guild_bank::Callback),
     /// The item-text reader's, with the object it asked for (`0x58a4e1` -> `0x58a450`).
     ItemText(u64),
+    /// An item tooltip's rebuild for a block's creator (`0x626650`).
+    ItemTooltip(benilla_ui::widget::FrameHandle),
     /// An achievement tooltip's rebuild (`0x61de50`).
     Achievement(benilla_ui::widget::FrameHandle),
     /// One of the group's (`0x52c3c0`, `0x572d60`, `0x52bbc0`, `0x574d00`, `0x572d90`).
@@ -869,6 +871,13 @@ fn name_callback(world: &mut World, key: NameKey, found: bool, wait: NameWait) {
             crate::frames::stable::creature_callback(world, callback, found)
         }
         NameWait::QuestLog => crate::frames::quest_log::creature_record_landed(world, found),
+        NameWait::ItemTooltip(tooltip) => {
+            if found {
+                crate::ui_host::script::live::with_live_world(world, |s| {
+                    s.item_creator_callback(tooltip);
+                });
+            }
+        }
         NameWait::QuestTooltip(tooltip) => {
             if found {
                 crate::ui_host::script::live::with_live_world(world, |s| {

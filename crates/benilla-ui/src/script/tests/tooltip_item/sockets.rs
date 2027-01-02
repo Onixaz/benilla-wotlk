@@ -183,8 +183,8 @@ fn rating_stats_are_green_equip_lines_under_the_requirements() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
-/// A template with no instance prints each coloured socket and the bonus gray, between the stats
-/// and the durability.
+/// A template with no instance prints each coloured socket and the bonus gray under the stats, and
+/// no durability (`0x62a9df`-`0x62aa2e`).
 #[test]
 fn a_bare_template_lists_its_sockets_and_a_gray_bonus() {
     let mut s = script();
@@ -205,7 +205,7 @@ fn a_bare_template_lists_its_sockets_and_a_gray_bonus() {
         .unwrap();
     assert_eq!(texts[red + 1], "[EMPTY_SOCKET_BLUE]");
     assert_eq!(texts[red + 2], "[SOCKET_BONUS +6 Stamina]");
-    assert_eq!(texts[red + 3], "[DURABILITY 60/60]");
+    assert!(!texts.iter().any(|t| t.starts_with("[DURABILITY")));
     assert_eq!(texts[red - 1], "[MOD_STAMINA +54]");
     assert_eq!(lines[red].1, GRAY);
     assert_eq!(lines[red + 2].1, GRAY);

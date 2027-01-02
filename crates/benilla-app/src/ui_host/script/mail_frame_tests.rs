@@ -110,6 +110,8 @@ fn linen(slot_guid: u32, count: u32) -> MailAttachmentView {
         quality: 1,
         link: Some("|cffffffff|Hitem:2589:0:0:0:0:0:0:0:0|h[Linen Cloth]|h|r".into()),
         random_property_id: 0,
+        durability: 0,
+        max_durability: 0,
         spell_charges: 0,
     }
 }

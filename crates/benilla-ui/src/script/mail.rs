@@ -53,6 +53,9 @@ pub struct MailAttachmentView {
     pub random_property_id: i32,
     /// The attachment's spell charges off the list (`0x62fb79`).
     pub spell_charges: i32,
+    /// The attachment's durability and maximum off the list (`0x62fb98`-`0x62fba1`).
+    pub durability: u32,
+    pub max_durability: u32,
 }
 
 /// One auction invoice, `GetInboxInvoiceInfo`'s answer (`0x56e9b0`).

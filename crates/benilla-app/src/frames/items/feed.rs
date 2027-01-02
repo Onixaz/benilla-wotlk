@@ -1031,7 +1031,7 @@ pub(super) fn resolve_slot(
         return Some(ContainerSlot {
             guid,
             gems,
-            durability: None,
+            durability,
             texture: icon.or_else(|| Some(FALLBACK_ITEM_ICON.to_string())),
             item_id: entry,
             count,

@@ -22,11 +22,13 @@ const REG_ITEM_CALLS: &str = "__benilla_item_tooltip_calls";
 pub(crate) struct ItemMisses {
     pub(crate) items: HashSet<u32>,
     pub(crate) names: HashSet<u32>,
+    /// A block's creator name is in flight.
+    pub(crate) creator: bool,
 }
 
 impl ItemMisses {
     fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.names.is_empty()
+        self.items.is_empty() && self.names.is_empty() && !self.creator
     }
 }
 
@@ -64,6 +66,25 @@ pub(crate) fn note_name_miss(model: &mut crate::script::Model, item_id: u32) {
     if let Some(r) = model.item_render.as_mut() {
         r.misses.names.insert(item_id);
     }
+}
+
+/// Record that the running setter call lacked its creator's name.
+pub(super) fn note_creator_miss(model: &mut crate::script::Model) {
+    if let Some(r) = model.item_render.as_mut() {
+        r.misses.creator = true;
+    }
+}
+
+/// A block's creator (`0x62cfa1`): the cached name, else none with the query sent and the tooltip
+/// `h` run again when it lands (callback `0x626650`).
+pub(super) fn creator_name(lua: &Lua, guid: u64, h: FrameHandle) -> Option<String> {
+    let name = crate::script::live::write_live(|l| l.player_name_or_ask(guid)).flatten();
+    if name.is_none()
+        && crate::script::live::write_live(|l| l.wait_item_creator(guid, h)) == Some(true)
+    {
+        note_creator_miss(&mut crate::script::model_mut_of(lua));
+    }
+    name
 }
 
 /// The no-stats builder's line: `RETRIEVING_ITEM_INFO` in the tooltip red (`0x623765`).
@@ -181,6 +202,20 @@ impl crate::script::UiScript {
             .item_tooltip_waits
             .get(&h)
             .is_some_and(|w| w.misses.items.contains(&item_id));
+        if waits {
+            if let Err(e) = answer_wait(&self.lua, h) {
+                self.push_error(e);
+            }
+        }
+    }
+
+    /// Tooltip `h`'s callback on a creator's name (`0x626650`): its waiting setter call runs again.
+    pub fn item_creator_callback(&mut self, h: FrameHandle) {
+        let waits = self
+            .model_ref()
+            .item_tooltip_waits
+            .get(&h)
+            .is_some_and(|w| w.misses.creator);
         if waits {
             if let Err(e) = answer_wait(&self.lua, h) {
                 self.push_error(e);
