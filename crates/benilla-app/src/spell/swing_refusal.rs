@@ -128,26 +128,23 @@ fn latched(refusal: Res<SwingRefusal>) -> bool {
 
 /// Entering the world drops the latch: the reference clears it from the game's initialization,
 /// which runs once per world entry.
-fn on_world_enter(mut refusal: ResMut<SwingRefusal>) {
-    refusal.clear();
+pub(crate) fn initialize_game(world: &mut World) {
+    if let Some(mut refusal) = world.get_resource_mut::<SwingRefusal>() {
+        refusal.clear();
+    }
 }
 
 pub(crate) struct SwingRefusalPlugin;
 
 impl Plugin for SwingRefusalPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SwingRefusal>()
-            .add_systems(
-                PostUpdate,
-                show_swing_refusal
-                    .run_if(latched)
-                    .in_set(crate::units::creature_anim::KeyRounds)
-                    .before(crate::units::creature_anim::route_swing_impacts),
-            )
-            .add_systems(
-                OnEnter(benilla_session::char_select::ClientState::InWorld),
-                on_world_enter,
-            );
+        app.init_resource::<SwingRefusal>().add_systems(
+            PostUpdate,
+            show_swing_refusal
+                .run_if(latched)
+                .in_set(crate::units::creature_anim::KeyRounds)
+                .before(crate::units::creature_anim::route_swing_impacts),
+        );
     }
 }
 

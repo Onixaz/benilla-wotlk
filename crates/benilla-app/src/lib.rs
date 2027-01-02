@@ -40,6 +40,7 @@ mod frames;
 mod game_destroy;
 mod game_loop;
 mod game_plugins;
+mod game_start;
 #[cfg(test)]
 pub(crate) mod game_test_support;
 mod items;

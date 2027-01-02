@@ -166,6 +166,7 @@ impl PluginGroup for GamePlugins {
             .add(PortraitPlugin)
             .add(TextInputPlugin)
             .add(UiScriptPlugin)
+            .add(crate::game_start::plugin)
             // Before CvarPlugin, so the resource exists when `load_config` applies the saved value.
             .add(crate::runtime::video::VideoPlugin)
             // A CVar knob too, so before CvarPlugin for the same reason.

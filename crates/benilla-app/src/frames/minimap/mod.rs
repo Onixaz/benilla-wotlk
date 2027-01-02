@@ -1388,17 +1388,22 @@ const SOLID_MASK_RGBA: [u8; 4] = [0x00, 0xff, 0x00, 0xff];
 
 /// The minimap's game init (`0x52b7ce` -> `0x5832f0`): the stock mask is created afresh
 /// (`0x583364`), whatever an addon set in the last session.
+pub(crate) fn initialize_game(world: &mut World) {
+    crate::ui_host::script_calls::step_ran(world.run_system_cached(init_game_mask));
+}
+
 fn init_game_mask(
     mask: Option<ResMut<MinimapMask>>,
     assets: Option<ResMut<MinimapAssets>>,
     world_assets: Option<ResMut<WorldAssets>>,
-    mut images: ResMut<Assets<Image>>,
+    images: Option<ResMut<Assets<Image>>>,
 ) {
     // The blip atlas too, as the mask: an addon's `SetBlipTexture` lasts one session.
     if let Some(mut assets) = assets {
         assets.object_icons = assets.stock_object_icons.clone();
     }
-    let (Some(mut mask), Some(mut world_assets)) = (mask, world_assets) else {
+    let (Some(mut mask), Some(mut world_assets), Some(mut images)) = (mask, world_assets, images)
+    else {
         return;
     };
     mask.create(DEFAULT_MASK, |p| world_assets.mask_texture(p, &mut images));
@@ -1612,10 +1617,6 @@ impl Plugin for MinimapPlugin {
                 .net_handler(K::GameTimeSync, on_clock_set);
         }
         app.add_observer(on_cvar);
-        app.add_systems(
-            OnEnter(benilla_session::char_select::ClientState::InWorld),
-            init_game_mask,
-        );
         app.init_resource::<MinimapWidget>()
             .init_resource::<MinimapZoom>()
             .init_resource::<MinimapLiveZoom>()

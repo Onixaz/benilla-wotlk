@@ -246,17 +246,15 @@ pub(super) fn update_seen_as(
 }
 
 /// The game's init zeroes the creature (`0x6e45f2`).
-fn start_session_vision(mut vision: ResMut<CreatureVision>) {
-    *vision = CreatureVision::default();
+pub(crate) fn start_session_vision(world: &mut World) {
+    if let Some(mut vision) = world.get_resource_mut::<CreatureVision>() {
+        *vision = CreatureVision::default();
+    }
 }
 
 pub(super) fn register(app: &mut App) {
     app.init_resource::<CreatureVision>()
-        .add_message::<VisionMoved>()
-        .add_systems(
-            OnEnter(benilla_session::char_select::ClientState::InWorld),
-            start_session_vision,
-        );
+        .add_message::<VisionMoved>();
 }
 
 #[cfg(test)]

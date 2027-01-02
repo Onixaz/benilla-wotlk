@@ -722,7 +722,7 @@ fn a_looping_addon_cannot_freeze_world_entry() {
 
 // ─────────────────── The deferred entry load ───────────────────
 
-/// With the loading cover up, the armed load waits [`super::lifecycle::run_pending_entry_load`]'s
+/// With the loading cover up, the armed load waits [`crate::game_start::run_pending_start`]'s
 /// covered frames, so its burst runs behind a presented cover.
 #[test]
 fn the_entry_load_waits_for_the_cover_to_present() {
@@ -744,7 +744,7 @@ fn the_entry_load_waits_for_the_cover_to_present() {
         world
             .resource_mut::<crate::glue::loading_screen::EntryCover>()
             .tick(true);
-        super::lifecycle::run_pending_entry_load(&mut world);
+        crate::game_start::run_pending_start(&mut world);
         assert_eq!(
             probe_saw(&world),
             None,
@@ -755,7 +755,7 @@ fn the_entry_load_waits_for_the_cover_to_present() {
     world
         .resource_mut::<crate::glue::loading_screen::EntryCover>()
         .tick(true);
-    super::lifecycle::run_pending_entry_load(&mut world);
+    crate::game_start::run_pending_start(&mut world);
     assert_eq!(
         probe_saw(&world).as_deref(),
         Some("Onehunter"),
@@ -786,7 +786,7 @@ fn no_cover_means_the_entry_load_runs_at_once() {
     world.insert_resource(roster_named("Onehunter", 1));
     world.insert_resource(super::PendingEntryUiLoad);
 
-    super::lifecycle::run_pending_entry_load(&mut world);
+    crate::game_start::run_pending_start(&mut world);
     assert_eq!(
         probe_saw(&world).as_deref(),
         Some("Onehunter"),
@@ -821,8 +821,8 @@ fn the_entry_load_owes_the_login_to_the_next_pass() {
         world.insert_resource(super::PendingEntryUiLoad);
 
         // The load's own pass sends nothing.
-        super::lifecycle::send_owed_login(&mut world);
-        super::lifecycle::run_pending_entry_load(&mut world);
+        crate::game_start::send_owed_login(&mut world);
+        crate::game_start::run_pending_start(&mut world);
         assert_eq!(
             probe_saw(&world).as_deref(),
             Some("Onehunter"),
@@ -842,7 +842,7 @@ fn the_entry_load_owes_the_login_to_the_next_pass() {
             ));
         }
         // The next pass.
-        super::lifecycle::send_owed_login(&mut world);
+        crate::game_start::send_owed_login(&mut world);
         let sent: Vec<_> = rx
             .try_iter()
             .map(|r: benilla_session::net::CharRequest| match r {
@@ -877,7 +877,7 @@ fn leaving_inside_the_deferral_window_drops_the_load_and_writes_nothing() {
     world
         .resource_mut::<crate::glue::loading_screen::EntryCover>()
         .tick(true);
-    super::lifecycle::run_pending_entry_load(&mut world); // covered frame 1: still pending
+    crate::game_start::run_pending_start(&mut world); // covered frame 1: still pending
     log_out(&mut world);
 
     assert_eq!(probe_saw(&world), None, "no UI ever loaded");
@@ -1920,7 +1920,7 @@ fn a_sliced_entry_load_spreads_over_frames_under_its_latch() {
 
     let mut progress = Vec::new();
     loop {
-        super::lifecycle::run_pending_entry_load(&mut world);
+        crate::game_start::run_pending_start(&mut world);
         if world.get_resource::<super::PendingEntryUiLoad>().is_none() {
             break;
         }
@@ -1970,7 +1970,7 @@ fn a_sliced_entry_load_spreads_over_frames_under_its_latch() {
         world.get_resource::<super::LoginOwed>(),
         Some(&super::LoginOwed(7))
     );
-    super::lifecycle::send_owed_login(&mut world);
+    crate::game_start::send_owed_login(&mut world);
     assert!(rx.try_recv().is_ok(), "the login goes on the next pass");
 
     drop(world);
@@ -1995,7 +1995,7 @@ fn leaving_the_world_mid_load_drops_the_load() {
     world.insert_resource(super::PendingEntryUiLoad);
     world.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::ZERO));
 
-    super::lifecycle::run_pending_entry_load(&mut world);
+    crate::game_start::run_pending_start(&mut world);
     assert!(
         world.get_resource::<super::UiLoadProgress>().is_some(),
         "the load is between slices"
@@ -2003,7 +2003,7 @@ fn leaving_the_world_mid_load_drops_the_load() {
     world.insert_resource(State::new(
         benilla_session::char_select::ClientState::CharSelect,
     ));
-    super::lifecycle::run_pending_entry_load(&mut world);
+    crate::game_start::run_pending_start(&mut world);
     assert!(world.get_resource::<super::PendingEntryUiLoad>().is_none());
     assert!(world.get_resource::<super::UiLoadProgress>().is_none());
     assert!(world

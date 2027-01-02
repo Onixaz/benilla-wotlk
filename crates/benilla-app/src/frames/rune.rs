@@ -59,11 +59,6 @@ impl Plugin for UiRunePlugin {
             .net_handler(SessionEventKind::AddRunePower, on_rune_packet)
             .net_handler(SessionEventKind::CastRunes, on_rune_packet)
             .add_systems(Startup, load_rune_costs.after(AssetSet::Open))
-            // A game start runs the rune table's init (`0x52b550` -> `0x5edef0`).
-            .add_systems(
-                OnEnter(benilla_session::char_select::ClientState::InWorld),
-                |mut runes: ResMut<Runes>| runes.state.initialize_game(),
-            )
             // The UI idle's power regen ticks the runes each frame (`0x52b21a` -> `0x5196f0` ->
             // `0x728aa6`), in a call that did not reload and ahead of its unique signals
             // (`0x52b247`).
@@ -73,6 +68,13 @@ impl Plugin for UiRunePlugin {
                     .in_set(crate::game_loop::UiIdleStep::Rest)
                     .before(crate::ui_host::script::live::flush_unique_signals),
             );
+    }
+}
+
+/// The rune table's game init (`0x52b550` -> `0x5edef0`).
+pub(crate) fn initialize_game(world: &mut World) {
+    if let Some(mut runes) = world.get_resource_mut::<Runes>() {
+        runes.state.initialize_game();
     }
 }
 

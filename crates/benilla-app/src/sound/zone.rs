@@ -1010,11 +1010,14 @@ pub(super) fn on_screen_drop(
 }
 
 /// Every world entry sizes the intro cooldowns and zeroes them (`0x4c9330`, called at `0x4055ec`).
-fn reset_intro_cooldowns(mut slots: ResMut<ZoneSoundSlots>, kits: Option<Res<SoundKits>>) {
-    let len = kits.map_or(slots.intro_table_len, |k| {
-        k.catalog().max_id().saturating_add(1)
-    });
-    slots.reset_intro_cooldowns(len);
+pub(crate) fn reset_intro_cooldowns(world: &mut World) {
+    let rows = world
+        .get_resource::<SoundKits>()
+        .map(|k| k.catalog().max_id().saturating_add(1));
+    if let Some(mut slots) = world.get_resource_mut::<ZoneSoundSlots>() {
+        let len = rows.unwrap_or(slots.intro_table_len);
+        slots.reset_intro_cooldowns(len);
+    }
 }
 
 /// The ambience stop (`0x4c85f0`), reached from the ambience enable (`0x4d1584`) and the loading
@@ -1891,10 +1894,6 @@ pub(super) fn plugin(app: &mut App) {
             report_stream_voices
                 .after(super::glue::report_stream_voices)
                 .in_set(crate::game_loop::NetStep::Startup),
-        )
-        .add_systems(
-            OnEnter(benilla_session::char_select::ClientState::InWorld),
-            reset_intro_cooldowns,
         );
 }
 
@@ -3074,9 +3073,7 @@ mod tests {
             intro_table_len: 1,
             ..Default::default()
         });
-        app.world_mut()
-            .run_system_cached(super::reset_intro_cooldowns)
-            .expect("runs");
+        super::reset_intro_cooldowns(app.world_mut());
         let slots = app.world().resource::<ZoneSoundSlots>();
         assert_eq!(slots.intro_table_len, 6);
         assert!(slots.intro_next_valid.is_empty());

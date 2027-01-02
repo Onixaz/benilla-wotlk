@@ -2423,7 +2423,7 @@ mod tests {
         );
         // The next world entry, this character or another, runs the game init ahead of the UI
         // init and the login.
-        crate::ui_host::script::initialize_game(world);
+        crate::game_start::initialize_game_ui(world);
         let group = world.resource::<GroupState>();
         assert!(!group.in_group && group.members.is_empty() && group.party.is_empty());
         assert_eq!(

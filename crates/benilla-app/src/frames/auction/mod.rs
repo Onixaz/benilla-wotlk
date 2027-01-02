@@ -920,11 +920,14 @@ pub(crate) struct UiAuctionPlugin;
 impl Plugin for UiAuctionPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
-        app.init_resource::<AuctionOpen>().add_systems(
-            OnEnter(benilla_session::char_select::ClientState::InWorld),
-            // A game start runs the house's init (`0x52b832` -> `0x5a0ba0`).
-            |mut auction: ResMut<AuctionOpen>| auction.initialize_game(),
-        );
+        app.init_resource::<AuctionOpen>();
+    }
+}
+
+/// The auction house's game init (`0x52b832` -> `0x5a0ba0`).
+pub(crate) fn initialize_game(world: &mut World) {
+    if let Some(mut auction) = world.get_resource_mut::<AuctionOpen>() {
+        auction.initialize_game();
     }
 }
 
