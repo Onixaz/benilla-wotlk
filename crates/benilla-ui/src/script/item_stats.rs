@@ -10,7 +10,8 @@ use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::item_link::{item_hyperlink, ItemLinkFields, QUALITY_COLORS};
+use super::item_link::{item_hyperlink, ItemLinkFields};
+use super::palette::quality_entry;
 
 /// An `ItemLimitCategory.dbc` row, as the tooltip (`0x6280a0`) and `GetItemUniqueness` read it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1048,9 +1049,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetItemQualityColor(quality) → r, g, b, escapeString. 7 and up, or a negative quality, answer
-    // Common (an unsigned `cmp ecx,7; jb`), so `ITEM_QUALITY_COLORS[-1]` is white, the colour of
-    // an uncached loot row.
+    // GetItemQualityColor(quality) → r, g, b, escapeString. 8 and up, or a negative quality, answer
+    // Common (the accessor `0x61a510` compares unsigned: `cmp eax,8; jb`), so
+    // `ITEM_QUALITY_COLORS[-1]` is white, the colour of an uncached loot row.
     lua.globals().set(
         "GetItemQualityColor",
         lua.create_function(|lua, quality: NumArg| {
@@ -1058,11 +1059,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // compared unsigned against the palette.
             let quality =
                 super::binding_abi::chop_arg(lua, quality, "Usage: GetItemQualityColor(index)")?;
-            let i = match quality as u32 as usize {
-                q if q >= QUALITY_COLORS.len() => 1,
-                q => q,
-            };
-            let (r, g, b, hex) = QUALITY_COLORS[i];
+            let &(r, g, b, hex) = quality_entry(quality as u32);
             Ok(mlua::MultiValue::from_vec(vec![
                 Value::Number(f64::from(r) / 255.0),
                 Value::Number(f64::from(g) / 255.0),

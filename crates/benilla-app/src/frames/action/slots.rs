@@ -111,7 +111,7 @@ fn slot_spell(
     (spell != 0).then_some(spell)
 }
 
-/// What an item slot's spell reads ([`crate::frames::items::slot_use_spell`]).
+/// What an item slot's spell reads ([`crate::frames::items::item_use::EntryUse`]).
 #[derive(SystemParam)]
 struct ItemSpells<'w, 's> {
     me: Query<'w, 's, &'static ObjectStore, With<benilla_session::net::SelfPlayer>>,
@@ -126,13 +126,15 @@ impl ItemSpells<'_, '_> {
         let Some(items) = self.items.as_deref() else {
             return 0;
         };
-        crate::frames::items::slot_use_spell(
+        crate::frames::items::item_use::EntryUse::of(
             self.me.iter().next().map(|s| &s.0),
             &self.objects,
             items,
             self.enchants.as_deref(),
             item,
+            items.template_cached(item),
         )
+        .spell()
     }
 }
 
@@ -264,9 +266,9 @@ pub(crate) fn reagent_uses(d: &benilla_formats::SpellDisplay, carried: impl Fn(u
 }
 
 /// The base charges and use spell the bar reads for an unstackable item `item` (`0x5a8a60`,
-/// `0x5aa73f`-`0x5aa78a`): a worn copy's ([`crate::frames::items::worn_use_copy`], `0x5a86b0`) through
-/// its use enchant (`0x706f40`, `0x707c60`), else the template's first on-use block's (`0x706bf0`,
-/// `0x706b90`).
+/// `0x5aa73f`-`0x5aa78a`), through [`crate::frames::items::item_use::EntryUse`]: a worn copy's
+/// (`0x5a86b0`) through its use enchant (`0x706f40`, `0x707c60`), else the template's first
+/// on-use block's (`0x706bf0`, `0x706b90`).
 fn base_charges_and_spell(
     store: &ObjectStore,
     objects: &Objects,
@@ -275,16 +277,15 @@ fn base_charges_and_spell(
     template: &benilla_protocol::ItemInfo,
     item: u32,
 ) -> (i32, u32) {
-    match crate::frames::items::worn_use_copy(&store.0, objects, items, enchants, item) {
-        Some(f) => (
-            crate::items::object_base_charges(f, Some(template), enchants),
-            crate::items::object_use_spell(f, Some(template), enchants),
-        ),
-        None => (
-            crate::items::template_use_charges(template),
-            template.use_spell.map_or(0, |u| u.spell_id),
-        ),
-    }
+    let read = crate::frames::items::item_use::EntryUse::of(
+        Some(&store.0),
+        objects,
+        items,
+        enchants,
+        item,
+        Some(template),
+    );
+    (read.base_charges(), read.spell())
 }
 
 /// What an item slot's count reads (`0x5a8a60`), the count the bar keeps per slot for
