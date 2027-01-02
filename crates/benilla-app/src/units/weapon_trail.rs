@@ -14,20 +14,10 @@
 //! append / fade / draw / die       the arithmetic transcribed in [`Swing::step`]
 //! ```
 //!
-//! Lighting is on over a vertex format with no normal (format 7, position and colour), which
-//! leaves:
-//!
-//! ```text
-//! out = (Σ enabled lights' Ambient) × authoredColour
-//! ```
-//!
-//! The vertex colour is the material (the material setup sources diffuse and ambient from
-//! `COLOR1`). The normal array is disabled, so by the D3D9 lighting model, inferred rather than
-//! traced, the diffuse half contributes nothing. `D3DRS_AMBIENT` has no writers and stays 0, and
-//! the trail is a type-5 render record, for which the reference commits emissive 0 (render state 2
-//! set to 0). The lights are the wearer's (`[item+0x3b8] = [wearer+0x3b8]`): the day/night ambient
-//! outdoors, the light node's ramped word indoors. The ambient folds into the vertex colours on the
-//! CPU.
+//! The callback's step sets its render states (`0x7e4df2`-`0x7e4e79`): two-sided, unfogged, unlit,
+//! blend mode 2, depth tested and not written. With lighting off (state `0xb`, `0x7e4e04`) and no
+//! shader bound (`0x823089`-`0x8230ab`), a vertex of format 7 (position and colour) shows the
+//! authored colour whatever the ambient.
 //!
 //! The reference has no transport ride frame for a trail (its sampler stores world positions, so a
 //! swing on a moving deck smears) and no handedness test; creatures trail too.
@@ -42,10 +32,6 @@ use crate::units::entities::HeldAttached;
 
 /// The ring's slot count (write mask `and eax,0x7f`): two samples a frame, so 64 frames of blade.
 const RING_SLOTS: u32 = 0x80;
-
-/// The reader's modulus, not [`RING_SLOTS`]: the reference reads `i % 127` where the writer stored
-/// at `i & 127`, a shipped mismatch ([`Swing::read`]).
-const READ_MODULUS: u32 = 0x7f;
 
 /// `0x3b5a740e`, the nearest f32 to 1/300, the per-millisecond fade coefficient.
 const FADE_PER_MS: f32 = 0.0033333334;
@@ -114,7 +100,7 @@ impl WeaponTrail {
 /// The reference's `SWING` record: the ring of blade samples, the packed colour at `+0x608` (byte 3
 /// the live alpha) and the clocks that fade it.
 struct Swing {
-    /// `+0x08`: written at `head & 0x7f`, read at `i % 127`.
+    /// `+0x08`: written and read at `counter & 0x7f`.
     ring: [Vec3; RING_SLOTS as usize],
     /// `+0x00`: the monotonic write cursor, never masked itself.
     head: u32,
@@ -158,11 +144,9 @@ impl Swing {
         self.head - self.tail
     }
 
-    /// Read counter `i` through the reader's `% 127`. Past 127 a read lands on the sample one
-    /// counter later, swapping the ribbon's two edges; only a trail appending over 127 samples
-    /// reaches it, such as Whirlwind's 10 s spin (kits 369, 370, 4213).
+    /// Read counter `i` through the writer's own mask (`0x7e4b81`).
     fn read(&self, i: u32) -> Vec3 {
-        self.ring[(i % READ_MODULUS) as usize]
+        self.ring[(i & (RING_SLOTS - 1)) as usize]
     }
 
     /// One frame: append while the duration holds, compute the fade step, end or trim, build the
@@ -178,7 +162,7 @@ impl Swing {
         self.last_ms = now_ms;
         let step = fade_step(dt, self.alpha);
         // One segment or fewer and the trail is over.
-        let segments = u32::from(self.alpha) / step;
+        let segments = u32::from(self.alpha / step);
         if segments <= 1 {
             return Step::Ended;
         }
@@ -193,7 +177,7 @@ impl Swing {
         let mut strip = Vec::with_capacity((live as usize).div_ceil(2));
         let mut i = self.tail;
         while i + 1 < self.head {
-            alpha -= step as i32;
+            alpha -= i32::from(step);
             strip.push((
                 self.read(i),
                 self.read(i + 1),
@@ -203,25 +187,19 @@ impl Swing {
         }
         // Full strength for the first half of the duration, then the decay.
         if elapsed > self.duration_ms / 2 {
-            self.alpha = self
-                .alpha
-                .saturating_sub(step.min(u32::from(u8::MAX)) as u8);
+            self.alpha = self.alpha.saturating_sub(step);
         }
         Step::Strip(strip)
     }
 }
 
-/// `fadeStep = max(1, ftol(dt_ms · (1/300) · alpha))`, the floor tested on the low byte only
-/// (`cmp al,1`): 256, a ≈ 768 ms hitch at alpha 100, takes 1.
-fn fade_step(dt_ms: u32, alpha: u8) -> u32 {
+/// `fadeStep = max(1, ftol(dt_ms · (1/300) · alpha) & 0xff)`: one byte is stored and divided by
+/// (`0x7e4d97`-`0x7e4da5`), so 256, a ≈ 768 ms hitch at alpha 100, takes 1 and 258 takes 2.
+fn fade_step(dt_ms: u32, alpha: u8) -> u8 {
     // `fild`, `fmul`, `fimul`, `_ftol` at PC_53: f64 with an f32 constant, which
     // `dt · alpha / 300.0` is not.
     let raw = (f64::from(dt_ms) * f64::from(FADE_PER_MS) * f64::from(alpha)).trunc() as i64 as u32;
-    if raw & 0xff >= 1 {
-        raw
-    } else {
-        1
-    }
+    (raw as u8).max(1)
 }
 
 /// Fire each kit play's trail on its unit's weapon hands, behind the kit's anim, whose own play may
@@ -259,15 +237,11 @@ fn draw_weapon_trails(
     time: Res<Time>,
     mut draw: WorldEffectDraw,
     white: Res<TrailWhite>,
-    lighting: Option<Res<benilla_world::lighting::WowLighting>>,
     world_cam: Query<Entity, With<WorldCamera>>,
-    // The wearer's committed ambient word, where it is not the scene's own.
-    nodes: Query<&benilla_world::interior::NodeAmbient>,
     mut trails: Query<(
         Entity,
         &mut WeaponTrail,
         &GlobalTransform,
-        &benilla_world::model_fade::ParentModel,
         Option<&benilla_world::rig_anim::RigPose>,
     )>,
     shown: benilla_world::scene_draw::SceneShown,
@@ -275,20 +249,12 @@ fn draw_weapon_trails(
     let Ok(cam) = world_cam.single() else {
         return;
     };
-    // The scene's ambient; before the first lighting resolve, the authored colour.
-    let scene = lighting.as_deref().map_or([1.0; 3], |l| l.ambient);
     let now_ms = time.elapsed().as_millis() as u32;
-    for (entity, mut trail, prop, wearer, pose) in &mut trails {
+    for (entity, mut trail, prop, pose) in &mut trails {
         // Checked through `&` first, so an idle weapon is not marked changed.
         if trail.swing.is_none() {
             continue;
         }
-        // The node's own: the room's light rather than the sky's, or the sky's times the character
-        // ambient.
-        let ambient = nodes
-            .get(wearer.0)
-            .map_or(scene, |a| a.0)
-            .map(|c| c.clamp(0.0, 1.0));
         // Each marker at its live bone, as the callback reads it (`0x8317e0`).
         let marker = |(bone, point): (u16, Vec3)| {
             pose.and_then(|p| p.posed_point(prop, bone, point - p.bind_pivot(bone)?))
@@ -312,14 +278,12 @@ fn draw_weapon_trails(
             let (b, t, _) = strip[strip.len() - 1];
             (b + t) * 0.5
         };
-        // The callback's render states: blend mode 2, `SRC_ALPHA / INV_SRC_ALPHA`, not additive;
-        // depth test and write off, so the swinger's own shoulder never hides the arc; two-sided,
-        // unfogged, lit. Mode 2's alpha test (`GEQUAL 1/255`) drops only what blending already
-        // makes invisible.
+        // Blend mode 2, `SRC_ALPHA / INV_SRC_ALPHA`, not additive; depth tested (state `0xd` = 1,
+        // `0x7e4e67`) and not written (state `0xf`, `0x7e4e5e`). Mode 2's alpha test
+        // (`GEQUAL 1/255`) drops only what blending already makes invisible.
         let mut batch = draw
             .batch(cam, white.0.id())
             .alpha()
-            .over_everything()
             .anchored(anchor)
             .owner(entity);
         let verts = batch.verts_mut();
@@ -331,12 +295,7 @@ fn draw_weapon_trails(
                 verts.push(EffectVertex {
                     pos: pos.to_array(),
                     uv: [0.0, 0.0],
-                    color: [
-                        rgb[0] * ambient[0],
-                        rgb[1] * ambient[1],
-                        rgb[2] * ambient[2],
-                        a,
-                    ],
+                    color: [rgb[0], rgb[1], rgb[2], a],
                 });
             }
         }

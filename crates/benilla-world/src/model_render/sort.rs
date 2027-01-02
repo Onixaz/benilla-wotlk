@@ -962,7 +962,6 @@ mod tests {
                 raster_bias: 0,
                 raster_slope: 0.0,
                 cam_relative: false,
-                no_depth_test: false,
                 main_entity: cloud,
                 light: None,
                 clip: None,

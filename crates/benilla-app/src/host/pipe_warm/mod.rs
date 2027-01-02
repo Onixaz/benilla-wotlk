@@ -772,7 +772,6 @@ fn warm_effect_lane(
                             raster_bias,
                             raster_slope,
                             cam_relative: false,
-                            no_depth_test: false,
                             main_entity: cam,
                             light: None,
                             clip: None,
@@ -805,7 +804,6 @@ fn warm_effect_lane(
                         raster_bias: 0,
                         raster_slope: 0.0,
                         cam_relative: false,
-                        no_depth_test: false,
                         main_entity: cam,
                         light: None,
                         clip: None,
@@ -829,37 +827,6 @@ fn warm_effect_lane(
                 raster_bias: 0,
                 raster_slope: 0.0,
                 cam_relative: false,
-                no_depth_test: false,
-                main_entity: cam,
-                light: None,
-                clip: None,
-            },
-        );
-        // Depth-test off, warmed as the one combination that ships: the weapon swing trail,
-        // alpha-blended, unlit, no rasterizer settle.
-        let start = quads.begin();
-        for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-            quads.verts.push(EffectVertex {
-                pos: [u * 0.01, v * 0.01, 0.0],
-                uv: [u, v],
-                color: [1.0, 1.0, 1.0, 1.0],
-            });
-        }
-        quads.commit_quads(
-            start,
-            EffectDrawSpec {
-                cam,
-                texture: tex.id(),
-                blend: EffectBlend::Alpha,
-                fog: EffectFog::Off,
-                lighting: benilla_world::particles::buffer::EffectLighting::None,
-                anchor: Vec3::ZERO,
-                bias: 0.0,
-                sort: None,
-                raster_bias: 0,
-                raster_slope: 0.0,
-                cam_relative: false,
-                no_depth_test: true,
                 main_entity: cam,
                 light: None,
                 clip: None,
