@@ -10559,6 +10559,143 @@ fn bug_a_cast_at_a_refused_token_casts_nothing() {
     assert_eq!(casts(&mut rig, "focustarget"), (0, String::new()));
 }
 
+/// A token the resolver refuses (`0x60b021`) stops `UseAction` at once (`0x5ac04b`-`0x5ac04d`): the macro slot does not run and the item slot is not used.
+#[test]
+fn a_refused_token_runs_no_macro_and_uses_no_item_slot() {
+    use benilla_protocol::field::{
+        FIELD_ITEM_CONTAINED, FIELD_ITEM_OWNER, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
+        FIELD_PLAYER_PACK_SLOT_1,
+    };
+    use benilla_protocol::messages::{
+        ActionButton, ACTION_BUTTONS_SET, ACTION_KIND_ITEM, ACTION_KIND_MACRO,
+    };
+    const STONE: u32 = 6948;
+    const STONE_GUID: u64 = 0x4000_0000_0000_0731;
+    let Some((mut rig, rx)) = Rig::login_tapped(vec![book(&[FIREBALL_1])], &macro_self_fields())
+    else {
+        return;
+    };
+    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
+    lock_target(&mut rig, MACRO_ENEMY);
+    rig.run(1);
+    let mut stone = crate::items::test_template("Probe Stone");
+    stone.start_quest = 1;
+    rig.packets(
+        vec![SessionEvent::ItemTemplate {
+            entry: STONE,
+            info: Some(Box::new(stone)),
+        }],
+        2,
+    );
+    let owned = [
+        (FIELD_OBJECT_ENTRY, STONE),
+        (FIELD_ITEM_OWNER, ME as u32),
+        (FIELD_ITEM_OWNER + 1, (ME >> 32) as u32),
+        (FIELD_ITEM_CONTAINED, ME as u32),
+        (FIELD_ITEM_CONTAINED + 1, (ME >> 32) as u32),
+        (FIELD_ITEM_STACK_COUNT, 1),
+    ];
+    rig.packets(
+        vec![
+            SessionEvent::ItemCreate {
+                guid: STONE_GUID,
+                container: false,
+                fields: ObjectFields::from_pairs(&owned).into_created(ObjectType::Item),
+            },
+            self_values(&[
+                (FIELD_PLAYER_PACK_SLOT_1, STONE_GUID as u32),
+                (FIELD_PLAYER_PACK_SLOT_1 + 1, (STONE_GUID >> 32) as u32),
+            ]),
+        ],
+        3,
+    );
+    let index = create_macro(&mut rig, "/cast Fireball");
+    rig.packets(
+        vec![SessionEvent::ActionButtons {
+            state: ACTION_BUTTONS_SET,
+            buttons: vec![
+                ActionButton {
+                    slot: 0,
+                    action: index,
+                    kind: ACTION_KIND_MACRO,
+                },
+                ActionButton {
+                    slot: 1,
+                    action: STONE,
+                    kind: ACTION_KIND_ITEM,
+                },
+            ],
+        }],
+        2,
+    );
+    rx.try_iter().for_each(drop);
+    lua(
+        &mut rig,
+        "UseAction(1, 'focustarget') UseAction(2, 'focustarget')",
+    );
+    rig.run(1);
+    let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+    assert!(sent.is_empty(), "a refused token uses no slot: {sent:?}");
+}
+
+/// A token the resolver refuses (`0x60b021`) stops `CastSpellByName` before its cancel fork (`0x540383`-`0x540385`) and `UseAction` before its spell arm (`0x5ac04b`-`0x5ac04d`): the active spell is not cancelled.
+#[test]
+fn a_refused_token_cancels_no_active_spell() {
+    use benilla_protocol::messages::{
+        ActionButton, ACTION_BUTTONS_SET, ACTION_KIND_SPELL, AURA_UPDATE_FLAG_CANCELABLE,
+    };
+    let Some((mut rig, rx)) = Rig::login_tapped(vec![book(&[FIREBALL_1])], &macro_self_fields())
+    else {
+        return;
+    };
+    let me = rig.app.world().resource::<crate::net::GuidIndex>().0[&ME];
+    rig.app
+        .world_mut()
+        .entity_mut(me)
+        .insert(crate::unit_auras::UnitAuras::of(
+            ME,
+            &[(0, FIREBALL_1, AURA_UPDATE_FLAG_CANCELABLE | 1)],
+        ));
+    {
+        let mut spells = rig
+            .app
+            .world_mut()
+            .resource_mut::<crate::ui_action::Spells>();
+        let active = benilla_formats::SpellDisplay {
+            name: "Fireball".into(),
+            active_icon_id: 7,
+            effects: [6, 0, 0],
+            effect_apply_aura: [36, 0, 0],
+            ..Default::default()
+        };
+        spells.catalog =
+            benilla_formats::SpellCatalog::from_displays([(FIREBALL_1, active)].into());
+    }
+    rig.packets(
+        vec![SessionEvent::ActionButtons {
+            state: ACTION_BUTTONS_SET,
+            buttons: vec![ActionButton {
+                slot: 0,
+                action: FIREBALL_1,
+                kind: ACTION_KIND_SPELL,
+            }],
+        }],
+        2,
+    );
+    rx.try_iter().for_each(drop);
+    lua(
+        &mut rig,
+        "CastSpellByName('Fireball', 'targettarget') \
+         CastSpellByName('Fireball', 'focustarget') UseAction(1, 'targettarget')",
+    );
+    rig.run(1);
+    let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+    assert!(
+        sent.is_empty(),
+        "a refused token cancels no active spell: {sent:?}"
+    );
+}
+
 /// The dynamic pass walks the live list (`0x566692`-`0x566698`): a macro a handler unlinks with `SetMacroSpell` (`0x5673fd`-`0x567407`) during an earlier macro's slot signal is not resolved, so the spell it set stays.
 #[test]
 fn a_macro_unlinked_by_an_earlier_signal_in_the_pass_keeps_its_set_spell() {
