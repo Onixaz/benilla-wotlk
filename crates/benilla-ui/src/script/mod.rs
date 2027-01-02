@@ -128,6 +128,7 @@ pub mod instance;
 mod name_records;
 mod static_constants;
 pub(crate) use editbox::{adopt_text_region, editbox_text_region_wrapper};
+pub(crate) use item_link::reference_atoi;
 pub(crate) mod addon;
 mod addon_enable;
 pub mod addon_gate;

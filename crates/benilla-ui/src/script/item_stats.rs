@@ -1739,6 +1739,12 @@ mod get_item_info_tests {
         assert_eq!(reference_atoi(" 12"), 0, "no leading-whitespace skip");
         assert_eq!(reference_atoi("+12"), 0, "no unary plus");
         assert_eq!(reference_atoi("12abc"), 12, "stops at the first non-digit");
+        // An overflow wraps in 32 bits.
+        assert_eq!(reference_atoi("2147483648"), i64::from(i32::MIN));
+        assert_eq!(reference_atoi("-2147483648"), i64::from(i32::MIN));
+        assert_eq!(reference_atoi("4294967295"), -1);
+        assert_eq!(reference_atoi("-4294967295"), 1);
+        assert_eq!(reference_atoi("4294967301"), 5);
     }
 }
 
