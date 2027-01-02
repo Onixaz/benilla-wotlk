@@ -198,7 +198,7 @@ impl FromWorld for UiPassPipeline {
         );
         let shader = world
             .resource::<AssetServer>()
-            .load("embedded://benilla_app/shaders/ui_pass.wgsl");
+            .load("embedded://benilla_app/ui_host/shaders/ui_pass.wgsl");
         Self {
             view_layout,
             tex_layout,

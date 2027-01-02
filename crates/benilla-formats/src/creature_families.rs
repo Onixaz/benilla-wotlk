@@ -7,7 +7,7 @@
 //! low bit first, which is the client's record order (vmangos `Objects/Pet.cpp:1503-1504`).
 //!
 //! `GetPetFoodTypes`' gate (the pet is ours and we are a Hunter) is live state, applied at the feed
-//! (`benilla_app::windows::pet_stats`): a charmed boar under a priest has no diet.
+//! (`benilla_app::frames::pet_stats`): a charmed boar under a priest has no diet.
 
 use std::collections::HashMap;
 

@@ -22,7 +22,6 @@ use bevy::prelude::*;
 
 use crate::player::Player;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_session::char_select::ClientState;
 use benilla_session::net::{ClientCommand, NetCommands};
 use benilla_world::world_map::CurrentMap;
 
@@ -63,10 +62,9 @@ impl Plugin for AreaTriggerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<InsideTrigger>()
             .init_resource::<AreaTriggerTimer>()
-            .add_systems(Startup, load_area_triggers.after(AssetSet::Open))
             // The check is a client timer ([`crate::game_loop::ClientTimer::AreaTrigger`]): armed
             // by the game init, killed by the game's shutdown.
-            .add_systems(OnEnter(ClientState::InWorld), arm_area_triggers);
+            .add_systems(Startup, load_area_triggers.after(AssetSet::Open));
     }
 }
 
@@ -104,7 +102,7 @@ pub(crate) fn area_trigger_timer_due(world: &World) -> Option<f64> {
 }
 
 /// The game init's arm (`0x6d2f70`, from `0x6e8f67`): the latch cleared, the timer 100 ms out.
-fn arm_area_triggers(world: &mut World) {
+pub(crate) fn arm_area_triggers(world: &mut World) {
     let due = crate::game_loop::timer_clock_now(world) + CHECK_INTERVAL;
     world.insert_resource(InsideTrigger::default());
     world.insert_resource(AreaTriggerTimer(Some(due)));
@@ -284,14 +282,16 @@ mod tests {
             world.insert_resource(Time::<()>::default());
             // The timer clock reads 0.
             world.insert_resource(Time::<bevy::time::Real>::default());
-            world.insert_resource(State::new(ClientState::InWorld));
+            world.insert_resource(State::new(
+                benilla_session::char_select::ClientState::InWorld,
+            ));
             let mut player = Player::default();
             player.active = true;
             // Inside the Stockades door (101).
             player.pos = benilla_assets::coords::wow_to_bevy([-8763.73, 847.11, 86.97]);
             world.insert_resource(player);
             world.insert_resource(AreaTriggerTimer(Some(check_due)));
-            world.insert_resource(crate::host::account_data::armed_for_test(
+            world.insert_resource(crate::runtime::account_data::armed_for_test(
                 dir.clone(),
                 save_due,
             ));

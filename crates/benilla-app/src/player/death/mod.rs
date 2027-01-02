@@ -9,9 +9,9 @@ use bevy::prelude::*;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_ui::script::{DeathAction, ScriptValue, UiScript};
 
+use crate::frames::action::Spells;
 use crate::net::Objects;
 use crate::ui_host::script::live::UiEvents;
-use crate::windows::action::Spells;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 pub(crate) mod net;
@@ -186,7 +186,7 @@ pub(crate) struct DeathView<'w, 's> {
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     race_res_sickness: Option<Res<'w, RaceResSickness>>,
     net: Option<Res<'w, NetCommands>>,
-    arena: crate::windows::arena::ArenaInstance<'w>,
+    arena: crate::frames::arena::ArenaInstance<'w>,
 }
 
 impl DeathView<'_, '_> {
@@ -425,7 +425,7 @@ pub(crate) fn own_fields_changed(
                 if moved & PLAYER_FLAGS_GHOST != 0 {
                     update_ghost_status(fields.player_is_ghost(), cx);
                 }
-                crate::windows::tutorial::player_flags_watch(old, new, cx.ui);
+                crate::frames::tutorial::player_flags_watch(old, new, cx.ui);
                 if moved & PLAYER_FLAGS_RESTING != 0 {
                     cx.ui.fire("PLAYER_UPDATE_RESTING", Vec::new());
                 }
@@ -435,7 +435,7 @@ pub(crate) fn own_fields_changed(
                     } else {
                         ("ERR_PVP_TOGGLE_OFF", "PVP_TOGGLE_OFF_VERBOSE")
                     };
-                    crate::windows::action::signals::SignalSink::line(
+                    crate::frames::action::signals::SignalSink::line(
                         cx.ui,
                         benilla_ui::frames::action::errors::UiError::key(error),
                     );
@@ -508,16 +508,16 @@ fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool,
             // Clear target (`0x6dc16e` -> `0x524bf0(0, 0)`).
             crate::target::clear_target_in_world(world);
             // The interact target's clear (`0x6dc17a` -> `0x518d50`): the window holding it closes.
-            crate::windows::session::clear_held_interact_target(world);
+            crate::frames::session::clear_held_interact_target(world);
             // Close open loot (`0x6dc185` -> `0x523640(1, 0, 0)`).
-            crate::windows::loot::leave_world(world);
+            crate::frames::loot::leave_world(world);
             // Cancel player spells (`0x6dc18d` -> `0x809ac0`).
             if world.contains_resource::<crate::spell::PendingCast>()
                 && world.contains_resource::<crate::spell::ActiveChannel>()
             {
                 crate::net::handlers::step(
                     world,
-                    crate::windows::transfer::cancel_player_spells,
+                    crate::frames::transfer::cancel_player_spells,
                     (),
                 );
             }
@@ -639,7 +639,7 @@ pub(crate) fn seat_left_dead(world: &mut World, guid: u64) {
 /// `ERR_PLAYER_DIED_S` with its name (`0x6dc146`-`0x6dc154`).
 pub(crate) fn party_member_died(world: &mut World, guid: u64) {
     let in_party = world
-        .get_resource::<crate::windows::party::GroupState>()
+        .get_resource::<crate::frames::party::GroupState>()
         .is_some_and(|g| g.party_slots().any(|m| m.guid == guid));
     let dead_flag = world
         .get_resource::<benilla_session::net::GuidIndex>()
@@ -649,8 +649,8 @@ pub(crate) fn party_member_died(world: &mut World, guid: u64) {
     if !in_party || dead_flag {
         return;
     }
-    let name = crate::windows::loot::live_unit_name(world, guid);
-    crate::windows::action::show_line_in_world(
+    let name = crate::frames::loot::live_unit_name(world, guid);
+    crate::frames::action::show_line_in_world(
         world,
         "death",
         benilla_ui::frames::action::errors::UiError::s("ERR_PLAYER_DIED_S", name),
@@ -673,7 +673,7 @@ pub(crate) fn refresh_active_player(health: u32, ui: &mut UiEvents) {
 /// (`0x6df76e`) and by its reaction update (`0x71f94b`).
 fn update_ghost_status(ghost: bool, cx: &mut DeathCx) {
     if ghost {
-        crate::windows::tutorial::queue_trigger(cx.ui, crate::windows::tutorial::id::DEATH);
+        crate::frames::tutorial::queue_trigger(cx.ui, crate::frames::tutorial::id::DEATH);
     } else {
         cx.death_net.release = None;
         cx.ui.fire("PLAYER_UNGHOST", Vec::new());
@@ -710,9 +710,9 @@ pub(crate) fn enter_world_cascade(
     mut death_net: ResMut<DeathNet>,
     mut ui: ResMut<UiEvents>,
     net: Res<NetCommands>,
-    arena: crate::windows::arena::ArenaInstance,
+    arena: crate::frames::arena::ArenaInstance,
     time: Res<Time<Real>>,
-    instance: crate::windows::instance::InstanceLive,
+    instance: crate::frames::instance::InstanceLive,
 ) {
     let created = std::mem::take(&mut init.0);
     let Ok(store) = self_q.single() else {
@@ -730,9 +730,9 @@ pub(crate) fn enter_world_cascade(
     update_corpse_location(store.0.player_is_ghost(), &mut cx);
     cx.death_net.release = None;
     // The entry's four tutorials (`0x52837d`-`0x528393`), ahead of the battleground event and the release request.
-    crate::windows::tutorial::queue_world_enter(cx.ui);
+    crate::frames::tutorial::queue_world_enter(cx.ui);
     // The threat warning's signals (`0x5283a2` -> `0x519df0`), behind the tutorials and ahead of the battleground event.
-    crate::windows::threat::fire_warning_events(cx.ui);
+    crate::frames::threat::fire_warning_events(cx.ui);
     // The UI's map a battleground or an arena (`InstanceType` 3 or 4): `PLAYER_ENTERING_BATTLEGROUND` (`0x5283cf`-`0x528408`), queued behind the corpse step's events (`0x528362`).
     if instance
         .current_map_record()
@@ -785,7 +785,7 @@ fn repop_request(world: &mut World, automatic: bool) {
         })
     };
     match refused {
-        Some(id) => crate::windows::action::show_custom_fail_in_world(world, "release", id),
+        Some(id) => crate::frames::action::show_custom_fail_in_world(world, "release", id),
         None => {
             if let Some(net) = world.get_resource::<NetCommands>() {
                 let _ = net.0.send(ClientCommand::RepopRequest { automatic });
@@ -948,7 +948,7 @@ fn corpse_distance_step(
     In(names): In<Option<PoiNames>>,
     mut death_net: ResMut<DeathNet>,
     self_q: Query<&Transform, With<SelfPlayer>>,
-    arena: crate::windows::arena::ArenaInstance,
+    arena: crate::frames::arena::ArenaInstance,
     mut corpse_poi: ResMut<CorpsePoi>,
     mut release_poi: ResMut<ReleasePoi>,
 ) -> Option<&'static str> {
@@ -1170,7 +1170,7 @@ fn self_res_to_spend(
             .map_or_else(|| "UNKNOWN".to_owned(), |d| d.name.clone());
         return Some(SelfRes::Spell { spell, label });
     }
-    let slots = crate::windows::items::collect_inventory(
+    let slots = crate::frames::items::collect_inventory(
         store,
         objects,
         benilla_ui::frames::items::InventoryScope::DEFAULT,
@@ -1252,7 +1252,7 @@ pub(crate) fn run_verb(world: &mut World, action: DeathAction) {
         DeathAction::Repop => {
             let refused = world.run_system_cached(release_press).ok().flatten();
             if let Some(id) = refused {
-                crate::windows::action::show_custom_fail_in_world(world, "release", id);
+                crate::frames::action::show_custom_fail_in_world(world, "release", id);
             }
         }
         DeathAction::UseSoulstone => {
@@ -1260,14 +1260,14 @@ pub(crate) fn run_verb(world: &mut World, action: DeathAction) {
             if world.run_system_cached(soulstone_is_item).unwrap_or(false) {
                 crate::ui_host::script_calls::press_step(
                     world,
-                    crate::windows::transfer::cancel_player_spells,
+                    crate::frames::transfer::cancel_player_spells,
                     (),
                 );
             }
             let refused =
                 crate::ui_host::script_calls::press_step(world, soulstone_press, ()).flatten();
             if let Some(id) = refused {
-                crate::windows::action::show_custom_fail_in_world(world, "soulstone", id);
+                crate::frames::action::show_custom_fail_in_world(world, "soulstone", id);
             }
         }
     }
@@ -1324,7 +1324,7 @@ fn soulstone_press(
     mut ladder: crate::spell::CastLadder,
     self_auras: Query<&crate::units::unit_auras::UnitAuras, With<SelfPlayer>>,
     // The soulstone's item leg is an item use, so it carries the bind gate.
-    mut gate: crate::windows::bind_confirm::BindGate,
+    mut gate: crate::frames::bind_confirm::BindGate,
 ) -> Option<i32> {
     let mut refused = None;
     let store = targeting.self_store.single().ok().map(|s| s.0.clone());
@@ -1375,7 +1375,7 @@ fn soulstone_press(
                 on_object: None,
                 is_charter: false,
             };
-            crate::windows::items::send_item_use(
+            crate::frames::items::send_item_use(
                 it,
                 &targeting.context(),
                 &mut ladder,
@@ -1419,7 +1419,7 @@ impl Plugin for DeathPlugin {
                 )
                     .chain()
                     .in_set(CorpseDistanceSet)
-                    .after(crate::windows::session::update_interact_target),
+                    .after(crate::frames::session::update_interact_target),
             );
     }
 }
@@ -1778,7 +1778,7 @@ mod tests {
         let race_spells =
             benilla_formats::load_race_res_sickness_spells(&mut chain).expect("ChrRaces.dbc");
         assert_eq!(race_spells.get(&1), Some(&15007));
-        let Some(spells) = crate::windows::action::real_spells() else {
+        let Some(spells) = crate::frames::action::real_spells() else {
             return;
         };
 
@@ -1935,8 +1935,8 @@ mod self_res_tests {
     use benilla_protocol::ObjectFields;
 
     use super::{resolve_self_res, self_res_to_spend, SelfRes, SPELL_EFFECT_SELF_RESURRECT};
+    use crate::frames::action::Spells;
     use crate::items::Items;
-    use crate::windows::action::Spells;
     use benilla_session::net::{ClientCommand, NetCommands};
 
     /// Reincarnation's effect spell, what the server writes into the field.
@@ -1975,7 +1975,7 @@ mod self_res_tests {
         let (net, _rx) = commands();
         let items = Items::default();
         // Nothing streamed: the spell leg answers before the inventory walk.
-        let mut objs = crate::windows::items::TestObjects::new();
+        let mut objs = crate::frames::items::TestObjects::new();
         let objects = objs.get();
         let spells = catalog([(REINCARNATION, named("Reincarnation", [94, 0, 0]))]);
 
@@ -2028,7 +2028,7 @@ mod self_res_tests {
     fn an_unresolvable_spell_id_reads_unknown_not_nil() {
         let (net, _rx) = commands();
         let items = Items::default();
-        let mut objs = crate::windows::items::TestObjects::new();
+        let mut objs = crate::frames::items::TestObjects::new();
         let objects = objs.get();
         let dead =
             ObjectFields::from_pairs(&[(F_MAXHEALTH, 4000), (F_HEALTH, 0), (F_SELF_RES, 999_999)]);
@@ -2050,7 +2050,7 @@ mod self_res_tests {
     fn a_zero_field_falls_through_to_a_carried_item() {
         let (net, _rx) = commands();
         let mut items = Items::default();
-        let mut objs = crate::windows::items::TestObjects::new();
+        let mut objs = crate::frames::items::TestObjects::new();
 
         let item = |name: &str, spells: Vec<ItemSpellEntry>| ItemInfo {
             spells,
@@ -2204,9 +2204,9 @@ mod self_res_tests {
         world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<benilla_session::net::SelfGuid>();
         world.init_resource::<benilla_session::net::Reputations>();
-        world.init_resource::<crate::windows::party::GroupState>();
-        world.init_resource::<crate::windows::loot::LootState>();
-        world.init_resource::<crate::windows::loot::LootLatch>();
+        world.init_resource::<crate::frames::party::GroupState>();
+        world.init_resource::<crate::frames::loot::LootState>();
+        world.init_resource::<crate::frames::loot::LootLatch>();
         world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
         world.init_resource::<Messages<crate::units::creature_anim::CastEvent>>();
 

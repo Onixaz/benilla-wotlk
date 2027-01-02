@@ -166,8 +166,8 @@ mod tests {
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::Cooldowns>();
         world.init_resource::<crate::spell::SpellModifiers>();
-        world.init_resource::<crate::windows::action::RefusalsSeen>();
-        world.init_resource::<crate::windows::cast::PressEdges>();
+        world.init_resource::<crate::frames::action::RefusalsSeen>();
+        world.init_resource::<crate::frames::cast::PressEdges>();
         world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<crate::spell::AutoRepeatActive>();
         world.init_resource::<super::super::SpellTargeting>();
@@ -506,7 +506,7 @@ mod tests {
         const HEAL: u32 = 2050;
         const ALLY: u64 = 0xF130_0000_0000_0001;
         let (mut world, rx, id) = fixture();
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
             HEAL,
             benilla_formats::SpellDisplay {
@@ -544,8 +544,8 @@ mod tests {
         click(&mut world, id);
         assert!(rx.try_recv().is_err(), "out of range sends nothing");
         assert_eq!(
-            crate::windows::action::take_refusals(&mut world),
-            vec![crate::windows::action::CastFail::local(HEAL, 0x59)],
+            crate::frames::action::take_refusals(&mut world),
+            vec![crate::frames::action::CastFail::local(HEAL, 0x59)],
             "\"Out of range.\""
         );
         assert!(
@@ -565,7 +565,7 @@ mod tests {
                 ..
             })
         ));
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
         assert!(!world.resource::<super::super::SpellTargeting>().active());
     }
 
@@ -611,7 +611,7 @@ mod tests {
             );
             click(&mut world, id);
             let sent = rx.try_recv().ok();
-            let errors = crate::windows::action::take_refusals(&mut world);
+            let errors = crate::frames::action::take_refusals(&mut world);
             let armed = world.resource::<super::super::SpellTargeting>().active();
             (sent, errors, armed)
         };
@@ -658,7 +658,7 @@ mod tests {
         assert!(sent.is_none() && armed);
         assert_eq!(
             errors,
-            vec![crate::windows::action::CastFail::local(
+            vec![crate::frames::action::CastFail::local(
                 fx::RESURRECTION,
                 0x59
             )]

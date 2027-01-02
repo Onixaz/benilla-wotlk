@@ -6,7 +6,7 @@
 use benilla_ui::script::VideoCaps;
 use benilla_ui::script::{MultisampleFormat, ScreenMode, ScreenResolution, ScriptValue, UiScript};
 
-use crate::host::local_state::test_env::ENV_LOCK;
+use crate::runtime::local_state::test_env::ENV_LOCK;
 
 /// Two monitor sizes with their rates, the current one the larger, and two multisample formats.
 fn seed_display(s: &mut UiScript) {

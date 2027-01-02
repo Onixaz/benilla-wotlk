@@ -11,6 +11,9 @@ use benilla_ui::script::{
     UnitBase, UnitCast, UnitGuids, WorldMapPlayer, WorldMapPoiView, WorldMapPoint,
 };
 
+/// The client's Lua functions, for a test's world no plugin seated them in.
+pub(crate) const CLIENT_API: super::safe_world::LuaApi = crate::frames::lua_api::API;
+
 /// The death answers a test sets.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct DeathUiState {
