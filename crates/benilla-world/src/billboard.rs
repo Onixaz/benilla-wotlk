@@ -109,6 +109,39 @@ impl BillboardCard {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn stamp_gseq_for_test(&mut self, ms: u32) {
+        self.gseq_attach_ms = Some(ms);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gseq_attach_for_test(&self) -> Option<u32> {
+        self.gseq_attach_ms
+    }
+
+    /// Goes on at `now_ms` from where the card stood at `since_ms`, the span its model frame's
+    /// scene stood ([`crate::rig_anim::resume_scene`]): the pulse's attach anchor and the bob's
+    /// arm move on, one set while it stood from the standing time. The ms cursors wrap as the
+    /// placement's do.
+    pub(crate) fn resume_clock(&mut self, since_ms: i64, now_ms: i64) {
+        let (since, now) = (since_ms as u32, now_ms as u32);
+        // How far `t` moves: from the later of `t` and the standing time, to now (wrapping, as
+        // every cursor here does).
+        let shift = |t: u32| {
+            let from = if t.wrapping_sub(since) as i32 > 0 {
+                t
+            } else {
+                since
+            };
+            now.wrapping_sub(from)
+        };
+        if let Some(a) = &mut self.gseq_attach_ms {
+            *a = a.wrapping_add(shift(*a));
+        }
+        let arm = self.arm_neg_ms.wrapping_neg();
+        self.arm_neg_ms = arm.wrapping_add(shift(arm)).wrapping_neg();
+    }
+
     /// Arms the first-sequence translation loop (a quest marker's bob) at `arm_ms`, so it opens on
     /// its first key, as the reference arms it when the quest status arrives.
     pub fn with_seq_translation(mut self, anim: Option<BoneScaleAnim>, arm_ms: u32) -> Self {
@@ -127,7 +160,7 @@ impl BillboardCard {
 
     /// The entity this card follows. A card is a world root, so a walk over its model's tree (the
     /// self fade, the shade push) recognises it through this, and the visibility authority
-    /// (`model_render::visibility`) draws it only while this entity is visible.
+    /// (`benilla-scene`'s `model_visibility`) draws it only while this entity is visible.
     pub fn follows(&self) -> Option<Entity> {
         self.follow
     }
@@ -251,7 +284,7 @@ pub struct BillboardPlace;
 /// Faces each card to the camera about its pivot and applies its scale pulse, first re-seating a
 /// following card from its owner, or despawning it with the owner. Cards are world roots, so the
 /// direct `GlobalTransform` write is exact. A `Visibility` write here would be lost: this set is
-/// not ordered before visibility propagation, and [`crate::model_render::visibility`] owns it.
+/// not ordered before visibility propagation, and `benilla-scene`'s `model_visibility` owns it.
 /// Then each model frame's cards, to that frame's camera ([`face_frame_cards`]).
 #[allow(clippy::type_complexity)] // the card tuple, commented inline
 pub(crate) fn face_billboards(
@@ -498,6 +531,7 @@ pub(crate) struct FrameCards<'w, 's> {
             &'static mut Transform,
             &'static mut GlobalTransform,
             &'static bevy::camera::visibility::RenderLayers,
+            Option<&'static crate::rig_anim::SceneStopped>,
         ),
         (
             crate::view::SceneObject,
@@ -519,7 +553,7 @@ fn face_frame_cards(frames: &mut FrameCards, elapsed_ms: u32) {
         owners,
         cards,
     } = frames;
-    for (entity, mut card, mut tf, mut global, layers) in cards {
+    for (entity, mut card, mut tf, mut global, layers, stopped) in cards {
         let Some((cam, _, _)) = cams
             .iter()
             .find(|(_, l, c)| c.is_active && l.intersects(layers))
@@ -538,7 +572,11 @@ fn face_frame_cards(frames: &mut FrameCards, elapsed_ms: u32) {
             }
         }
         let basis = (*cam.forward(), *cam.right(), *cam.up());
-        place_card(&mut card, &mut tf, &mut global, elapsed_ms, basis);
+        // A frame's scene that stands (a hidden pane's, a round portrait's) places its cards at
+        // the time it stood: a still's pulse and bob hold their first frame, a hidden pane's
+        // where they stopped.
+        let at = stopped.map_or(elapsed_ms, |s| s.since_ms() as u32);
+        place_card(&mut card, &mut tf, &mut global, at, basis);
     }
 }
 
@@ -1065,7 +1103,7 @@ mod tests {
                 Transform::IDENTITY,
                 // The cull has already hidden it: no window admits this model.
                 Visibility::Hidden,
-                crate::exterior_cull::ExteriorScene,
+                crate::wmo_portal::ExteriorScene,
             ))
             .id();
         app.update();

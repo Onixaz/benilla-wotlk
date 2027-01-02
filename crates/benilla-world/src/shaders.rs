@@ -17,7 +17,6 @@ pub(crate) fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/ffx_glow.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/wow_effect.wgsl");
     bevy::asset::embedded_asset!(app, "shaders/ground_map.wgsl");
-    bevy::asset::embedded_asset!(app, "shaders/static_gx.wgsl");
 }
 
 #[cfg(test)]
@@ -57,6 +56,6 @@ mod tests {
             );
         }
         // One per `embedded_asset!` line in `plugin`.
-        assert_eq!(found, 9, "the engine's shader set changed size");
+        assert_eq!(found, 8, "the engine's shader set changed size");
     }
 }

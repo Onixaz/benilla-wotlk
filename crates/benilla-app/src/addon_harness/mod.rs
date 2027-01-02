@@ -147,8 +147,8 @@ fn corpus(
         .filter_map(|e| e.file_name().to_str().map(str::to_owned))
         .filter(|n| manifest_path(root, n).is_some())
         .collect();
-    // The live walk's order, from the one definition `ui_script::addons` uses.
-    crate::ui_script::addons::sort_by_directory_order(&mut names);
+    // The live walk's order, from the one definition `ui_host::script::addons` uses.
+    crate::ui_host::script::addons::sort_by_directory_order(&mut names);
 
     let installed: BTreeSet<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
 
@@ -162,7 +162,7 @@ fn corpus(
             let toc = Toc::parse(&benilla_ui::source::decode(
                 &std::fs::read(manifest_path(root, n)?).unwrap_or_default(),
             ));
-            Some(crate::ui_script::addons::info_from_toc(n, &toc))
+            Some(crate::ui_host::script::addons::info_from_toc(n, &toc))
         })
         .collect();
 
@@ -211,7 +211,7 @@ fn manifest_path(root: &Path, name: &str) -> Option<PathBuf> {
 
 /// The per-addon VM-instruction bound, shared with the live client's world-entry arming (the
 /// heaviest corpus addon runs 4M, 214 of 218 under 1M).
-const ADDON_INSTRUCTION_BUDGET: u64 = crate::ui_script::addons::LOAD_INSTRUCTION_BUDGET;
+const ADDON_INSTRUCTION_BUDGET: u64 = crate::ui_host::script::addons::LOAD_INSTRUCTION_BUDGET;
 
 fn survey_one(
     root: &Path,
@@ -260,7 +260,7 @@ fn survey_one(
     // `LoadAddOn("<folder addon>")` does not answer `MISSING`.
     script.register_addons(registry.to_vec(), Some(root.to_path_buf()), None, None);
     seat_a_session(&mut script);
-    let _ = crate::ui_script::load_default_ui(&script);
+    let _ = crate::ui_host::script::load_default_ui(&script);
     // The stock buff frame builds its buttons from the seated buff before the baseline, so its
     // `BuffButton1` is charged to the stock UI, not to the addon under survey.
     script.fire_event(
@@ -576,8 +576,8 @@ fn only_on(have: &[String], probes: &[String]) -> String {
 /// `PLAYER_ENTERING_WORLD` in the cascade, then ten ticks of 0.1 s for `OnUpdate` and first-tick
 /// timers (Ace's one-second `AceEvent_FullyInitialized` included; a longer timer is not reached).
 /// Only the surveyed addon's `ADDON_LOADED` fires here: each dependency's fired in
-/// [`load_dependencies`], inside its own load. Not `ui_script::finish_ui_load`, which would read
-/// the real saved variables.
+/// [`load_dependencies`], inside its own load. Not `ui_host::script::finish_ui_load`, which would
+/// read the real saved variables.
 fn drive_session_start(
     script: &mut UiScript,
     name: &str,
@@ -963,7 +963,7 @@ fn source_files(root: &Path, name: &str, toc: &Toc) -> Vec<String> {
 /// without a rebuild. A chain entry contributes its name only, so migrating a window changes the
 /// digest and the player's install does not.
 pub fn framexml_digest() -> String {
-    crate::ui_script::framexml_digest()
+    crate::ui_host::script::framexml_digest()
 }
 
 /// Every name our VM publishes into `_G`, with its Lua type, with no addons loaded: our side of the
@@ -977,7 +977,7 @@ pub fn surface() -> Vec<(String, String)> {
     script.set_screen_size(1024.0, 768.0);
     script.register_addons(Vec::new(), None, None, None);
     seat_a_session(&mut script);
-    let _ = crate::ui_script::load_default_ui(&script);
+    let _ = crate::ui_host::script::load_default_ui(&script);
 
     let dump: String = script
         .eval(
@@ -1034,7 +1034,7 @@ fn seat_a_session(script: &mut UiScript) {
         let _ = script.run(src);
     }
     // The shipped CVar table, before the realm below writes into it.
-    script.register_cvars(crate::cvars::registered_pairs());
+    script.register_cvars(crate::host::cvars::registered_pairs());
     // A display: `GetScreenResolutions()` empty and `GetCurrentResolution()` 0 is no state the 1.12
     // client can be in (`CT_Viewport` indexes its screen size by it at load). One mode, the
     // `set_screen_size(1024, 768)` the interface is already told.
@@ -1049,20 +1049,20 @@ fn seat_a_session(script: &mut UiScript) {
         }),
     );
     // What this run's device offers, as the app seeds it at each VM's load.
-    script.set_video_caps(crate::video::video_caps());
+    script.set_video_caps(crate::host::video::video_caps());
     // `GetTime()` reads the OS clock live, as the app's VM does: QuestHelper's timesliced
     // coroutines yield only when it passes their slice's deadline (`timeslice.lua:48`), so on a
     // clock held between ticks its routing loop never returns.
     script.set_live_clock(true);
     script.set_realm_name("Harness");
     // `GetSpellInfo(id)` answers off the spell DBC from the UI load on, as the live client seeds it
-    // ([`crate::ui_spell_info::seed_spell_info_for_vm`]): Bartender4's stance table and
+    // ([`crate::windows::spell_info::seed_spell_info_for_vm`]): Bartender4's stance table and
     // QuestHelper's gather table index by it at file scope.
     if let Some(spells) = installed_spells() {
-        script.set_spell_info_source(crate::ui_spell_info::installed_spell_source(spells));
+        script.set_spell_info_source(crate::windows::spell_info::installed_spell_source(spells));
     }
     // The world map catalog, from load as the live client seeds it
-    // ([`crate::ui_world_map::seed_world_map_catalog`]): Astrolabe sizes every zone off
+    // ([`crate::windows::world_map::seed_world_map_catalog`]): Astrolabe sizes every zone off
     // `GetMapContinents`/`GetMapZones` and QuestHelper asserts on the answer.
     if let Some(catalog) = installed_world_map_catalog() {
         script.set_world_map_catalog(catalog);
@@ -1094,7 +1094,7 @@ fn seat_a_session(script: &mut UiScript) {
             // concatenates it into its per-realm key at file scope.
             faction_group: Some("Alliance".into()),
             // The reference's team digit for Human (race 1), the rank-title key's second `%d`.
-            pvp_team: crate::ui_unit::race_pvp_team(1),
+            pvp_team: crate::windows::unit::race_pvp_team(1),
             ..Default::default()
         }),
     );
@@ -1286,14 +1286,14 @@ fn seat_a_session(script: &mut UiScript) {
 
 /// The spell tables, read once off the player's chain by the loader the live client uses; `None`
 /// with no install.
-pub(crate) fn installed_spells() -> Option<crate::ui_action::Spells> {
+pub(crate) fn installed_spells() -> Option<crate::windows::action::Spells> {
     use std::sync::OnceLock;
-    static SPELLS: OnceLock<Option<crate::ui_action::Spells>> = OnceLock::new();
+    static SPELLS: OnceLock<Option<crate::windows::action::Spells>> = OnceLock::new();
     SPELLS
         .get_or_init(|| {
             let data = benilla_formats::wow_data()?;
             let mut chain = benilla_formats::open_chain(&data).ok()?;
-            crate::ui_action::Spells::load(&mut chain).ok()
+            crate::windows::action::Spells::load(&mut chain).ok()
         })
         .clone()
 }
@@ -1311,13 +1311,13 @@ pub(crate) fn installed_world_map_catalog() -> Option<benilla_ui::script::WorldM
             let maps =
                 benilla_assets::MapCatalogRes(benilla_formats::load_map_catalog(&mut chain).ok()?);
             let pois = benilla_formats::load_area_poi_catalog(&mut chain).ok();
-            crate::ui_world_map::build_catalog(&mut chain, &areas, &maps, pois.as_ref())
+            crate::windows::world_map::build_catalog(&mut chain, &areas, &maps, pois.as_ref())
         })
         .clone()
 }
 
 /// The auction browse tree, read once off the player's chain by the builder the live client
-/// uses (`ui_auction::categories`); empty with no install.
+/// uses (`windows::auction::categories`); empty with no install.
 pub(crate) fn auction_item_classes() -> Vec<benilla_ui::script::AuctionCategory> {
     use std::sync::OnceLock;
     static TREE: OnceLock<Vec<benilla_ui::script::AuctionCategory>> = OnceLock::new();
@@ -1330,11 +1330,11 @@ pub(crate) fn auction_item_classes() -> Vec<benilla_ui::script::AuctionCategory>
         };
         let classes = benilla_formats::load_item_classes(&mut chain)
             .ok()
-            .map(crate::ui_items::ItemClasses);
+            .map(crate::windows::items::ItemClasses);
         let subclasses = benilla_formats::load_item_sub_classes(&mut chain)
             .ok()
-            .map(crate::ui_items::ItemSubClasses);
-        crate::ui_auction::categories(classes.as_ref(), subclasses.as_ref())
+            .map(crate::windows::items::ItemSubClasses);
+        crate::windows::auction::categories(classes.as_ref(), subclasses.as_ref())
     })
     .clone()
 }
@@ -1419,7 +1419,7 @@ struct FileLoad {
 
 /// Run the addon's manifest through the loader's two arms, `.lua` as a chunk and anything else as
 /// FrameXML, in the install-relative path space (`Interface/AddOns/<Folder>`, as
-/// `ui_script::addons::Addon::prefix`), so chunk names match a live session's.
+/// `ui_host::script::addons::Addon::prefix`), so chunk names match a live session's.
 fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> FileLoad {
     let provider = |req: &str| -> Option<Vec<u8>> { read_under(root, req) };
     let base = addon_base(name);
@@ -1444,7 +1444,7 @@ fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> Fi
             }
             continue;
         };
-        if is_lua(file) {
+        if crate::ui_host::script::addons::is_lua(file) {
             // Named as the reference names it (`@Interface\AddOns\<Folder>\<File>`, from the
             // resolved path, as the loader names `<Script file=>`): the FuBar family parses
             // tracebacks for its own folder.
@@ -1507,23 +1507,14 @@ fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> Fi
     }
 }
 
-fn is_lua(entry: &str) -> bool {
-    entry
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(entry)
-        .rsplit_once('.')
-        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("lua"))
-}
-
 /// One addon file as bytes, through the client's own reader: the loose AddOns tree, then the
-/// player's patch chain ([`crate::ui_script::addons::read_addon_file`]).
+/// player's patch chain ([`crate::ui_host::script::addons::read_addon_file`]).
 fn read_under(root: &Path, rel: &str) -> Option<Vec<u8>> {
-    crate::ui_script::addons::read_addon_file(root, rel)
+    crate::ui_host::script::addons::read_addon_file(root, rel)
 }
 
 /// Where one addon's files sit in the install's path space, `Interface/AddOns/<Folder>`; must match
-/// [`crate::ui_script::addons::Addon::prefix`].
+/// [`crate::ui_host::script::addons::Addon::prefix`].
 fn addon_base(name: &str) -> String {
     format!("Interface/AddOns/{name}")
 }
@@ -1719,7 +1710,7 @@ fn strip_lua(text: &str, keep_strings: bool) -> String {
 /// bodies are Lua) after its `<!-- … -->` comments are blanked; its attribute values are `"…"`,
 /// which the Lua string rule blanks.
 fn scan_source(path: &str, text: &str, scan: &mut Scan) {
-    let text: std::borrow::Cow<'_, str> = if is_lua(path) {
+    let text: std::borrow::Cow<'_, str> = if crate::ui_host::script::addons::is_lua(path) {
         std::borrow::Cow::Borrowed(text)
     } else {
         std::borrow::Cow::Owned(strip_xml_comments(text))
@@ -3581,7 +3572,7 @@ mod dependency_tests {
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
         seat_a_session(&mut script);
-        let _ = crate::ui_script::load_default_ui(&script);
+        let _ = crate::ui_host::script::load_default_ui(&script);
         script
     }
 
@@ -3898,7 +3889,7 @@ mod dependency_tests {
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
         seat_a_session(&mut script);
-        let _ = crate::ui_script::load_default_ui(&script);
+        let _ = crate::ui_host::script::load_default_ui(&script);
 
         // Bagnon's idiom, on the verb Bagnon replaces.
         script
@@ -3920,7 +3911,7 @@ mod dependency_tests {
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
         seat_a_session(&mut script);
-        let _ = crate::ui_script::load_default_ui(&script);
+        let _ = crate::ui_host::script::load_default_ui(&script);
         script
             .run("ToggleBackpack = function() error('addon blew up') end")
             .unwrap();
@@ -3940,7 +3931,7 @@ mod dependency_tests {
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
         seat_a_session(&mut script);
-        let _ = crate::ui_script::load_default_ui(&script);
+        let _ = crate::ui_host::script::load_default_ui(&script);
         // The corpus shape: hook the tooltip's own OnShow, which runs only if something shows it.
         script
             .run(
@@ -3965,7 +3956,7 @@ mod dependency_tests {
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
         seat_a_session(&mut script);
-        let _ = crate::ui_script::load_default_ui(&script);
+        let _ = crate::ui_host::script::load_default_ui(&script);
         // Each entry point is `try`-guarded in `drive_ui_probe`, so a missing one would pass
         // silently.
         for entry in [

@@ -17,25 +17,25 @@ use bevy::prelude::*;
 #[derive(Component, Clone)]
 pub struct DoodadFade {
     /// The largest side of the placed world box (yd), which picks the fade level ([`fade_level`]).
-    pub(crate) size: f32,
+    pub size: f32,
     /// The model-local bounding-box centre the fade measures to, not the origin.
-    pub(crate) local_center: Vec3,
+    pub local_center: Vec3,
     /// The placement's world bounding sphere `(centre, radius)`, which the exterior window tests
     /// once for all its parts (the sphere cull, `0x791120`); `None` on a part that moves, which
     /// takes its own box.
-    pub(crate) sphere: Option<(Vec3, f32)>,
+    pub sphere: Option<(Vec3, f32)>,
     /// Def flag `0x800` (`0x791d65`/`0x791d6a`) skips the feather at alpha 1.0 (`0x791d5a`): the
     /// class of the cull that visits it cuts it (`0x7999bc`), through its [`DoodadAnimHost`].
     ///
     /// [`DoodadAnimHost`]: crate::doodad_anim::DoodadAnimHost
-    pub(crate) no_fade: bool,
+    pub no_fade: bool,
     /// The steady material, in the submesh's authored blend mode.
-    pub(crate) cutout: Handle<WowModelMaterial>,
+    pub cutout: Handle<WowModelMaterial>,
     /// Its `AlphaMode::Blend` twin, drawn only while feathering.
-    pub(crate) blend: Handle<WowModelMaterial>,
+    pub blend: Handle<WowModelMaterial>,
     /// The base material blends above AlphaKey (`0x821f32`-`0x821f4c`), so the batch is
     /// transparent on `0x821a20` at every alpha.
-    pub(crate) always_transparent: bool,
+    pub always_transparent: bool,
 }
 
 /// The default fade sizes' four bounds (`0xadf350`); a larger doodad is level 4.
@@ -309,8 +309,9 @@ fn stamp_attach(
 pub struct OwnAlpha;
 
 /// On the root of an attached model with the global flag `0x4`, which draws with its own alpha, tint
-/// and highlight and takes none of its parent's (read at `0x82e1d0` and `0x82f183`). Only the
-/// highlight's walk stops here so far.
+/// and highlight and takes none of its parent's (read at `0x82e1d0` and `0x82f183`). The
+/// highlight's walk and the glue ghost's tint stop here; the alpha's [`ParentModel`] walk does not
+/// yet.
 #[derive(Component, Clone, Copy, Debug, Default)]
 #[component(storage = "SparseSet")]
 pub struct OwnLook;

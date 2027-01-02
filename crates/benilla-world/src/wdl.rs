@@ -6,8 +6,6 @@
 use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::primitives::Frustum;
-use bevy::camera::{CameraProjection, PerspectiveProjection};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
@@ -42,27 +40,6 @@ impl Plugin for WdlPlugin {
                     .run_if(crate::schedule::world_is_live)
                     // The world at the camera (`0x7831a0` at `0x4faadf`).
                     .in_set(crate::schedule::WorldWork::Update),
-            )
-            .add_systems(
-                Update,
-                release_wdl_ring
-                    .run_if(crate::schedule::world_left)
-                    // A world left, released in the poll's turn (the game's destroy at `0x406510`).
-                    .in_set(crate::schedule::WorldWork::Net),
-            )
-            .init_resource::<crate::occlusion::OcclusionQueries>()
-            .init_resource::<crate::occlusion::WorldLowDetail>()
-            // The horizon's area cull (`0x791980` at `0x79a84b`), after the sort table's buckets,
-            // before the views' fill reads it.
-            .add_systems(
-                PostUpdate,
-                cull_horizon_areas
-                    .in_set(crate::schedule::WorldWork::Scene)
-                    .after(crate::schedule::SceneQueries)
-                    // The animate's hides come ahead of it; it shows and hides no model.
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .before(crate::model_render::ModelVisSet)
-                    .before(crate::scene_draw::ViewFill),
             );
     }
 }
@@ -90,17 +67,17 @@ impl WdlStreamer {
 
 /// Marks a spawned WDL tile.
 #[derive(Component)]
-pub(crate) struct WdlTile;
+pub struct WdlTile;
 
 /// A low-detail area's cull box and sphere in WoW axes (`0x7cc310`'s load): the tile's fixed
 /// 533.333 yd square from the lowest to the highest of its 545 heights, and the sphere about
 /// that box (centre and half-diagonal).
 #[derive(Component, Clone, Copy, Debug)]
-struct WdlAreaBounds {
-    lo: Vec3,
-    hi: Vec3,
-    center: Vec3,
-    radius: f32,
+pub struct WdlAreaBounds {
+    pub lo: Vec3,
+    pub hi: Vec3,
+    pub center: Vec3,
+    pub radius: f32,
 }
 
 impl WdlAreaBounds {
@@ -125,97 +102,6 @@ impl WdlAreaBounds {
             center,
             radius,
         }
-    }
-}
-
-/// The horizon's own projection (`0x791170`: the camera's vertical fov and aspect, near
-/// `farclip − 50`, far `scale × farclip`), narrowed to the sort table's portal-view rect indoors
-/// (`0x790e20`), as the sort-table cull's own frustum is.
-fn horizon_frustum(
-    camera: &GlobalTransform,
-    projection: &Projection,
-    view: &crate::view::ViewDistance,
-    sort: &crate::wmo_portal::SortPortalView,
-) -> Option<Frustum> {
-    let Projection::Perspective(p) = projection else {
-        return None;
-    };
-    let near = view.farclip - 50.0;
-    let horizon = PerspectiveProjection {
-        fov: p.fov,
-        aspect_ratio: p.aspect_ratio,
-        near,
-        far: view.horizon_far(),
-        near_clip_plane: Vec4::new(0.0, 0.0, -1.0, -near),
-    };
-    let clip = horizon.get_clip_from_view() * camera.to_matrix().inverse();
-    Some(
-        crate::exterior_cull::narrowed_to_portal(&clip, sort)
-            .unwrap_or_else(|| Frustum::from_clip_from_world(&clip)),
-    )
-}
-
-/// The far horizon's area cull (`0x791980` -> `0x7cc0b0`), after the sort table's buckets: when
-/// the low-detail enable bit is clear (`0x791989`) it returns without a horizon and draws no far
-/// tile; otherwise each low-detail area passes its box against the horizon frustum (`0x7cc1ca`),
-/// the volume query on its sphere (`0x7cc1da`), then, when farclip is past 300, the box buffer
-/// query on the finished heights with flags `0x28` (`0x7cc1fc`-`0x7cc1ff`, only bit `0x8` read
-/// at `0x78fe22`); a cleared sort table (`0x79aa67`) draws none.
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
-fn cull_horizon_areas(
-    camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
-    distance: Res<crate::view::ViewDistance>,
-    sort_portal: Res<crate::wmo_portal::SortPortalView>,
-    low_detail: Res<crate::occlusion::WorldLowDetail>,
-    occlusion: Res<crate::occlusion::OcclusionQueries>,
-    mut tiles: Query<
-        (&WdlAreaBounds, &mut Visibility),
-        (
-            With<WdlTile>,
-            Without<crate::liquid::LiquidSurface>,
-            Without<crate::billboard::BillboardCard>,
-            Without<crate::particles::ChildDraw>,
-        ),
-    >,
-) {
-    if !low_detail.0 {
-        for (_, mut vis) in &mut tiles {
-            vis.set_if_neq(Visibility::Hidden);
-        }
-        return;
-    }
-    let Ok((cam, proj)) = camera.single() else {
-        return;
-    };
-    let cull = crate::scene_list::SceneCull::of_camera_with_sort(
-        cam,
-        proj,
-        distance.farclip,
-        &sort_portal,
-    );
-    if !cull.sort_cull_runs() {
-        for (_, mut vis) in &mut tiles {
-            vis.set_if_neq(Visibility::Hidden);
-        }
-        return;
-    }
-    let Some(frustum) = horizon_frustum(cam, proj, &distance, &sort_portal) else {
-        return;
-    };
-    let eye = cam.translation();
-    let forward: Vec3 = cam.forward().into();
-    let farclip = distance.horizon_far();
-    for (bounds, mut vis) in &mut tiles {
-        let admitted =
-            crate::scene_list::keeps_wow_box(&frustum, eye, forward, farclip, bounds.lo, bounds.hi)
-                && !occlusion.volumes_occlude(bounds.center, bounds.radius)
-                && !(distance.farclip > 300.0
-                    && occlusion.buffer_box_occludes(bounds.lo, bounds.hi, 0x28));
-        vis.set_if_neq(if admitted {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
     }
 }
 
@@ -380,20 +266,24 @@ fn stream_wdl(
                 WdlTile,
                 bounds,
                 // Exterior scene: the reference's far walk shares the per-window populate, so a
-                // sealed room hides the horizon (`crate::exterior_cull`). One ring tile is one
+                // sealed room hides the horizon (`benilla-scene::exterior_cull`). One ring tile is one
                 // object, the reference's far-tier granularity.
-                crate::exterior_cull::ExteriorScene,
+                crate::wmo_portal::ExteriorScene,
             ))
             .id();
         streamer.loaded.insert(coords, e);
     }
 }
 
-/// Leaving the world drops the ring; the parsed `.wdl` stays for `height_under`.
-fn release_wdl_ring(mut commands: Commands, streamer: Option<ResMut<WdlStreamer>>) {
-    let Some(mut streamer) = streamer else { return };
-    for (_, e) in streamer.loaded.drain() {
-        commands.entity(e).despawn();
+/// Leaving the world ([`crate::schedule::leave_world`]) drops the ring; the parsed `.wdl` stays for
+/// `height_under`.
+pub(crate) fn release_ring(world: &mut World) {
+    let Some(mut streamer) = world.get_resource_mut::<WdlStreamer>() else {
+        return;
+    };
+    let ring: Vec<Entity> = streamer.loaded.drain().map(|(_, e)| e).collect();
+    for e in ring {
+        world.despawn(e);
     }
 }
 
@@ -448,170 +338,8 @@ fn the_far_band_is_a_fog_hull_not_a_fogged_surface() {
 }
 
 #[cfg(test)]
-mod horizon_tests {
+mod tests {
     use super::*;
-    use crate::occlusion::{OcclusionFrame, OcclusionQueries, VolumeDef, WorldOccluderDef};
-
-    fn bounds_of(x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32) -> WdlAreaBounds {
-        let lo = Vec3::new(x0, y0, z0);
-        let hi = Vec3::new(x1, y1, z1);
-        let center = (lo + hi) * 0.5;
-        WdlAreaBounds {
-            lo,
-            hi,
-            center,
-            radius: (hi - center).length(),
-        }
-    }
-
-    fn open() -> crate::wmo_portal::SortPortalView {
-        crate::wmo_portal::SortPortalView::default()
-    }
-
-    fn closed() -> crate::wmo_portal::SortPortalView {
-        crate::wmo_portal::SortPortalView {
-            inside: true,
-            view_depth: -1.0,
-            rect: [0.0; 4],
-        }
-    }
-
-    fn wall(verts: Vec<[f32; 3]>) -> VolumeDef {
-        VolumeDef {
-            map_id: 0,
-            flags: 0,
-            verts: Box::leak(verts.into_boxed_slice()),
-        }
-    }
-
-    fn occluder(verts: Vec<[f32; 3]>) -> WorldOccluderDef {
-        WorldOccluderDef {
-            map_id: 0,
-            depth: 0.0,
-            verts: Box::leak(verts.into_boxed_slice()),
-        }
-    }
-
-    /// The horizon area cull (`0x791980` -> `0x7cc0b0`) on one tile through the real system:
-    /// `eye` and `look` in WoW axes, its `farclip` and `horizon_scale`, the query tables and the
-    /// portal view, with the low-detail bit on.
-    #[allow(clippy::too_many_arguments)] // one test rig's inputs
-    fn cull_one(
-        eye: [f32; 3],
-        look: [f32; 3],
-        farclip: f32,
-        horizon_scale: f32,
-        bounds: WdlAreaBounds,
-        volumes: Vec<VolumeDef>,
-        occluders: Vec<WorldOccluderDef>,
-        portal: crate::wmo_portal::SortPortalView,
-    ) -> Visibility {
-        cull_one_with_low_detail(
-            eye,
-            look,
-            farclip,
-            horizon_scale,
-            bounds,
-            volumes,
-            occluders,
-            portal,
-            true,
-        )
-    }
-
-    /// [`cull_one`] with the low-detail enable bit set to `low_detail` (`0xcd774c` bit
-    /// `0x4000000`).
-    #[allow(clippy::too_many_arguments)] // one test rig's inputs
-    fn cull_one_with_low_detail(
-        eye: [f32; 3],
-        look: [f32; 3],
-        farclip: f32,
-        horizon_scale: f32,
-        bounds: WdlAreaBounds,
-        volumes: Vec<VolumeDef>,
-        occluders: Vec<WorldOccluderDef>,
-        portal: crate::wmo_portal::SortPortalView,
-        low_detail: bool,
-    ) -> Visibility {
-        use bevy::ecs::system::RunSystemOnce;
-        let mut app = App::new();
-        app.insert_resource(crate::view::ViewDistance {
-            farclip,
-            setting: farclip,
-            horizon_scale,
-        });
-        app.insert_resource(portal);
-        app.insert_resource(crate::occlusion::WorldLowDetail(low_detail));
-        let t =
-            Transform::from_translation(wow_to_bevy(eye)).looking_to(wow_to_bevy(look), Vec3::Y);
-        let gt = GlobalTransform::from(t);
-        let proj = Projection::Perspective(PerspectiveProjection {
-            fov: std::f32::consts::FRAC_PI_2,
-            aspect_ratio: 1.0,
-            near: 0.1,
-            far: 1000.0,
-            ..default()
-        });
-        let mut frame = OcclusionFrame::new(&gt, &proj, farclip, 0).expect("a perspective frame");
-        frame.set_sort_portal(&portal);
-        let mut queries = OcclusionQueries::default();
-        queries.set_tables(
-            Box::leak(volumes.into_boxed_slice()),
-            Box::leak(occluders.into_boxed_slice()),
-        );
-        queries.build(&frame, None, None, true);
-        app.insert_resource(queries);
-        let tile = app
-            .world_mut()
-            .spawn((WdlTile, bounds, Visibility::Inherited))
-            .id();
-        app.world_mut().spawn((WorldCamera, gt, proj));
-        app.world_mut()
-            .run_system_once(cull_horizon_areas)
-            .expect("the horizon cull runs");
-        *app.world()
-            .entity(tile)
-            .get::<Visibility>()
-            .expect("visibility")
-    }
-
-    /// The low-detail enable bit (`0xcd774c` bit `0x4000000`, on at boot at `0x780f5b`) gates the
-    /// horizon cull: `0x791980` returns early when it is clear (`0x791989`), so no far tile is
-    /// drawn. `showLowDetail` (`0x77f820`) toggles it.
-    #[test]
-    fn the_low_detail_bit_gates_the_horizon_cull() {
-        let kept = bounds_of(400.0, 500.0, -50.0, 50.0, 0.0, 10.0);
-        assert_eq!(
-            cull_one_with_low_detail(
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                350.0,
-                4.0,
-                kept,
-                Vec::new(),
-                Vec::new(),
-                open(),
-                true
-            ),
-            Visibility::Inherited,
-            "low detail on: the tile inside the horizon frustum is drawn"
-        );
-        assert_eq!(
-            cull_one_with_low_detail(
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                350.0,
-                4.0,
-                kept,
-                Vec::new(),
-                Vec::new(),
-                open(),
-                false
-            ),
-            Visibility::Hidden,
-            "low detail off: the horizon cull returns early and hides every tile"
-        );
-    }
 
     /// The low-detail area's box and sphere (`0x7cc310`): the tile's fixed square and the height
     /// range of its 545 vertices.
@@ -631,180 +359,5 @@ mod horizon_tests {
         let center = (b.lo + b.hi) * 0.5;
         assert_eq!(b.center, center);
         assert_eq!(b.radius, (b.hi - center).length());
-    }
-
-    /// The far horizon's area cull (`0x791980` -> `0x7cc0b0`): the horizon frustum (`0x7cc1ca`,
-    /// near `farclip − 50`, far `scale × farclip`, narrowed to the portal view), the volumes
-    /// query (`0x7cc1da`), the box buffer query on the finished heights only with farclip past
-    /// 300 (`0x7cc1ff`) and a cleared sort table (`0x79aa67`) drawing none.
-    #[test]
-    fn the_horizon_cull_tests_the_horizon_frustum_the_volumes_and_the_finished_buffer() {
-        // farclip 350, scale 4: horizon near 300, far 1400.
-        let kept = bounds_of(400.0, 500.0, -50.0, 50.0, 0.0, 10.0);
-        assert_eq!(
-            cull_one(
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                350.0,
-                4.0,
-                kept,
-                Vec::new(),
-                Vec::new(),
-                open()
-            ),
-            Visibility::Inherited,
-            "empty volumes and buffer, inside the horizon frustum: drawn"
-        );
-
-        let near = bounds_of(150.0, 200.0, -20.0, 20.0, 0.0, 10.0);
-        assert_eq!(
-            cull_one(
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                350.0,
-                4.0,
-                near,
-                Vec::new(),
-                Vec::new(),
-                open()
-            ),
-            Visibility::Hidden,
-            "in front of farclip − 50: the horizon near plane rejects it"
-        );
-
-        let far = bounds_of(1500.0, 1600.0, -50.0, 50.0, 0.0, 10.0);
-        assert_eq!(
-            cull_one(
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                350.0,
-                4.0,
-                far,
-                Vec::new(),
-                Vec::new(),
-                open()
-            ),
-            Visibility::Hidden,
-            "past scale × farclip: the horizon far plane rejects it"
-        );
-
-        let side = bounds_of(400.0, 500.0, 600.0, 700.0, 0.0, 10.0);
-        assert_eq!(
-            cull_one(
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                350.0,
-                4.0,
-                side,
-                Vec::new(),
-                Vec::new(),
-                open()
-            ),
-            Visibility::Hidden,
-            "outside the side planes: the horizon frustum rejects it"
-        );
-
-        assert_eq!(
-            cull_one(
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                350.0,
-                4.0,
-                kept,
-                vec![wall(vec![
-                    [350.0, -200.0, -300.0],
-                    [350.0, 432.0, -300.0],
-                    [350.0, 432.0, 300.0],
-                    [350.0, -200.0, 300.0],
-                ])],
-                Vec::new(),
-                open()
-            ),
-            Visibility::Hidden,
-            "behind a volume: the volume query rejects it"
-        );
-
-        let ridge = || occluder(vec![[60.0, -100.0, 50.0], [60.0, 100.0, 50.0]]);
-        assert_eq!(
-            cull_one(
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                350.0,
-                4.0,
-                kept,
-                Vec::new(),
-                vec![ridge()],
-                open()
-            ),
-            Visibility::Hidden,
-            "below the finished buffer with farclip past 300: the box buffer query rejects it"
-        );
-        assert_eq!(
-            cull_one(
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                300.0,
-                4.0,
-                kept,
-                Vec::new(),
-                vec![ridge()],
-                open()
-            ),
-            Visibility::Inherited,
-            "farclip at or below 300 skips the box buffer query"
-        );
-
-        assert_eq!(
-            cull_one(
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                350.0,
-                4.0,
-                kept,
-                Vec::new(),
-                Vec::new(),
-                closed()
-            ),
-            Visibility::Hidden,
-            "a cleared sort table draws no horizon"
-        );
-
-        let doorway = crate::wmo_portal::SortPortalView {
-            inside: true,
-            view_depth: 0.0,
-            rect: [0.5, 0.0, 1.0, 1.0],
-        };
-        assert_eq!(
-            cull_one(
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                350.0,
-                4.0,
-                bounds_of(400.0, 500.0, -100.0, -50.0, 0.0, 10.0),
-                Vec::new(),
-                Vec::new(),
-                crate::wmo_portal::SortPortalView {
-                    inside: true,
-                    view_depth: 0.0,
-                    rect: [0.5, 0.0, 1.0, 1.0],
-                }
-            ),
-            Visibility::Inherited,
-            "inside the portal view rect: drawn"
-        );
-        assert_eq!(
-            cull_one(
-                [0.0, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                350.0,
-                4.0,
-                bounds_of(400.0, 500.0, 50.0, 100.0, 0.0, 10.0),
-                Vec::new(),
-                Vec::new(),
-                doorway
-            ),
-            Visibility::Hidden,
-            "outside the portal view rect: the narrowed horizon frustum rejects it"
-        );
     }
 }

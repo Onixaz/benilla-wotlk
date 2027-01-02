@@ -594,13 +594,6 @@ impl super::UiScript {
         self.model_mut().keybinds.current_set
     }
 
-    /// Stored set 1 (account) or 2 (character) (mode 0), what its `bindings-cache.wtf` holds;
-    /// `None` for a character with no set of its own.
-    pub fn stored_binding_set(&self, set: u32) -> Option<Vec<KeyBinding>> {
-        self.stored_binding_set_modes(set)
-            .map(|mut m| std::mem::take(&mut m[0]))
-    }
-
     /// Stored set 1 (account) or 2 (character), all four binding modes (`0..=3`).
     pub fn stored_binding_set_modes(&self, set: u32) -> Option<ModeBindings> {
         let model = self.model_ref();
@@ -656,18 +649,12 @@ pub(crate) fn run_command(lua: &Lua, command: &str, down: bool) -> mlua::Result<
 }
 
 /// Parse an optional 1-based Lua binding mode (`1..=4` -> `Some(0..=3)`), as `0x56355d`,
-/// `0x563638`, `0x56258c`, and `0x562632` do.
-fn lua_binding_mode(val: Option<&Value>) -> Option<usize> {
-    let n = match val {
-        Some(Value::Integer(i)) => *i,
-        Some(Value::Number(f)) => *f as i64,
-        Some(Value::String(s)) => s.to_string_lossy().trim().parse::<f64>().ok()? as i64,
-        _ => return None,
-    };
-    let idx = n.checked_sub(1)?;
-    (0..BINDING_MODES as i64)
-        .contains(&idx)
-        .then_some(idx as usize)
+/// `0x563638`, `0x56258c`, and `0x562632` do: `lua_isnumber`, `lua_tonumber` (a numeric string by
+/// Lua's own conversion, so `"0x2"` is mode 2), `_ftol2`, less one, at most 3 unsigned.
+fn lua_binding_mode(lua: &Lua, val: Option<&Value>) -> Option<usize> {
+    let n = lua.coerce_number(val?.clone()).ok().flatten()?;
+    let idx = super::binding_abi::ftol(n).wrapping_sub(1) as u32;
+    (idx < BINDING_MODES as u32).then_some(idx as usize)
 }
 
 /// The tail the command setters share (`0x5635e0` to `0x563940`): the protected-action check, the
@@ -736,7 +723,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(MultiValue::new());
             };
             // `0x55e8d0`: mode 0 unless argument 2 names one (`1..=4`).
-            let mode = lua_binding_mode(mode.as_ref()).unwrap_or(0);
+            let mode = lua_binding_mode(lua, mode.as_ref()).unwrap_or(0);
             let mut out = Vec::new();
             match row {
                 Row::Header(h) => out.push(Value::String(lua.create_string(h)?)),
@@ -760,7 +747,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if !super::taint::lockdown_allows(lua) {
                     return Ok(None);
                 }
-                let mode = lua_binding_mode(mode.as_ref()).unwrap_or(0);
+                let mode = lua_binding_mode(lua, mode.as_ref()).unwrap_or(0);
                 let mut model = crate::script::model_mut_of(lua);
                 let ok = model.keybinds.set_binding(&key, command.as_deref(), mode);
                 // The bound key's signal, inside the call (`0x5635a0`).
@@ -800,7 +787,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let (Some(key), Some(target)) = (key, target) else {
                     return Err(mlua::Error::runtime(usage));
                 };
-                let mode = lua_binding_mode(args.get(2)).unwrap_or(0);
+                let mode = lua_binding_mode(lua, args.get(2)).unwrap_or(0);
                 set_command(lua, &key, &format!("{prefix} {target}"), mode)
             })?,
         )?;
@@ -820,7 +807,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let mouse = super::binding_abi::optional_string(lua, &arg(2))
                 .unwrap_or_else(|| "LeftButton".to_string());
-            let mode = lua_binding_mode(args.get(3)).unwrap_or(0);
+            let mode = lua_binding_mode(lua, args.get(3)).unwrap_or(0);
             set_command(lua, &key, &format!("CLICK {button}:{mouse}"), mode)
         })?,
     )?;
@@ -846,7 +833,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = crate::script::model_mut_of(lua);
             let kb = &model.keybinds;
             // `0x55e9b0`: the active walk unless argument 2 names a mode, every matching key.
-            let mode = lua_binding_mode(mode.as_ref());
+            let mode = lua_binding_mode(lua, mode.as_ref());
             let mut out = Vec::new();
             for k in kb.keys_in_mode(&command, mode) {
                 out.push(Value::String(lua.create_string(&k)?));
@@ -860,7 +847,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             |lua, (key, check_override, mode): (String, Option<Value>, Option<Value>)| {
                 let model = crate::script::model_mut_of(lua);
                 let key = key.to_ascii_uppercase();
-                let mode = lua_binding_mode(mode.as_ref());
+                let mode = lua_binding_mode(lua, mode.as_ref());
                 // `0x562490`: the override first, when the caller asks.
                 let over = super::binding_abi::bool_or_default(check_override.as_ref(), false)
                     .then(|| model.override_bindings.active(&key))
@@ -887,7 +874,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     ))
                 }
             };
-            let mode = lua_binding_mode(args.get(1));
+            let mode = lua_binding_mode(lua, args.get(1));
             let model = crate::script::model_mut_of(lua);
             let found = reduced_keys(&key.to_ascii_uppercase())
                 .into_iter()
@@ -1581,6 +1568,49 @@ mod addon_persistence_tests {
         assert_eq!(
             s.eval::<String>("return GetBindingAction('H')").unwrap(),
             "ITEM Hearthstone"
+        );
+    }
+
+    /// 12340 reads every mode argument with `lua_isnumber`, `lua_tonumber` and `_ftol2`, less one,
+    /// at most 3 unsigned (`0x55e927`, `0x563558`, `0x563633`, `0x563993`, `0x55e9ee`,
+    /// `0x562587`, `0x56262d`): a numeric string by Lua's own conversion, so `"0x2"` is mode 2,
+    /// and anything past the i32 range or NaN the default.
+    #[test]
+    fn the_mode_arguments_take_12340s_read() {
+        let s = crate::script::UiScript::new().unwrap();
+        s.run(
+            r#"
+            SetBinding("F", "JUMP", "0x2")
+            SetBinding("G", "JUMP", 4294967298)
+            SetBinding("H", "JUMP", 0/0)
+            SetBindingClick("J", "SomeButton", nil, "0x2")
+            "#,
+        )
+        .unwrap();
+        let action = |key: &str, mode: &str| {
+            s.eval::<String>(&format!("return GetBindingAction('{key}', false, {mode})"))
+                .unwrap()
+        };
+        assert_eq!(action("F", "2"), "JUMP");
+        assert_eq!(action("F", "1"), "");
+        assert_eq!(action("F", "'0x2'"), "JUMP");
+        assert_eq!(
+            action("G", "1"),
+            "JUMP",
+            "past the i32 range is mode 0's default"
+        );
+        assert_eq!(action("H", "1"), "JUMP", "NaN is mode 0's default");
+        assert_eq!(action("J", "2"), "CLICK SomeButton:LeftButton");
+        assert_eq!(
+            s.eval::<String>("return GetBindingByKey('F', ' 0x2 ')")
+                .unwrap(),
+            "JUMP"
+        );
+        assert_eq!(
+            s.eval::<Option<String>>("return (GetBindingKey('JUMP', '0x2'))")
+                .unwrap()
+                .as_deref(),
+            Some("F")
         );
     }
 

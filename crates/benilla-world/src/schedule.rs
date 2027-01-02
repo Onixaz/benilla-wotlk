@@ -16,13 +16,13 @@ pub(crate) fn world_is_live(live: Res<WorldLive>) -> bool {
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WorldLive(pub bool);
 
-/// The falling edge of [`WorldLive`], the world's teardown trigger: the run condition only stops
-/// upkeep, so without it a logout leaves the streamed world resident. Each gated system has its
-/// own `Local`, so each sees the edge once.
-pub(crate) fn world_left(live: Res<WorldLive>, mut was_live: Local<bool>) -> bool {
-    let left = *was_live && !live.0;
-    *was_live = live.0;
-    left
+/// Unload the world at the caller's step, as the game's destroy does (`0x406510`): no world is
+/// live, and the streamed terrain and its horizon go. [`WorldLive`]'s run condition alone only
+/// stops their upkeep.
+pub fn leave_world(world: &mut World) {
+    world.insert_resource(WorldLive(false));
+    crate::terrain_stream::release_world(world);
+    crate::wdl::release_ring(world);
 }
 
 /// Stages of the per-frame world-transition pipeline. A program with no game runs them in this
@@ -48,8 +48,8 @@ pub enum WorldStage {
 /// ([`order_stages`]), and `PostUpdate`'s `Update`, `Scene` and `Render` in that order.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorldWork {
-    /// What follows the world stream into entities: a world left released, a map change
-    /// announced, the clip planes the new map validates.
+    /// What follows the world stream into entities: a map change announced, the clip planes the new
+    /// map validates.
     Net,
     /// The world's upkeep around the camera: the scene, its art and models, their fades and
     /// shades, and in `PostUpdate` the doodads' sequences and the shadow's aim.
@@ -79,6 +79,33 @@ pub struct SceneModels;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SceneQueries;
 
+/// The world views' fill (`benilla-scene::scene_draw`), in the world render.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ViewFill;
+
+/// The layer views' fill (`benilla-scene::scene_draw`), after the frame's last writer of a layer
+/// view or its subjects.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LayerFill;
+
+/// The model visibility authority inside `ModelVisSet`, between `classify_water_side` and
+/// `take_up_shown`.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModelVisAuthority;
+
+/// The interior room-tracking pass inside `WmoPvsSet`, ahead of `benilla-scene`'s portal walk.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WmoInteriorTrack;
+
+/// The ADT liquid surface cull (`0x7935a0`), ahead of the `WOW_NO_LIQUID` override.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LiquidCullSet;
+
+/// The retained static pass's bake, walk and publish, which the WMO groups' lamp pick follows
+/// ([`crate::lighting::group_lamps`]): the bake claims each region's group slots.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StaticGxBake;
+
 /// The scene's work in `PostUpdate`, inside [`crate::billboard::BillboardPlace`] and
 /// [`WorldWork::Scene`], in 12340's order:
 /// the scene render's animate (`0x821a20` at `0x79ac13`) poses each model's bones (`0x82f0f0` at
@@ -100,7 +127,7 @@ pub enum SceneStep {
 
 /// The sky's draws inside [`SceneStep::Sky`], in `0x7f09b0`'s order.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum SkyDraw {
+pub enum SkyDraw {
     /// The stars (`0x9abd50` at `0x7f0b48`).
     Stars,
     /// The sun (`0x9ac660` at `0x7f0b52`).

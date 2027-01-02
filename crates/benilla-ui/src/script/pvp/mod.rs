@@ -15,6 +15,7 @@
 //! key is `"PVP_RANK_%d_%d"` with team 0 Horde and 1 Alliance. There is no `PVP_RANK_0_*`, and the
 //! panes fall back to `NONE` on its nil.
 
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::{ftol_arg, string_arg};
@@ -136,18 +137,13 @@ fn honor(_lua: &Lua) -> Option<HonorState> {
     crate::script::live::read_live(|l| l.honor()).flatten()
 }
 
-fn read(lua: &Lua) -> mlua::AppDataRef<'_, crate::script::ModelCell> {
-    lua.app_data_ref::<crate::script::ModelCell>()
-        .expect("model app_data")
-}
-
 /// The inspected honor cells and their latch, read at the call (`0x5e7780`, `0x5e77c0`); with
 /// no view lent, a test's reply.
 fn inspect_honor(lua: &Lua) -> (bool, InspectHonorData) {
     crate::script::live::read_live(|l| l.inspect_honor())
         .flatten()
         .unwrap_or_else(|| {
-            let fixture = read(lua).fixture_inspect_honor;
+            let fixture = model_ref_of(lua).fixture_inspect_honor;
             (fixture.is_some(), fixture.unwrap_or_default())
         })
 }
@@ -177,8 +173,10 @@ fn team_of(u: &super::UnitState) -> i64 {
 /// token raises, as the reference does.
 fn team_arg(lua: &Lua, v: Value) -> mlua::Result<i64> {
     // `lua_isnumber` before `lua_isstring`, which is what puts a numeric string on the number arm.
+    // `_ftol2` (`0x611d0b`): NaN or a number past the i32 range is `0x8000_0000`, a team no key
+    // names.
     if let Some(n) = lua.coerce_number(v.clone())? {
-        return Ok(i64::from(n as i64 as i32));
+        return Ok(i64::from(super::binding_abi::ftol(n)));
     }
     let Some(token) = lua.coerce_string(v)? else {
         // Absent, boolean or table: the local player.
@@ -312,7 +310,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsPVPTimerRunning",
         lua.create_function(|lua, ()| {
-            let model = read(lua);
+            let model = model_ref_of(lua);
             let flags = model.unit("player").map_or(0, |u| u.player_flags);
             Ok(super::binding_abi::flag(
                 flags & PLAYER_FLAGS_PVP_TIMER != 0,

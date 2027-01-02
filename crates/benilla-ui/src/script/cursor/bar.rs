@@ -128,6 +128,8 @@ pub(crate) fn place_action(
             | CursorPayload::StablePet(_)
             | CursorPayload::Money(_)
             | CursorPayload::Merchant(_)
+            // Mode 9, ammo, is refused: it has no item guid (`0x5ab18d`).
+            | CursorPayload::Ammo(_)
             // Modes 11 and 12, guild bank items and money, are refused too.
             | CursorPayload::GuildBankItem(_)
             | CursorPayload::GuildBankMoney(_),
@@ -317,12 +319,13 @@ mod tests {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: Some("Interface\\Icons\\INV_Misc_Food_16".into()),
             link: None,
             count: None,
             quality: Some(1),
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         }));
 
         assert!(s.eval::<bool>("return PlaceAction(4)").unwrap());
@@ -464,12 +467,13 @@ mod tests {
             bar_placeable: false, // no on-use spell, InventoryType 0
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 2589, // Linen Cloth
             texture: Some("Interface\\Icons\\INV_Fabric_Linen_01".into()),
             link: None,
             count: None,
             quality: Some(1),
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         }));
 
         assert!(!s.eval::<bool>("return PlaceAction(4)").unwrap());
@@ -550,12 +554,13 @@ mod tests {
             bar_placeable: true, // equippable (BAG), even with no on-use spell
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 4496, // Small Brown Pouch
             texture: Some("Interface\\Icons\\INV_Misc_Bag_08".into()),
             link: None,
             count: None,
             quality: Some(1),
-            equip_slots: vec![20, 21, 22, 23],
+            equip: crate::script::EquipFacts::inventory(18),
         }));
 
         assert!(s.eval::<bool>("return PlaceAction(4)").unwrap());

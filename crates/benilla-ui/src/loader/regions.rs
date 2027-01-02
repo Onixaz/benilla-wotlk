@@ -449,8 +449,8 @@ impl Loader<'_> {
             // with `SetVertexColor` rather than being replaced by it.
             crate::script::region::paint::set_texture_color_direct(&mut self.model(), rh, c);
         }
-        // `<Gradient>` writes the vertex colours (`+0xb8`), so it tints the art. MinColor is the
-        // first stop and MaxColor the second; the reference's stop-to-vertex order is untraced.
+        // `<Gradient>` writes the vertex colours (`0x486936`), so it tints the art or the solid.
+        // MinColor is the first stop and MaxColor the second (`0x815df0`).
         if let Some(g) = children_named(region, "Gradient").next() {
             let stop = |tag: &str| children_named(g, tag).next().map(color_of);
             // A gradient missing a stop is skipped: an absent stop is not a black one.

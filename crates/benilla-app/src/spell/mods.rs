@@ -17,9 +17,10 @@ use bevy::prelude::*;
 
 use benilla_formats::{SpellDisplay, SpellRange};
 
-use crate::chr_classes::ChrClassTable;
+use crate::host::chr_classes::ChrClassTable;
 use crate::items::{Items, EQUIPMENT_SLOT_MAINHAND};
-use crate::net::{ObjectStore, Objects, SelfPlayer};
+use crate::net::Objects;
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 /// SpellModOps per row: the index stride.
 const OPS: usize = 31;
@@ -244,6 +245,12 @@ impl SpellModifiers {
 
     /// The pet's pair: the adjustment's pet flag skips the weapon and ranged legs (`0x7fef97`).
     pub(crate) fn pet_cooldowns(&self, d: &SpellDisplay) -> (u32, u32) {
+        self.row_cooldowns(d)
+    }
+
+    /// The row's two recovery columns through op 11 alone, with neither leg of `0x7fef60`: the pet's
+    /// pair, and an item tooltip's (`0x62c101`-`0x62c135`, `0x62c69a`-`0x62c6ce`).
+    pub(crate) fn row_cooldowns(&self, d: &SpellDisplay) -> (u32, u32) {
         self.op_11_cooldowns(d, d.category_recovery_ms as i32)
     }
 
@@ -336,8 +343,8 @@ pub(crate) fn track_cost_inputs(
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     objects: Objects,
     items: Option<Res<Items>>,
-    spells: Option<Res<crate::ui_action::Spells>>,
-    tables: Option<Res<crate::ui_char::SheetTables>>,
+    spells: Option<Res<crate::windows::action::Spells>>,
+    tables: Option<Res<crate::windows::char::SheetTables>>,
 ) {
     if let Some(tables) = tables.filter(|t| t.is_changed()) {
         let id = benilla_formats::GameTableId::NpcManaCostScaler;
@@ -383,7 +390,7 @@ pub(crate) fn track_cost_inputs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::char_select::ClientState;
+    use benilla_session::char_select::ClientState;
 
     /// A mage spell (family 3) with the given bits set, against a mage player.
     fn mage(bits: &[u8]) -> SpellDisplay {
@@ -680,7 +687,7 @@ mod tests {
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
         let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("load Spell.dbc");
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.cast_times =
             benilla_formats::load_spell_cast_times(&mut chain).expect("load SpellCastTimes.dbc");
         let frostbolt = catalog.get(116).expect("Frostbolt");

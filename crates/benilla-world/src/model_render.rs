@@ -13,13 +13,17 @@ mod batch;
 pub mod lazy;
 pub mod park;
 mod sort;
-pub(crate) mod visibility;
 
 pub use batch::{
     BatchVariants, EntityUvLane, M2BatchMaterials, ModelMaterials, OffWorldBatch, SkyboxBatch,
 };
 pub use sort::{EffectKind, EffectSort, M2BatchSort, RanksUnder, SortOrigin};
-pub use visibility::is_partial_alpha;
+
+/// Whether a batch alpha puts the batch in the transparent pass: the reference's test
+/// (`0x821a20`) is `alpha < 0.99999`, so a fixed-point track sampled a hair under 1 stays opaque.
+pub fn is_partial_alpha(alpha: f32) -> bool {
+    alpha < 0.99999
+}
 
 /// Yards of transparent sort bias per authored batch step: a model's coplanar batches tie on one
 /// mesh centre, and the reference keeps their authored order inside the instance's sort key. Under
@@ -31,7 +35,7 @@ pub(crate) const BATCH_ORDER_SORT_EPS: f32 = 1e-3;
 pub(crate) const BATCH_ORDER_SORT_CAP: f32 = 0.9;
 
 /// `WOW_NO_ALPHATEST=1`: every cutout batch draws opaque, in the static-gx bake too.
-pub(crate) fn alphatest_disabled() -> bool {
+pub fn alphatest_disabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("WOW_NO_ALPHATEST").is_some())
 }
@@ -720,14 +724,11 @@ fn waterline_copy_of(
 /// authority composes it into its pick, as it does [`FarSideOfWater`].
 #[derive(Component, Clone, Copy, PartialEq)]
 #[component(storage = "SparseSet")]
-pub(crate) struct WaterlineClip(crate::straddle::ClipWord);
+pub struct WaterlineClip(crate::straddle::ClipWord);
 
 impl FarSideTwins {
     /// The live far twin of `near`; a miss means it is not built yet, and the caller keeps `near`.
-    pub(crate) fn far_of(
-        &self,
-        near: &Handle<WowModelMaterial>,
-    ) -> Option<&Handle<WowModelMaterial>> {
+    pub fn far_of(&self, near: &Handle<WowModelMaterial>) -> Option<&Handle<WowModelMaterial>> {
         self.to_far.get(&near.id())
     }
 
@@ -745,7 +746,7 @@ impl FarSideTwins {
     }
 
     /// The live copy of `source` that holds `clip`'s waterline; a miss means it is not built yet.
-    pub(crate) fn waterline_of(
+    pub fn waterline_of(
         &self,
         source: &Handle<WowModelMaterial>,
         clip: &WaterlineClip,
@@ -998,7 +999,7 @@ type PartItem<'a> = (
 /// reading the flag and the alpha as it draws (`0x821c7f`, `0x821ea3`-`0x821efd`), on the side of
 /// the water it stands on, which [`classify_water_side`] passes over while it is parked.
 #[allow(clippy::type_complexity)] // `PartItem`'s query
-pub(crate) fn take_up_shown(
+pub fn take_up_shown(
     mut shown: ResMut<crate::scene_draw::ShownParts>,
     interleave: crate::particles::WaterInterleave,
     clips: Res<crate::straddle::WaterClips>,
@@ -1318,17 +1319,18 @@ pub fn plugin(app: &mut App) {
             .before(crate::rig_anim::PosePost),
     );
     app.init_resource::<FarSideTwins>();
-    // The model-`Visibility` authority, the one writer, after the batch-alpha writers: it skips
-    // a batch below the reference's full-alpha floor (`0x821ef0`-`0x821efd`); the portal PVS it
-    // reads is decided in the world update ahead of the scene.
-    app.add_systems(
+    // The model-`Visibility` authority (`benilla-scene::model_visibility::apply_model_visibility`)
+    // runs in `ModelVisAuthority` between `classify_water_side` and `take_up_shown`.
+    app.configure_sets(
+        PostUpdate,
+        crate::schedule::ModelVisAuthority.in_set(ModelVisSet),
+    )
+    .add_systems(
         PostUpdate,
         (
-            classify_water_side,
-            visibility::apply_model_visibility,
-            take_up_shown,
+            classify_water_side.before(crate::schedule::ModelVisAuthority),
+            take_up_shown.after(crate::schedule::ModelVisAuthority),
         )
-            .chain()
             .in_set(ModelVisSet),
     );
     // The material dedup cache and its evictors: by distance, and whole on a cross-map transition.

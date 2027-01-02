@@ -48,7 +48,7 @@ pub use spawn::{
     SpawnedModel,
 };
 // The position queries and the area authority.
-pub(crate) use facets::TileChunks;
+pub use facets::TileChunks;
 pub use facets::{
     answer_hash, chunk_add_order, AreaOrder, DoodadChunkRef, FacetMap, FacetModels, FacetObject,
     FacetObjects, FacetTile, FacetWmoObject, FacetWmoObjects, WorldFacets,
@@ -386,7 +386,7 @@ impl ViewFocus {
     }
 
     /// The point to stream around, wow coords.
-    pub(crate) fn resolve(&self, camera: Option<Vec3>) -> [f32; 3] {
+    pub fn resolve(&self, camera: Option<Vec3>) -> [f32; 3] {
         if let (Some(pos), true) = (self.body, self.attached) {
             return pos;
         }
@@ -522,15 +522,6 @@ impl Plugin for TerrainPlugin {
                     .after(stream_terrain)
                     .before(spawn_loaded_placements),
             )
-            // Leaving the world releases it; the gate above only stops it being maintained.
-            .add_systems(
-                Update,
-                release_world
-                    .run_if(crate::schedule::world_left)
-                    // On the frame the world went away: the session publishes its edge before
-                    // `Net`, and the release lands before the stream stage.
-                    .in_set(crate::schedule::WorldWork::Net),
-            )
             // Ungated, so the last world's art drains at character select too.
             .add_systems(
                 Update,
@@ -598,7 +589,7 @@ pub(crate) fn stream_terrain(
     batchers: (
         ResMut<StaticMerge>,
         // `None` only under `WOW_STATIC_GX=0`.
-        Option<ResMut<crate::static_gx::StaticGx>>,
+        Option<ResMut<crate::static_gx::StaticGxHandle>>,
     ),
 ) {
     let (mut static_merge, mut staticgx) = batchers;
@@ -693,7 +684,7 @@ pub(crate) fn stream_terrain(
             .is_none_or(|p| p.complete && p.presentable())
     {
         if let (Some(p), Some(gx)) = (load_progress.as_mut(), staticgx.as_deref()) {
-            p.gx_pending = crate::static_gx::StaticGx::undrawn_regions(gx);
+            p.gx_pending = crate::static_gx::StaticGxHandle::undrawn_regions(gx);
         }
         return;
     }
@@ -1008,7 +999,7 @@ pub(crate) fn stream_terrain(
         // Spawned geometry that cannot draw yet is a hole in the reveal; published every frame.
         p.gx_pending = staticgx
             .as_deref()
-            .map_or(0, crate::static_gx::StaticGx::undrawn_regions);
+            .map_or(0, crate::static_gx::StaticGxHandle::undrawn_regions);
         // During a load, once nothing else is outstanding, flush the pass rather than wait out
         // its quiet window.
         if !focus.paced
@@ -1115,7 +1106,7 @@ fn drop_streamed_world(
     state: &mut TerrainStreamer,
     placements: &mut Placements,
     merge: &mut StaticMerge,
-    staticgx: Option<&mut crate::static_gx::StaticGx>,
+    staticgx: Option<&mut crate::static_gx::StaticGxHandle>,
     activity: &mut StreamActivity,
 ) {
     for ((_tx, _ty), t) in state.tiles.drain() {
@@ -1148,9 +1139,19 @@ fn scope_placement_art(mut scope: crate::art_scope::ArtScope, mut placements: Re
     );
 }
 
+/// The map's unload as the world is left ([`crate::schedule::leave_world`]).
+pub(crate) fn release_world(world: &mut World) {
+    if !world.contains_resource::<TerrainStreamer>() {
+        return;
+    }
+    if let Err(e) = world.run_system_cached(release_map) {
+        error!("terrain: the left world was not released: {e}");
+    }
+}
+
 /// Release the world on leaving it; `map_dir` and `wdt` clear too, so re-entering the same map
 /// streams afresh.
-fn release_world(
+fn release_map(
     mut commands: Commands,
     mut state: ResMut<TerrainStreamer>,
     mut placements: ResMut<Placements>,
@@ -1160,7 +1161,7 @@ fn release_world(
     // The stream-batch accumulators the drop must clear, bundled under clippy's argument count.
     batchers: (
         ResMut<StaticMerge>,
-        Option<ResMut<crate::static_gx::StaticGx>>,
+        Option<ResMut<crate::static_gx::StaticGxHandle>>,
     ),
 ) {
     let (mut static_merge, mut staticgx) = batchers;

@@ -57,6 +57,58 @@ mod loader_tests {
         );
     }
 
+    /// `<Gradient>` is the four vertex colours (`0x486936`): over a `<Color>` solid as
+    /// `CreditsFrame.xml` declares it, MinColor at the bottom. A `<Color>` beside a `file=`, and
+    /// an `alpha=`, write those slots after it and replace it (`0x486a04`, `0x486ad1`).
+    #[test]
+    fn an_xml_gradient_colours_the_corners_until_a_later_colour() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        let gradient = r#"<Gradient orientation="VERTICAL">
+            <MinColor r="0" g="0" b="0" a="1"/><MaxColor r="0" g="0" b="0" a="0"/>
+        </Gradient>"#;
+        let texture = |name: &str, attrs: &str| {
+            format!(
+                r#"<Texture name="{name}" {attrs}><Size><AbsDimension x="8" y="8"/></Size>
+                <Anchors><Anchor point="CENTER"/></Anchors>
+                <Color r="1" g="0.5" b="1"/>{gradient}</Texture>"#
+            )
+        };
+        let doc = parse(&format!(
+            r#"<Ui><Frame name="GradHost">
+                <Size><AbsDimension x="8" y="8"/></Size>
+                <Anchors><Anchor point="CENTER"/></Anchors>
+                <Layers><Layer level="ARTWORK">{}{}{}</Layer></Layers>
+            </Frame></Ui>"#,
+            texture("Solid", ""),
+            texture("Filed", r#"file="Interface\X""#),
+            texture("Faded", r#"alpha="1""#),
+        ));
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        s.resolve();
+        let drawn: Vec<_> = s
+            .extract()
+            .into_iter()
+            .filter_map(|q| match q.content {
+                QuadContent::Texture {
+                    color, gradient, ..
+                } => Some((color, gradient.map(|g| *g))),
+                _ => None,
+            })
+            .collect();
+        let (top, bottom) = ([0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            drawn,
+            [
+                (Some([1.0, 0.5, 1.0, 1.0]), Some([top, top, bottom, bottom])),
+                (Some([1.0, 0.5, 1.0, 1.0]), None),
+                // The solid times the white `alpha=` left.
+                (Some([1.0, 0.5, 1.0, 1.0]), None),
+            ]
+        );
+    }
+
     /// The minimap's XML load: `minimapArrowModel` goes to engine children 1-8,
     /// `minimapPlayerModel` to child 9 alone (`[Minimap+0x338]`); without the attributes the
     /// engine's default models stand. `Minimap.xml:97` sets both.
@@ -696,6 +748,33 @@ mod loader_tests {
         assert!(load(&s, &doc(), &no_files).traces.is_empty());
         // The stored value truncates toward zero.
         assert_eq!(s.eval::<i32>("return FrameXML_Debug(1.9)").unwrap(), 1);
+    }
+
+    /// `lua_isnumber` gates the set (`0x50f843`), so a non-numeric string or a boolean only reads,
+    /// and the stored value is `_ftol2` (`0x50f857`): NaN and every number past the i32 range store
+    /// -2^31, which is off.
+    #[test]
+    fn framexml_debug_sets_only_from_a_number_through_12340s_ftol() {
+        let s = UiScript::new().unwrap();
+        let debug = |arg: &str| {
+            s.eval::<i64>(&format!("return FrameXML_Debug({arg})"))
+                .unwrap()
+        };
+        assert_eq!(debug("1"), 1);
+        assert_eq!(debug("true"), 1, "a boolean only reads");
+        assert_eq!(debug("'yes'"), 1, "so does a string that is no number");
+        assert_eq!(debug("'0x2'"), 2, "a numeric string is its number");
+        assert_eq!(debug("2 ^ 32 + 1"), -2_147_483_648);
+        assert!(
+            load(&s, &parse(r#"<Ui><Frame name="Off"/></Ui>"#), &no_files)
+                .traces
+                .is_empty()
+        );
+        assert_eq!(debug("3"), 3);
+        assert_eq!(debug("0 / 0"), -2_147_483_648);
+        assert_eq!(debug("2 ^ 31"), -2_147_483_648);
+        assert_eq!(debug("-2 ^ 31 - 1"), -2_147_483_648);
+        assert_eq!(debug("-3.9"), -3);
     }
 
     /// The reference logs `Couldn't open %s` and carries on.

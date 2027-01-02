@@ -134,13 +134,7 @@ impl super::UiScript {
         let mut model = self.model_mut();
         match state {
             Some(s) => {
-                let cooldown = s.cooldown.map(|(start_ms, duration_ms, enabled)| {
-                    (
-                        start_ms as f64 / 1000.0,
-                        f64::from(duration_ms) / 1000.0,
-                        enabled,
-                    )
-                });
+                let cooldown = s.cooldown.map(super::clock::ms_triple);
                 model
                     .action_states
                     .insert(action, StoredActionState { state: s, cooldown });
@@ -218,12 +212,8 @@ pub(super) fn cooldown(lua: &Lua, action: u32) -> (f64, f64, i32) {
     let (anchor, ui_now) = (model.clock_wall.get(), model.now);
     let live =
         super::read_live(|l| l.action_cooldown(action.wrapping_sub(1), anchor, ui_now)).flatten();
-    if let Some((start_ms, duration_ms, enabled)) = live {
-        return (
-            start_ms as f64 / 1000.0,
-            f64::from(duration_ms) / 1000.0,
-            i32::from(enabled),
-        );
+    if let Some((start, duration, enabled)) = live.map(super::clock::ms_triple) {
+        return (start, duration, i32::from(enabled));
     }
     drop(model);
     match stand_in(lua, action).and_then(|(_, cooldown)| cooldown) {
@@ -732,6 +722,7 @@ mod tests {
             use crate::script::{MacroBinding, MacroState, MacroView, PetBookState, SpellSlotView};
             let mut s = UiScript::new().unwrap();
             let _book = s.set_pet_book(PetBookState {
+                unlisted: Vec::new(),
                 token: Some("PET".into()),
                 slots: vec![SpellSlotView {
                     spell_id: 3009, // Claw
@@ -792,6 +783,7 @@ mod tests {
                 assert_eq!(ask(&s, n), (2, None, None), "slot {n}");
             }
             let _book = s.set_pet_book(PetBookState {
+                unlisted: Vec::new(),
                 token: Some("PET".into()),
                 slots: vec![SpellSlotView {
                     spell_id: 3009,

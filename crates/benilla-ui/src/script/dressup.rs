@@ -28,9 +28,15 @@ pub enum DressUpIntent {
     TryOn(u32, [i32; 4]),
 }
 
-/// The pane's model edited now through the lent view; with none lent, as a VM outside the app has, there is no model to edit.
-fn dress(pane: FrameHandle, intent: DressUpIntent) {
-    super::write_live(|l| l.dress_up(pane, intent));
+/// The pane's model edited now through the lent view; with none lent, as a VM outside the app has, there is no model to edit. The pane's stored unit guid rides along so the try-on's dual-wield read can gate on it (`0x5984ee`).
+fn dress(lua: &Lua, pane: FrameHandle, intent: DressUpIntent) {
+    let unit = lua
+        .app_data_ref::<crate::script::ModelCell>()
+        .and_then(|m| match &m.arena.frame(pane)?.kind_state {
+            crate::widget::KindState::Model(m) => m.unit_guid,
+            _ => None,
+        });
+    super::write_live(|l| l.dress_up(pane, intent, unit));
 }
 
 /// The copy of a stored, held unit landing on a `DressUpModel` (the setter's `0x5975e0` from
@@ -46,7 +52,7 @@ pub(super) fn redress(lua: &Lua, h: FrameHandle) {
         .frame(h)
         .is_some_and(|f| f.kind == FrameKind::DressUpModel);
     if is_dressup {
-        dress(h, DressUpIntent::Dress);
+        dress(lua, h, DressUpIntent::Dress);
     }
 }
 
@@ -81,7 +87,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "Undress",
         lua.create_function(|lua, this: Table| {
-            dress(frame_handle_of(lua, &this)?, DressUpIntent::Undress);
+            dress(lua, frame_handle_of(lua, &this)?, DressUpIntent::Undress);
             Ok(())
         })?,
     )?;
@@ -100,12 +106,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "TryOn",
         lua.create_function(|lua, (this, item): (Table, Value)| {
             let h = frame_handle_of(lua, &this)?;
-            // `lua_isnumber` first, so a digit string is an id.
+            // `lua_isnumber` first, so a digit string is an id, then `_ftol2` (`0x59887f`): its
+            // dword is the id asked for, so a negative is an id past 2^31 and NaN or a number past
+            // the i32 range is 0x8000_0000.
             if let Some(n) = lua.coerce_number(item.clone())? {
-                if let Ok(id) = u32::try_from(n.trunc() as i64) {
-                    if id != 0 {
-                        dress(h, DressUpIntent::TryOn(id, [0; 4]));
-                    }
+                let id = super::binding_abi::ftol(n) as u32;
+                if id != 0 {
+                    dress(lua, h, DressUpIntent::TryOn(id, [0; 4]));
                 }
                 return Ok(());
             }
@@ -114,7 +121,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 _ => None,
             };
             match intent {
-                Some(intent) => dress(h, intent),
+                Some(intent) => dress(lua, h, intent),
                 None => crate::script::ui_errors::show_now(lua, "ERR_NOT_EQUIPPABLE"),
             }
             Ok(())
@@ -179,6 +186,38 @@ mod tests {
         }
     }
 
+    /// A number is `_ftol2` (`0x59887f`) and its dword the id asked for: NaN and every number past
+    /// the i32 range ask for 0x8000_0000, a negative for the id 2^32 above it, where a 64-bit
+    /// truncation asked for 2^31 + 5 as itself and dropped the rest.
+    #[test]
+    fn try_on_takes_12340s_ftol_id() {
+        let mut s = room();
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 10,
+            ..Default::default()
+        });
+        let mut loan_v = crate::script::live::TestView::default();
+        loan_v.unit_model_alphas.insert(10, 1.0);
+        crate::script::live::lending(&mut loan_v, || {
+            s.run(
+                "DM:TryOn(117.9) DM:TryOn('0x75') DM:TryOn(2 ^ 31 + 5) DM:TryOn(2 ^ 32 + 117) \
+                 DM:TryOn(0 / 0) DM:TryOn(-5) DM:TryOn(0.5)",
+            )
+            .unwrap();
+            let asked = crate::script::live::test_view(|v| std::mem::take(&mut v.dressup))
+                .into_iter()
+                .map(|(_, i)| i)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                asked,
+                [117, 117, 0x8000_0000, 0x8000_0000, 0x8000_0000, 0xffff_fffb]
+                    .map(|id| DressUpIntent::TryOn(id, [0; 4]))
+                    .to_vec(),
+                "0.5 is id 0, which asks for nothing"
+            );
+        });
+    }
+
     /// Stock `DressUpItemLink` passes the link itself: a digit string is an id, a link its item's,
     /// and nothing it can read answers ERR_NOT_EQUIPPABLE (`0x598830`); each edit reaches the lent
     /// view inside its own call, naming its pane.
@@ -230,6 +269,8 @@ mod tests {
                     DressUpIntent::Dress,
                     DressUpIntent::Dress,
                     DressUpIntent::TryOn(117, [0; 4]),
+                    // -5 is `_ftol2`'s dword 2^32 - 5 (`0x59887f`), an id like any other.
+                    DressUpIntent::TryOn(0xffff_fffb, [0; 4]),
                 ]
             );
             assert_eq!(
@@ -257,6 +298,30 @@ mod tests {
             // Its yaw is its own facing, read by name like every other pane's.
             s.run("DM:SetRotation(0.61)").unwrap();
             assert!((s.model_pane_facing("DM") - 0.61).abs() < 1e-6);
+        });
+    }
+
+    /// Each edit carries the pane's stored unit guid (`+0x368`): none before `SetUnit`, and the
+    /// unit's guid after, which the try-on's dual-wield read gates on (`0x5984ee`).
+    #[test]
+    fn each_edit_carries_the_panes_stored_unit_guid() {
+        let mut s = room();
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 10,
+            party: [11, 0, 0, 0],
+            ..Default::default()
+        });
+        let mut loan_v = crate::script::live::TestView::default();
+        loan_v.unit_model_alphas.insert(10, 1.0);
+        loan_v.unit_model_alphas.insert(11, 1.0);
+        crate::script::live::lending(&mut loan_v, || {
+            let units = || crate::script::live::test_view(|v| std::mem::take(&mut v.dressup_units));
+            s.run("DM:TryOn(117)").unwrap();
+            assert_eq!(units(), vec![None]);
+            s.run("DM:SetUnit('party1')").unwrap();
+            let _ = units();
+            s.run("DM:TryOn(117)").unwrap();
+            assert_eq!(units(), vec![Some(11)]);
         });
     }
 

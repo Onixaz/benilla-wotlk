@@ -374,9 +374,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // 1, not 0; the server skips it.
     g.set(
         "SignPetition",
-        lua.create_function(|lua, n: Option<f64>| {
-            // `trunc` toward zero, then narrowed the way the `Put8` does.
-            let byte = n.map_or(1i8, |v| v.trunc() as i64 as i8);
+        lua.create_function(|lua, n: Value| {
+            // `lua_isnumber`, else 1 (`0x5cf14c`); chopped to a qword, its low dword narrowed the
+            // way the `Put8` does (`0x5cf17b`).
+            let byte = super::binding_abi::number_of(lua, n)?
+                .map_or(1i8, |v| super::binding_abi::chop(v) as i8);
             petition_act(lua, PetitionRequest::Sign(byte));
             Ok(())
         })?,
@@ -613,12 +615,13 @@ fn click_petition_button(model: &mut crate::script::ModelGuard<'_>, vendor_open:
         .map(|s| CursorItem {
             bag: prev.bag,
             slot: prev.slot,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.texture.clone(),
             link: s.link.clone(),
             count: None,
             quality: s.quality,
-            equip_slots: s.equip_slots.clone(),
+            equip: s.equip,
             bar_placeable: s.bar_placeable,
         });
     if let Some(item) = back {
@@ -828,6 +831,32 @@ mod tests {
                     PetitionRequest::Sign(3),
                 ],
                 "absent = 1, present = truncated toward zero"
+            );
+        });
+    }
+
+    /// 12340 tests `lua_isnumber` (else 1, `0x5cf14c`), then chops to a qword and sends the low
+    /// byte of its low dword (`0x5cf17b`): 2^32 + 5 is 5, 255 is -1, 2^63 is 0 and a non-number 1.
+    #[test]
+    fn the_sign_byte_takes_12340s_chop() {
+        let s = UiScript::new().unwrap();
+        let mut loan_v = acts();
+        crate::script::live::lending(&mut loan_v, || {
+            s.run(
+                "SignPetition(4294967301) SignPetition(255.9) SignPetition(2^63) \
+                 SignPetition('x') SignPetition('0x7') SignPetition(0/0)",
+            )
+            .unwrap();
+            assert_eq!(
+                take(),
+                vec![
+                    PetitionRequest::Sign(5),
+                    PetitionRequest::Sign(-1),
+                    PetitionRequest::Sign(0),
+                    PetitionRequest::Sign(1),
+                    PetitionRequest::Sign(7),
+                    PetitionRequest::Sign(0),
+                ]
             );
         });
     }

@@ -276,6 +276,15 @@ pub struct ParticleEmitter {
     /// The owner's freeze, for a scene its camera cannot report (all `<Model>` tile panes share one
     /// camera): it holds pool and age, but never on a [`Self::draining`] emitter.
     frozen: bool,
+    /// The seconds a frame scene's cloud has stood out of its frame's walk
+    /// ([`crate::scene_list::FrameReach`]) while the scene's clock ran on: its model's scene time
+    /// since it last animated (`model+0x8c`), which its next animate steps by
+    /// (`0x828ccc`-`0x828cfe`).
+    away: f32,
+    /// A frame scene's cloud that passed its frame's walk in this frame's step, so it may have
+    /// drawn: only these can have draws for the click's frame to withdraw
+    /// ([`Self::walked_in_frame`]).
+    walked: bool,
     /// The pending recursion model; [`wire_child_emitters`] turns up to 4 of its emitters into
     /// [`Self::children`].
     recursion: Option<Handle<benilla_assets::M2Model>>,
@@ -452,6 +461,26 @@ impl ParticleEmitter {
         self.frozen
     }
 
+    /// The model a frame scene's walk must reach for this cloud to tick and draw
+    /// ([`crate::scene_list::FrameReach`]): its anchor, else its alpha source, else its owner.
+    pub fn frame_model(&self) -> Option<Entity> {
+        self.anchor.or(self.alpha_src).or(self.owner)
+    }
+
+    /// A frame scene's cloud that passed its frame's walk in this frame's step (it may have drawn):
+    /// every draw it made this frame carries it as producer, and no other frame scene's cloud has
+    /// one.
+    pub fn walked_in_frame(&self) -> bool {
+        self.walked
+    }
+
+    /// Marks the cloud as past its frame's walk in this frame's step, for dependent-crate tests
+    /// that draw without the sim.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_walked_for_test(&mut self) {
+        self.walked = true;
+    }
+
     /// [`EmitterFrames::sort_group`], for dependent-crate tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn sort_group(&self) -> Option<u64> {
@@ -619,21 +648,21 @@ pub struct EmitterFade {
     pub center: Vec3,
     /// The WMO placement whose doodad set holds the owner (`None` for an ADT doodad), whose group
     /// culls and room walk judge it.
-    pub(crate) instance: Option<Entity>,
+    pub instance: Option<Entity>,
     /// The rooms of [`Self::instance`] naming the owner, built with it in `terrain_stream::spawn`:
     /// the reference admits a WMO prop to the frame's scene only for the groups its portal walk
     /// reaches, so a prop in a culled room has no emitters to tick. By value, since a `WmoGroupVis`
     /// component would enlist the emitter in `apply_model_visibility`.
-    pub(crate) room: Option<crate::wmo_portal::WmoGroupVis>,
+    pub room: Option<crate::wmo_portal::WmoGroupVis>,
     /// The map doodad flag `0x800` (`0x7beda0`/`0x7beda6` sets it from MDDF flag `0x1`), which
     /// skips the scene add's feather (`0x791d65`/`0x791d6a`): its chunk's class alone cuts it.
-    pub(crate) no_fade: bool,
+    pub no_fade: bool,
 }
 
 impl EmitterFade {
     /// The gate of a placement that is nobody's furniture, `center` in world space; a building's
     /// prop goes through [`crate::terrain_stream::emitter_fade`].
-    pub(crate) fn sphere(radius: f32, center: Vec3) -> Self {
+    pub fn sphere(radius: f32, center: Vec3) -> Self {
         Self {
             radius,
             // The sphere's own box, until the caller knows the placed one.
@@ -784,6 +813,8 @@ pub fn spawn_emitter(
             link_root: frames.link_root,
             gated: false,
             frozen: false,
+            away: 0.0,
+            walked: false,
             recursion: emitter.recursion.clone(),
             children: Vec::new(),
             geometry: emitter.geometry.clone(),

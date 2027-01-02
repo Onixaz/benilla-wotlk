@@ -36,8 +36,8 @@ use bevy::prelude::*;
 
 use benilla_formats::{SoundKitCatalog, VocalUiSoundCatalog, VOCAL_UI_LINES};
 
-use crate::net::{ObjectStore, SelfPlayer};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::{ObjectStore, SelfPlayer};
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{self, Bus, KitRef, PlayExtras, SoundCategory, SoundKits};

@@ -468,6 +468,12 @@ pub struct EffectDrawSpec {
 }
 
 impl EffectQuads {
+    /// Withdraws this frame's draws whose producer `gone` names, as for a frame scene's model that
+    /// left its frame's walk after its effects stepped this frame; their vertices stay unread.
+    pub fn retract(&mut self, gone: impl Fn(Entity) -> bool) {
+        self.draws.retain(|d| !gone(d.main_entity));
+    }
+
     /// Open a draw: remember where its vertices start.
     pub fn begin(&self) -> u32 {
         self.verts.len() as u32

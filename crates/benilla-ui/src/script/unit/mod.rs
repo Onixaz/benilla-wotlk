@@ -68,6 +68,14 @@ pub struct ComboBanks {
     pub pet_guid: u64,
 }
 
+/// What the unit tooltip reads off an unheld group member's record (`0x513c30`) beside the
+/// [`UnitState`] legs the getters share.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UnheldMember {
+    /// The `AreaTable.dbc` name of the record's zone; `None` where the id names no row.
+    pub zone: Option<String>,
+}
+
 /// One unit as the `Unit*` bindings read it at the call, built by the lent view from the live
 /// object (or pushed by a fixture); plain data, with no mlua handles or ECS types.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -80,6 +88,8 @@ pub struct UnitState {
     /// is the server's, which drops out-of-range objects. Not [`Self::exists`]: an out-of-range
     /// party member exists without an object.
     pub has_object: bool,
+    /// Set for a party or raid member the client holds no object for, off their group record.
+    pub unheld_member: Option<UnheldMember>,
     /// `UnitIsTapped`: `UNIT_DYNAMIC_FLAGS` (field 143) bit `0x4`, someone holds the kill credit.
     /// Set only from a live descriptor, which supplies the reference's object-presence check.
     pub tapped: bool,
@@ -126,8 +136,8 @@ pub struct UnitState {
     pub controlling: bool,
     /// `UnitIsGhost`: `PLAYER_FLAGS` bit `0x10`, so players only.
     pub ghost: bool,
-    /// The reaction toward the player on `UnitReaction`'s scale, 1 hated to 7 revered, which
-    /// Exalted reads too, 0 unknown (nil). Fed for the tokens naming another unit; `"player"` and
+    /// The reaction toward the player on `UnitReaction`'s scale, 1 hated to 8 exalted, 0 unknown
+    /// (nil). Fed for the tokens naming another unit; `"player"` and
     /// `"pet"` stay 0.
     pub reaction: u8,
     /// The player's reaction toward the unit, `UnitReaction("player", unit)` on the same scale:
@@ -399,18 +409,9 @@ impl super::UiScript {
         }
     }
 
-    /// Whether `token`'s snapshot is `state` now (`None`: none held): what a feed diffs a push
-    /// against, whoever wrote the snapshot last.
-    pub fn holds_unit(&self, token: &str, state: Option<&UnitState>) -> bool {
-        self.model_ref()
-            .units_by_lower
-            .get(&token.to_ascii_lowercase())
-            == state
-    }
-
     /// Push, or clear with `None`, a fixture's unit by guid, read where no view holds units: a
     /// token with a hop that no push names (`"party1target"`) resolves through [`UnitGuids`] to a
-    /// guid and reads that guid's entry; the guids to cover are [`Self::chain_end_guids`].
+    /// guid and reads that guid's entry.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn set_unit_by_guid(&mut self, guid: u64, state: Option<UnitState>) {
         let mut model = self.model_mut();
@@ -422,13 +423,6 @@ impl super::UiScript {
                 model.units_by_guid.remove(&guid);
             }
         }
-    }
-
-    /// The guids a fixture's chains end on, each once ([`Self::set_unit_guids`]); the game's are
-    /// walked by the app.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn chain_end_guids(&self) -> Vec<u64> {
-        self.model_ref().tokens().fixture_chain_ends()
     }
 
     /// Push the player's copper (`PLAYER_FIELD_COINAGE`), read by `GetMoney`.
@@ -454,15 +448,6 @@ impl super::UiScript {
         model.rest_state = state;
         model.rest_pool = pool;
         model.resting = resting;
-    }
-
-    /// Push `PLAYER_FLAGS` bits 12 (`PartialPlayTime`) and 13 (`NoPlayTime`) together, as
-    /// `PlayerFrame.lua:244` tests them in one if/elseif.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn set_play_time(&mut self, partial: bool, none: bool) {
-        let mut model = self.model_mut();
-        model.partial_play_time = partial;
-        model.no_play_time = none;
     }
 
     /// Push `PLAYER_FLAGS` bit 25 (`0x2000000`), the no-XP flag `IsXPUserDisabled()` reads.
@@ -540,6 +525,28 @@ fn pick_unit_token(a: &Option<String>, b: &Option<String>) -> Option<String> {
         (Some(x), _) if !x.eq_ignore_ascii_case("player") => Some(x.clone()),
         (_, Some(y)) => Some(y.clone()),
         (x, _) => x.clone(),
+    }
+}
+
+/// `UnitCanAttack` and `UnitCanAssist`: `a` asked about `b` at the call. Where no view serves
+/// units, the held flag of the token that is not `"player"` stands in, whichever way round.
+fn pair_can(
+    lua: &Lua,
+    a: &Option<String>,
+    b: &Option<String>,
+    assist: bool,
+) -> mlua::Result<mlua::Value> {
+    let guid = |t: &Option<String>| with_unit(lua, t, 0, |u| u.guid);
+    let (actor, target) = (guid(a)?, guid(b)?);
+    match super::read_live(|l| l.unit_pair_can(actor, target, assist)).flatten() {
+        Some(can) => Ok(super::binding_abi::flag(can)),
+        None => unit_predicate(lua, &pick_unit_token(a, b), |u| {
+            if assist {
+                u.can_assist
+            } else {
+                u.can_attack
+            }
+        }),
     }
 }
 

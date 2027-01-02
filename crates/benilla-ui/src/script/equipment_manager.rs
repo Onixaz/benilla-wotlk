@@ -8,6 +8,7 @@
 //! 8..15 and the 1-based slot below.
 
 use crate::script::binding_abi::NumArg;
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Table, Value};
 
 use super::container::ContainerSlot;
@@ -477,13 +478,8 @@ fn set_by_name_arg(
     usage: &'static str,
 ) -> mlua::Result<Option<EquipmentSetView>> {
     let name = super::binding_abi::string_arg(lua, v, usage)?;
-    let model = read(lua);
+    let model = model_ref_of(lua);
     Ok(model.equipment_manager.by_name(&name).cloned())
-}
-
-fn read(lua: &Lua) -> mlua::AppDataRef<'_, super::ModelCell> {
-    lua.app_data_ref::<super::ModelCell>()
-        .expect("model app_data")
 }
 
 /// The result table: the caller's second argument when it is a table, else a new one.
@@ -497,7 +493,7 @@ fn result_table(lua: &Lua, v: Option<&Value>) -> mlua::Result<Table> {
 /// The set equip (`0x5ae660`), an action button's use of a set slot: the stock
 /// `EquipmentManager.lua` hears `WEAR_EQUIPMENT_SET` and swaps.
 pub(crate) fn wear_set(lua: &Lua, id: u32) {
-    let name = read(lua)
+    let name = model_ref_of(lua)
         .equipment_manager
         .by_id(id)
         .map(|s| s.name.clone());
@@ -520,7 +516,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SaveEquipmentSet",
         lua.create_function(|lua, (name, icon): (Value, Value)| {
             const USAGE: &str = "Usage: SaveEquipmentSet(\"setName\", iconIndex)";
-            if !read(lua).equipment_manager.loaded {
+            if !model_ref_of(lua).equipment_manager.loaded {
                 return Ok(());
             }
             let name = super::binding_abi::string_arg(lua, name, USAGE)?;
@@ -607,7 +603,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let new = scrub_name(&new)
                 .ok_or_else(|| mlua::Error::runtime("Invalid string for setName"))?;
             let found = {
-                let model = read(lua);
+                let model = model_ref_of(lua);
                 let mgr = &model.equipment_manager;
                 if mgr.by_name(&new).is_some() {
                     None
@@ -654,7 +650,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 slot,
                 "Usage: EquipmentManagerIsSlotIgnoredForSave(slot)",
             )?;
-            Ok(read(lua).equipment_manager.ignored[slot])
+            Ok(model_ref_of(lua).equipment_manager.ignored[slot])
         })?,
     )?;
     g.set(
@@ -668,9 +664,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetNumEquipmentSets() (`0x5af0d0`).
     g.set(
         "GetNumEquipmentSets",
-        lua.create_function(
-            |lua, _: MultiValue| Ok(read(lua).equipment_manager.sets.len() as f64),
-        )?,
+        lua.create_function(|lua, _: MultiValue| {
+            Ok(model_ref_of(lua).equipment_manager.sets.len() as f64)
+        })?,
     )?;
 
     // GetEquipmentSetInfo(index) (`0x5af120`): name, the icon's full path and the id; an index
@@ -683,7 +679,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if i >= MAX_EQUIPMENT_SETS {
                 return Err(mlua::Error::runtime("Usage: GetEquipmentSetInfo(setIndex)"));
             }
-            let set = read(lua).equipment_manager.sets.get(i).cloned();
+            let set = model_ref_of(lua).equipment_manager.sets.get(i).cloned();
             let Some(set) = set else {
                 return Ok(MultiValue::new());
             };
@@ -730,7 +726,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(Value::Nil);
             };
             let t = result_table(lua, into.as_ref())?;
-            let model = read(lua);
+            let model = model_ref_of(lua);
             for (slot, &guid) in set.items.iter().enumerate() {
                 let v = match guid {
                     0 => 0,
@@ -759,7 +755,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(Value::Nil);
             };
             let t = result_table(lua, into.as_ref())?;
-            let model = read(lua);
+            let model = model_ref_of(lua);
             for (slot, &guid) in set.items.iter().enumerate() {
                 let v = match guid {
                     0 => 0,
@@ -781,7 +777,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 name,
                 "Usage: EquipmentSetContainsLockedItems(\"setName\")",
             )?;
-            let locked = set.is_some_and(|s| contains_locked(&read(lua), &s));
+            let locked = set.is_some_and(|s| contains_locked(&model_ref_of(lua), &s));
             Ok(if locked {
                 Value::Boolean(true)
             } else {
@@ -809,7 +805,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 super::binding_abi::ftol_arg(lua, index, "Usage: PickupEquipmentSet(setIndex)")?;
             let set = usize::try_from(i.wrapping_sub(1))
                 .ok()
-                .and_then(|i| read(lua).equipment_manager.sets.get(i).cloned());
+                .and_then(|i| model_ref_of(lua).equipment_manager.sets.get(i).cloned());
             if let Some(set) = set {
                 pickup(lua, &set);
             }
@@ -954,7 +950,8 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
 
     // GetInventoryItemsForSlot(slot [, table]) (`0x5e95c0`): every held item that fits the
     // 1-based slot, location → entry: the equipment, the backpack and bags, and with a banker the
-    // bank. A number outside 1..19 answers nothing; a slot name is its last
+    // bank. A number outside 1..19 (after the chop to 32 bits, so 2^32 + 1 is slot 1) answers
+    // nothing; a slot name is its last
     // `PaperDollItemFrame.dbc` row's number less one, unbounded, where 12340 keeps the number and
     // lists the slot after (`0x5e967f`, docs/DEVIATIONS.md); row 0 is refused (`0x5e9696`).
     g.set(
@@ -966,15 +963,17 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
             const USAGE: &str = "Usage: GetInventoryItemsForSlot(slot [, returnTable])";
             let slot0 = match (lua.coerce_number(slot.clone())?, &slot) {
                 (Some(n), _) => {
-                    let slot0 = (n - 1.0) as i64;
-                    if !(0..EQUIPMENT_SET_SLOTS as i64).contains(&slot0) {
+                    // 1.0 taken off as a double, then the inline chop's low dword, unsigned
+                    // against 0x12 (`0x5e95e8`, `0x5e9603`, `0x5e9609`).
+                    let slot0 = super::binding_abi::chop(n - 1.0) as u32;
+                    if slot0 >= EQUIPMENT_SET_SLOTS as u32 {
                         return Ok(Value::Nil);
                     }
-                    slot0
+                    i64::from(slot0)
                 }
                 (None, Value::String(s)) => {
                     let name = s.to_string_lossy();
-                    match super::char_stats::last_slot_id_by_name(&read(lua), &name) {
+                    match super::char_stats::last_slot_id_by_name(&model_ref_of(lua), &name) {
                         Some(id) if id != 0 => id - 1,
                         _ => return Err(mlua::Error::runtime(USAGE)),
                     }
@@ -982,19 +981,32 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
                 _ => return Err(mlua::Error::runtime(USAGE)),
             };
             let t = result_table(lua, into.as_ref())?;
-            // A row number no slot answers to fits nothing.
-            let fits = u8::try_from(slot0 + 1).unwrap_or(u8::MAX);
-            let model = read(lua);
-            let usable = |item_id: u32| super::item_stats::item_usable_by_id(&model, item_id);
+            let fits = i32::try_from(slot0).unwrap_or(i32::MAX);
+            let model = model_ref_of(lua);
+            let usable = |item_id: u32| {
+                super::item_stats::item_record(&model, item_id).is_some_and(|v| {
+                    super::item_slot::can_equip_in_slot(
+                        &v,
+                        u32::try_from(fits).unwrap_or(u32::MAX),
+                        &super::item_stats::player_req(),
+                    )
+                })
+            };
             for s in 0..EQUIPMENT_SET_SLOTS {
                 if let Some(v) = equipped(&model, s) {
-                    if v.item_id != 0 && v.equip_slots.contains(&fits) && usable(v.item_id) {
+                    if v.item_id != 0
+                        && super::item_slot::item_can_go_in_slot(v.equip, fits)
+                        && usable(v.item_id)
+                    {
                         t.set(ItemPlace::Player(s as i64).location(), v.item_id)?;
                     }
                 }
             }
             for (place, _, c) in held_items(&model) {
-                if c.item_id != 0 && c.equip_slots.contains(&fits) && usable(c.item_id) {
+                if c.item_id != 0
+                    && super::item_slot::item_can_go_in_slot(c.equip, fits)
+                    && usable(c.item_id)
+                {
                     t.set(place.location(), c.item_id)?;
                 }
             }
@@ -1006,7 +1018,7 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
 
 /// A container slot's field, `None` for an empty slot or unknown bag.
 fn container_slot<T>(lua: &Lua, bag: i64, slot: u32, f: impl Fn(&ContainerSlot) -> T) -> Option<T> {
-    let model = read(lua);
+    let model = model_ref_of(lua);
     super::container::index_slot(&model, bag, slot)
         .filter(|s| s.item_id != 0 || s.guid != 0)
         .map(|s| f(&s))
@@ -1040,14 +1052,14 @@ pub(crate) fn install_tooltip_method(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     super::tooltip::display_name(lua, h)
                 )));
             };
-            let set = read(lua).equipment_manager.by_name(&name).cloned();
+            let set = model_ref_of(lua).equipment_manager.by_name(&name).cloned();
             let Some(set) = set else {
                 return Ok(());
             };
             super::tooltip::clear_content(&mut super::model_mut_of(lua), h);
             super::tooltip::fire_cleared(lua, h);
             let (equipped_n, bagged, ignored, missing) = {
-                let model = read(lua);
+                let model = model_ref_of(lua);
                 let held = held_items(&model);
                 let (mut e, mut b, mut i, mut missing) = (0, 0, 0, Vec::new());
                 for (slot, &guid) in set.items.iter().enumerate() {
@@ -1070,10 +1082,7 @@ pub(crate) fn install_tooltip_method(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     .map(|t| t.replacen("%d", &n.to_string(), 1))
                     .unwrap_or_default()
             };
-            const GOLD: [f32; 4] = super::tooltip::DEFAULT_TEXT_GOLD;
-            const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-            const RED: [f32; 4] = [1.0, 32.0 / 255.0, 32.0 / 255.0, 1.0];
-            const GRAY: [f32; 4] = [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0];
+            use super::palette::{GOLD, GRAY, RED, WHITE};
             let count = text(
                 "ITEMS_VARIABLE_QUANTITY",
                 equipped_n + bagged + missing.len(),
@@ -1144,7 +1153,7 @@ mod tests {
             guid,
             item_id,
             icon: Some(format!("Interface\\Icons\\Item{item_id}")),
-            equip_slots: vec![fits],
+            equip: fits_facts(fits),
             ..Default::default()
         }
     }
@@ -1153,9 +1162,19 @@ mod tests {
         ContainerSlot {
             guid,
             item_id,
-            equip_slots: vec![fits],
+            equip: fits_facts(fits),
             gems: [40001, 0, 40003],
             ..Default::default()
+        }
+    }
+
+    /// Test fixtures' `fits` live id as equip facts: slot 16 is a one-handed sword, else the
+    /// named inventory type.
+    fn fits_facts(fits: u8) -> crate::script::EquipFacts {
+        if fits == 16 {
+            crate::script::EquipFacts::new(2, 7, 13, 0)
+        } else {
+            crate::script::EquipFacts::inventory(u32::from(fits))
         }
     }
 
@@ -1174,6 +1193,24 @@ mod tests {
                 ..Default::default()
             }),
         );
+        s.set_player_req_state(crate::script::PlayerReqState {
+            level: 60,
+            class_id: 1,
+            race_id: 1,
+            ..Default::default()
+        });
+        let template = |class, subclass, inventory_type| crate::script::ItemTemplateView {
+            class,
+            subclass,
+            inventory_type,
+            allowable_class: -1,
+            allowable_race: -1,
+            ..Default::default()
+        };
+        s.set_item_template(100, template(4, 0, 1));
+        for id in [200, 201, 202] {
+            s.set_item_template(id, template(2, 7, 13));
+        }
         let mut inv: crate::script::InventorySlots = Default::default();
         inv[1] = Some(slot(HELM, 100, 1));
         inv[16] = Some(slot(SWORD, 200, 16));
@@ -1426,6 +1463,281 @@ mod tests {
         );
     }
 
+    /// `GetInventoryItemsForSlot(17)` asks the slot check at the call (`0x5e95c0` -> `0x7082b0`):
+    /// a two-hander in the backpack lists for the off hand only while a bypass spell is known,
+    /// and the item-usable gate agrees with the item.
+    #[test]
+    fn the_flyout_lists_a_two_hander_in_the_off_hand_only_with_the_spell() {
+        use crate::script::{EquipBypass, EquipFacts, ItemTemplateView, PlayerReqState};
+        let two_hand = EquipFacts::new(2, 8, 17, 0);
+        let mut s = UiScript::new().unwrap();
+        s.set_inventory_slots(Default::default());
+        s.set_container(
+            0,
+            Some(ContainerState {
+                num_slots: 16,
+                slots: [(
+                    1,
+                    ContainerSlot {
+                        guid: SPARE,
+                        item_id: 300,
+                        equip: two_hand,
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }),
+        );
+        s.set_item_template(
+            300,
+            ItemTemplateView {
+                class: 2,
+                subclass: 8,
+                inventory_type: 17,
+                allowable_class: -1,
+                allowable_race: -1,
+                ..Default::default()
+            },
+        );
+        let listed = |s: &UiScript| -> Vec<i64> {
+            s.eval::<String>(
+                r#"local t = GetInventoryItemsForSlot(17)
+                   local out = {}
+                   for _, id in pairs(t) do out[#out + 1] = tostring(id) end
+                   table.sort(out)
+                   return table.concat(out, ",")"#,
+            )
+            .unwrap()
+            .split(',')
+            .filter_map(|v| v.parse().ok())
+            .collect()
+        };
+        let req = |s: &mut UiScript, spells: Vec<EquipBypass>| {
+            s.set_player_req_state(PlayerReqState {
+                level: 60,
+                class_id: 1,
+                race_id: 1,
+                equip_bypasses: spells,
+                ..Default::default()
+            });
+        };
+        req(&mut s, vec![]);
+        assert!(listed(&s).is_empty(), "without the spell: not offered");
+        req(
+            &mut s,
+            vec![EquipBypass {
+                item_class: 2,
+                subclass_mask: 0xa1b3,
+                inventory_type_mask: (1 << 21) | (1 << 22),
+            }],
+        );
+        assert_eq!(listed(&s), vec![300], "with the spell: offered");
+        req(&mut s, vec![]);
+        assert!(listed(&s).is_empty(), "unlearned again: not offered");
+        req(
+            &mut s,
+            vec![EquipBypass {
+                item_class: 2,
+                subclass_mask: 0xa1b3,
+                inventory_type_mask: (1 << 21) | (1 << 22),
+            }],
+        );
+        s.model_mut().item_templates.remove(&300);
+        assert!(
+            listed(&s).is_empty(),
+            "a record not cached refuses at the equip check (`0x5e95a2`)"
+        );
+    }
+
+    /// `0x5e9250`'s off-hand leg: types 13 and 22 need a dual-wield spell in the off-hand slot
+    /// alone (`0x5e92b9`-`0x5e92d5`), and the item is listed for the main hand without it.
+    #[test]
+    fn the_flyout_lists_one_and_off_hand_weapons_for_the_off_hand_only_with_dual_wield() {
+        use crate::script::{EquipFacts, ItemTemplateView, PlayerReqState};
+        let mut s = UiScript::new().unwrap();
+        s.set_inventory_slots(Default::default());
+        s.set_container(
+            0,
+            Some(ContainerState {
+                num_slots: 16,
+                slots: [
+                    (
+                        1,
+                        ContainerSlot {
+                            guid: 0x1001,
+                            item_id: 300,
+                            equip: EquipFacts::new(2, 7, 13, 0),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        ContainerSlot {
+                            guid: 0x1002,
+                            item_id: 301,
+                            equip: EquipFacts::new(2, 7, 22, 0),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into(),
+                ..Default::default()
+            }),
+        );
+        for (id, inv) in [(300u32, 13u32), (301, 22)] {
+            s.set_item_template(
+                id,
+                ItemTemplateView {
+                    class: 2,
+                    subclass: 7,
+                    inventory_type: inv,
+                    allowable_class: -1,
+                    allowable_race: -1,
+                    ..Default::default()
+                },
+            );
+        }
+        let listed = |s: &UiScript, slot: u32| -> Vec<i64> {
+            s.eval::<String>(&format!(
+                "local t = GetInventoryItemsForSlot({slot}) local out = {{}} \
+                 for _, id in pairs(t) do out[#out + 1] = tostring(id) end \
+                 table.sort(out) return table.concat(out, ',')"
+            ))
+            .unwrap()
+            .split(',')
+            .filter_map(|v| v.parse().ok())
+            .collect()
+        };
+        let req = |s: &mut UiScript, dual: bool| {
+            s.set_player_req_state(PlayerReqState {
+                level: 60,
+                class_id: 1,
+                race_id: 1,
+                can_dual_wield: dual,
+                ..Default::default()
+            });
+        };
+        req(&mut s, false);
+        assert_eq!(
+            listed(&s, 16),
+            vec![300],
+            "the one-hander's main hand needs no spell; the off-hand weapon's needs its bypass"
+        );
+        assert!(
+            listed(&s, 17).is_empty(),
+            "the off hand needs Dual Wield for both types"
+        );
+        req(&mut s, true);
+        assert_eq!(listed(&s, 17), vec![300, 301], "with Dual Wield");
+    }
+
+    /// `0x5e9250` has no required-skill, spell, honor-rank or city-rank leg (`0x5e9250` ends at
+    /// `0x5e956b`); the level, proficiency and reputation legs it does read still refuse.
+    #[test]
+    fn the_flyout_ignores_required_skill_spell_and_rank_legs() {
+        use crate::script::{EquipFacts, ItemTemplateView, PlayerReqState};
+        let mut s = UiScript::new().unwrap();
+        s.set_inventory_slots(Default::default());
+        s.set_container(
+            0,
+            Some(ContainerState {
+                num_slots: 16,
+                slots: [(
+                    1,
+                    ContainerSlot {
+                        guid: 0x1003,
+                        item_id: 300,
+                        equip: EquipFacts::new(2, 7, 13, 0),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }),
+        );
+        let template = ItemTemplateView {
+            class: 2,
+            subclass: 7,
+            inventory_type: 13,
+            allowable_class: -1,
+            allowable_race: -1,
+            required_level: 0,
+            required_skill: 197,
+            required_skill_rank: 300,
+            required_spell: 1234,
+            required_honor_rank: 5,
+            required_city_rank: 3,
+            ..Default::default()
+        };
+        s.set_item_template(300, template.clone());
+        s.set_player_req_state(PlayerReqState {
+            level: 60,
+            class_id: 1,
+            race_id: 1,
+            ..Default::default()
+        });
+        let listed = |s: &UiScript| -> Vec<i64> {
+            s.eval::<String>(
+                "local t = GetInventoryItemsForSlot(16) local out = {} \
+                 for _, id in pairs(t) do out[#out + 1] = tostring(id) end \
+                 table.sort(out) return table.concat(out, ',')",
+            )
+            .unwrap()
+            .split(',')
+            .filter_map(|v| v.parse().ok())
+            .collect()
+        };
+        assert_eq!(
+            listed(&s),
+            vec![300],
+            "the four unused legs do not hide the item"
+        );
+        let mut higher = template.clone();
+        higher.required_level = 61;
+        s.set_item_template(301, higher);
+        s.set_container(
+            0,
+            Some(ContainerState {
+                num_slots: 16,
+                slots: [(
+                    1,
+                    ContainerSlot {
+                        guid: 0x1004,
+                        item_id: 301,
+                        equip: EquipFacts::new(2, 7, 13, 0),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }),
+        );
+        assert!(listed(&s).is_empty(), "the level leg refuses");
+        let mut rep = template;
+        rep.required_rep_faction = 72;
+        rep.required_rep_rank = 5;
+        s.set_item_template(302, rep);
+        s.set_container(
+            0,
+            Some(ContainerState {
+                num_slots: 16,
+                slots: [(
+                    1,
+                    ContainerSlot {
+                        guid: 0x1005,
+                        item_id: 302,
+                        equip: EquipFacts::new(2, 7, 13, 0),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }),
+        );
+        assert!(listed(&s).is_empty(), "the reputation leg refuses");
+    }
+
     /// The flyout's list: every held item fitting the slot, by location; the ids and gems verbs
     /// read the slots.
     #[test]
@@ -1462,6 +1774,33 @@ mod tests {
         )
         .unwrap();
         assert!(s.run("GetInventoryItemsForSlot({})").is_err());
+    }
+
+    /// `GetInventoryItemsForSlot` takes 1.0 off its number as a double, then keeps the chop's low
+    /// dword, unsigned against 0x12 (`0x5e95e8`, `0x5e9603`): 2^32 + 16 is slot 16, and 2^63 and
+    /// NaN, whose chop is 0 after the subtraction, are slot 1. A 64-bit truncation answered
+    /// nothing for 2^32 + 16 and 2^63.
+    #[test]
+    fn the_flyout_slot_takes_12340s_chop() {
+        let s = script();
+        s.run(
+            r#"
+            local function count(t) local n = 0 for _ in pairs(t) do n = n + 1 end return n end
+            local function at(slot) return loadstring("return GetInventoryItemsForSlot(" .. slot .. ")")() end
+            for _, slot in ipairs({ "16", "16.9", "'0x10'", "2 ^ 32 + 16", "-2 ^ 32 + 16" }) do
+                local t = at(slot)
+                assert(t and count(t) == 2 and t[0x100010] == 200, slot)
+            end
+            for _, slot in ipairs({ "1", "0.5", "0 / 0", "2 ^ 63", "2 ^ 32 + 1" }) do
+                local t = at(slot)
+                assert(t and t[0x100010] == nil, slot .. " is the head slot")
+            end
+            for _, slot in ipairs({ "0", "20", "-2 ^ 31", "2 ^ 31 + 1", "2 ^ 32" }) do
+                assert(at(slot) == nil, slot)
+            end
+            "#,
+        )
+        .unwrap();
     }
 
     /// `GameTooltip:SetEquipmentSet`: the name and count, then equipped, in bags, ignored and a

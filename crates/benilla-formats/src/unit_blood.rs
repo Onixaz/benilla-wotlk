@@ -43,6 +43,23 @@ struct BloodRow {
 }
 
 impl BloodCatalog {
+    /// A catalog of `UnitBloodLevels` and `UnitBlood` rows, in file order.
+    pub fn from_rows(
+        levels: impl IntoIterator<Item = (u32, [u32; 3])>,
+        rows: impl IntoIterator<Item = (u32, [u32; 4])>,
+    ) -> Self {
+        let levels: Vec<_> = levels.into_iter().collect();
+        let row = |(id, effects)| {
+            let splats = Vec::new();
+            (id, BloodRow { effects, splats })
+        };
+        Self {
+            default_level: levels.first().map(|&(id, _)| id),
+            levels: levels.into_iter().collect(),
+            rows: rows.into_iter().map(row).collect(),
+        }
+    }
+
     /// The victim's `UnitBloodLevels` key by the reference's three tiers (which stores the row at
     /// `[unit+0xb48]`): `CreatureDisplayInfo.BloodLevel`, else `CreatureModelData.BloodID`, else
     /// `UnitBloodLevels`' first file row, the red one. A tier misses on `< 0`, on `> maxId` or on

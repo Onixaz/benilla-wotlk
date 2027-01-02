@@ -2,8 +2,10 @@
 //! by its fire time, taken at that time inside the frame's update (`0x6f09f0`), which moves the
 //! body between statuses as the flags say and blends it toward the next.
 
-use crate::creature_anim::move_event::{flushed_relay_repicks, queued_relay_repicks, Repicks};
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_event::{
+    flushed_relay_repicks, queued_relay_repicks, Repicks,
+};
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_movement::blend::{Status, RELAYED};
 use benilla_movement::block::MoveBlock;
@@ -14,18 +16,18 @@ use benilla_movement::math::{Matrix, Vec2 as MVec2, Vec3 as MVec3};
 use benilla_movement::query::Mover;
 use benilla_movement::resolve::{Executed, Resolve, StepEvents, Unit};
 use benilla_movement::world::FacetSource;
-use benilla_protocol::{JumpInfo, RelayVerb};
+use benilla_protocol::{JumpInfo, RelayVerb, SplineMode};
 use bevy::prelude::*;
 use bevy::time::Real;
 use std::collections::VecDeque;
 
-use crate::creature_anim::{move_flags, FallStart};
 use crate::player::{GRAVITY, TERMINAL_VELOCITY};
+use crate::units::creature_anim::{move_flags, FallStart};
 
-use super::super::{ActiveMover, UnitSpeeds};
-use super::body::hover_keeps_listed;
+use super::body::{hover_keeps_listed, spline_verb, UnitBody};
 use super::relay::{PendingMove, RelayChain, RelayMove};
 use super::{yaw_of, MoveEventCue, Spline};
+use benilla_session::net::{ActiveMover, UnitSpeeds};
 
 /// Another player's movement state as the animation reads it, mirrored from its [`RemoteBody`]
 /// after each frame's update; the WoW-space pose the `Transform` is derived from.
@@ -46,7 +48,7 @@ pub(crate) struct RemoteMotion {
     /// Yd/s, +Z up, while falling; `0` otherwise.
     pub(crate) vertical_velocity: f32,
     /// What its block says of the air; `None` before its first update.
-    pub(crate) air: Option<crate::creature_anim::AirState>,
+    pub(crate) air: Option<crate::units::creature_anim::AirState>,
     /// The fall's `(cos, sin) * xyspeed`; `[0; 2]` otherwise.
     pub(crate) jump_xy_vel: [f32; 2],
     /// The takeoff Z of the relayed arc, `None` if the mover entered view airborne.
@@ -116,7 +118,7 @@ impl RemoteMotion {
         } else {
             [0.0; 2]
         };
-        self.air = Some(crate::creature_anim::AirState::of(b));
+        self.air = Some(crate::units::creature_anim::AirState::of(b));
     }
 
     #[cfg(test)]
@@ -359,7 +361,7 @@ fn drop_transport(commands: &mut Commands, e: Entity, on: Option<u64>, cue: bool
     commands.queue(move |world: &mut World| {
         let on = on.and_then(|g| {
             world
-                .get_resource::<crate::net::GuidIndex>()?
+                .get_resource::<benilla_session::net::GuidIndex>()?
                 .0
                 .get(&g)
                 .copied()
@@ -557,7 +559,7 @@ pub(in crate::net) enum RelayOutcome {
     /// The unit's first packet, placed at once.
     Seed,
     /// A server-authored pose for our own mover, handed to the controller as a
-    /// [`crate::net::SelfMoveMessage`] at arrival. Deviation: the reference paces a self move
+    /// [`benilla_session::net::SelfMoveMessage`] at arrival. Deviation: the reference paces a self move
     /// through the same replay chain as a remote's, which would only delay a correction to our own
     /// pose.
     SelfMover,
@@ -638,7 +640,7 @@ fn trace_runaway(guid_hint: Entity, rm: &RemoteMotion, now_ms: f64, silent_s: u3
         rm.wow_pos[1] - rm.last_apply_pos[1],
     ];
     // Packets still landing means the server stopped relaying this unit; none means the socket.
-    let (pkts, age) = crate::net::io::inbound_census();
+    let (pkts, age) = benilla_session::net::io::inbound_census();
     let age = age.map_or_else(|| "never".to_string(), |ms| format!("{ms}ms"));
     benilla_assets::trace::line(
         "run",
@@ -658,7 +660,7 @@ const REMOTE_TRACE_MS: f64 = 500.0;
 
 /// The body tilt the swim-pitch render law presents for this mover, traced beside the pitch.
 fn rendered_pitch(rm: &RemoteMotion) -> f32 {
-    let (_, x, _) = crate::creature_anim::swim_body_rotation(0.0, rm.flags, rm.pitch)
+    let (_, x, _) = crate::units::creature_anim::swim_body_rotation(0.0, rm.flags, rm.pitch)
         .to_euler(bevy::math::EulerRot::YXZ);
     x
 }
@@ -696,17 +698,17 @@ pub(in crate::net) fn apply_move(
     rm: &mut RemoteMotion,
     now_ms: f64,
     commands: &mut Commands,
-    rider: Option<&crate::transport::TransportRider>,
+    rider: Option<&crate::game_world::transport::TransportRider>,
     ran: bool,
 ) {
-    use crate::creature_anim::move_flags::FALLING;
+    use crate::units::creature_anim::move_flags::FALLING;
     // A transport-local pose and seat (`0x9872c0`), re-anchored each frame by `compose_riders`; no
     // tail means off. A rider staying on its deck and seat keeps its tail, which its moving body
     // writes ([`move_remote_units`]).
     let ride = ev
         .transport
         .as_ref()
-        .map(|t| crate::transport::TransportRider {
+        .map(|t| crate::game_world::transport::TransportRider {
             transport_guid: t.guid,
             local_pos: [t.pos.x, t.pos.y, t.pos.z],
             local_orientation: t.orientation,
@@ -719,7 +721,7 @@ pub(in crate::net) fn apply_move(
         let (at, cue) = (ev.position, cues(ev, ran));
         commands.queue(move |world: &mut World| {
             let on = world
-                .get::<crate::transport::TransportRider>(e)
+                .get::<crate::game_world::transport::TransportRider>(e)
                 .map(|r| r.transport_guid);
             if ride.is_none() && on.is_none() {
                 return;
@@ -728,13 +730,13 @@ pub(in crate::net) fn apply_move(
             // nothing (`0x6ea378`, `0x6ea415`).
             let held = |g| {
                 world
-                    .get_resource::<crate::net::GuidIndex>()
+                    .get_resource::<benilla_session::net::GuidIndex>()
                     .is_none_or(|i| i.0.contains_key(&g))
             };
             if ride.is_some_and(|r| boards_unheld(on.unwrap_or(0), r.transport_guid, held)) {
                 let on = on.and_then(|g| {
                     world
-                        .get_resource::<crate::net::GuidIndex>()?
+                        .get_resource::<benilla_session::net::GuidIndex>()?
                         .0
                         .get(&g)
                         .copied()
@@ -742,7 +744,7 @@ pub(in crate::net) fn apply_move(
                 leave_transport(world, e, on, cue);
                 return;
             }
-            crate::vehicle::set_ride(world, e, ride, cue);
+            crate::units::vehicle::set_ride(world, e, ride, cue);
             // Off its transport it stands where the status puts it, written after (`0x6ea9f0`).
             if ride.is_none() {
                 place_body(world, e, at);
@@ -805,13 +807,13 @@ fn stand(world: &mut World, e: Entity) {
     };
     rm.mirror(&block, deck.as_ref());
     let own = wow_to_bevy(rm.wow_pos);
-    if let Some(mut r) = world.get_mut::<crate::transport::TransportRider>(e) {
+    if let Some(mut r) = world.get_mut::<crate::game_world::transport::TransportRider>(e) {
         ride_with(&mut r, &block);
     }
     let at = if block.transport == 0 || deck.is_some() {
         Some(own)
     } else {
-        crate::vehicle::world_frame(world, e).map(|(at, _)| at)
+        crate::units::vehicle::world_frame(world, e).map(|(at, _)| at)
     };
     if let (Some(at), Some(mut t)) = (at, world.get_mut::<Transform>(e)) {
         t.translation = at;
@@ -829,13 +831,13 @@ pub(crate) fn leave_transport(world: &mut World, e: Entity, on: Option<Entity>, 
         let t = world.get::<Transform>(on)?;
         world.get::<RemoteMotion>(e)?;
         let b = world.get::<RemoteBody>(e)?.block;
-        let ride = world.get::<crate::transport::TransportRider>(e)?;
+        let ride = world.get::<crate::game_world::transport::TransportRider>(e)?;
         let (_, m, yaw) = deck_frame(b.transport, t);
         let at = benilla_movement::matrix::transform(b.position, &m);
         (b.transport == ride.transport_guid)
             .then_some((wow_to_bevy([at.x, at.y, at.z]), yaw + b.facing))
     });
-    crate::vehicle::set_ride(world, e, None, cue);
+    crate::units::vehicle::set_ride(world, e, None, cue);
     let (Some((at, yaw)), Some(mut b)) = (left, world.get_mut::<RemoteBody>(e)) else {
         return;
     };
@@ -849,7 +851,7 @@ pub(crate) fn leave_transport(world: &mut World, e: Entity, on: Option<Entity>, 
 }
 
 /// The rider tail of a body on that transport: its place and facing there.
-fn ride_with(r: &mut crate::transport::TransportRider, b: &MoveBlock) {
+fn ride_with(r: &mut crate::game_world::transport::TransportRider, b: &MoveBlock) {
     if r.transport_guid == b.transport {
         r.local_pos = [b.position.x, b.position.y, b.position.z];
         r.local_orientation = b.facing;
@@ -891,17 +893,85 @@ pub(crate) fn flush_relay(world: &mut World, e: Entity, mut cue: bool) -> bool {
     cue
 }
 
+/// `SMSG_SPLINE_MOVE_*` on a relayed unit (`0x740ba0`): its queue flushes (`0x740bb4`), then the
+/// mode's verb runs on the block its relays move. What it re-picks, or `None` with no relay state.
+pub(crate) fn relayed_spline_mode(
+    world: &mut World,
+    e: Entity,
+    mode: SplineMode,
+    apply: bool,
+) -> Option<Repicks> {
+    world.get::<RemoteMotion>(e)?;
+    world.get::<RemoteBody>(e)?;
+    // `0x740ba8`: no seat cue.
+    flush_relay(world, e, false);
+    let told = world
+        .run_system_cached_with(relayed_mode_verb, (e, mode, apply))
+        .ok()??;
+    // One on a path is where that has it.
+    if world.get::<Spline>(e).is_none() {
+        stand(world, e);
+    }
+    Some(told)
+}
+
+/// A relayed unit's standing word goes to its kept one as we take it over: the mover setter leaves
+/// the unit's one word as its relays and `SMSG_SPLINE_MOVE_*` left it (`0x729010`).
+pub(crate) fn keep_relayed_word(world: &mut World, e: Entity) {
+    let Some(rm) = world.get::<RemoteMotion>(e) else {
+        return;
+    };
+    let standing = super::standing_bits(rm.flags);
+    let mut word = world
+        .get::<super::UnitMoveModes>(e)
+        .copied()
+        .unwrap_or_default();
+    word.0 |= standing;
+    world.entity_mut(e).insert(word);
+}
+
+/// [`spline_verb`] on a relayed body, whose block is the unit's one word.
+fn relayed_mode_verb(
+    In((e, mode, apply)): In<(Entity, SplineMode, bool)>,
+    facets: benilla_world::terrain_stream::WorldFacets,
+    mut units: Query<(
+        &mut RemoteMotion,
+        &mut RemoteBody,
+        Option<&mut super::UnitMoveModes>,
+    )>,
+) -> Option<Repicks> {
+    let (mut rm, mut body, modes) = units.get_mut(e).ok()?;
+    let mut unit = UnitBody {
+        block: body.block,
+        lists: std::mem::take(&mut body.lists),
+        listed: body.listed,
+        ..Default::default()
+    };
+    let before = unit.block.flags;
+    spline_verb(&mut unit, mode, apply, &mut facets.source());
+    // A unit on a path is not stood from its block, so the bits the verb changed go over here.
+    let changed = before ^ unit.block.flags;
+    rm.flags = rm.flags.difference(MoveFlags::from_bits(changed))
+        | MoveFlags::from_bits(unit.block.flags & changed);
+    (body.block, body.lists, body.listed) = (unit.block, unit.lists, unit.listed);
+    // A copy in the kept word would outlive the block's.
+    if let Some(mut word) = modes {
+        word.set(mode, false);
+    }
+    Some(unit.repick)
+}
+
 /// The head of `e`'s queue written (`0x6ed0f0`): whether it teleports, or `None` with none queued.
 #[allow(clippy::type_complexity)]
 fn flush_status(
     In((e, cue)): In<(Entity, bool)>,
     time: Res<Time<Real>>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     mut commands: Commands,
     mut units: Query<(
         &mut RemoteMotion,
         &mut RemoteBody,
-        Option<&crate::transport::TransportRider>,
+        Option<&crate::game_world::transport::TransportRider>,
         &mut MoveEventCue,
         Option<&mut UnitSpeeds>,
     )>,
@@ -950,16 +1020,16 @@ pub(in crate::net) type Deck = (u64, Matrix, f32);
 /// The transport `guid` as a frame to move in (`0x74b4c0`).
 fn deck_frame(guid: u64, t: &Transform) -> Deck {
     let m = crate::player::deck_matrix(t);
-    (guid, m, m.rows[0][1].atan2(m.rows[0][0]))
+    (guid, m, crate::player::matrix_yaw(&m))
 }
 
 /// The deck `guid`, streamed.
 fn deck_of(world: &World, guid: u64) -> Option<Deck> {
     let &e = world
-        .get_resource::<crate::net::GuidIndex>()?
+        .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
-    world.get::<crate::transport::Transport>(e)?;
+    world.get::<crate::game_world::transport::Transport>(e)?;
     Some(deck_frame(guid, world.get::<Transform>(e)?))
 }
 
@@ -1080,7 +1150,7 @@ fn move_body(
         // `0x6ed907`-`0x6ed922`: then a moving body is listed, and a still one leaves the list
         // (`0x6eaf50`); the statuses queued behind it came later.
         *swim.listed = block.flags & KEEPS_LISTED != 0
-            || (*swim.listed && hover_keeps_listed(block, lists, world));
+            || (*swim.listed && hover_keeps_listed(block, lists, None, world));
         if boards {
             *refused = Some((p.mv, false));
         } else {
@@ -1122,7 +1192,7 @@ fn move_body(
     if walked
         && block.flags & KEEPS_LISTED == 0
         && pending.is_empty()
-        && !hover_keeps_listed(block, lists, world)
+        && !hover_keeps_listed(block, lists, None, world)
     {
         *swim.listed = false;
     }
@@ -1170,25 +1240,49 @@ fn decide_swim(
     point: &benilla_world::world_point::WorldPoint,
     facets: &benilla_world::terrain_stream::WorldFacets,
     modes: Option<&mut Mut<'_, super::UnitMoveModes>>,
+    dry: &mut Vec<crate::player::DryDecision>,
 ) -> Option<bool> {
     if super::spline::held_swim(b.flags, b.flags2).is_some() {
         return Some(false);
     }
     let was = b.flags & mf::SWIMMING != 0;
-    let swims = if b.transport != 0 {
-        false
-    } else {
-        let unit_flags = unit_flags?;
+    // The depth over the feet, `None` over no liquid, once the unit's room and the ground there
+    // are known; `Err` until then.
+    let depth = || {
         let at = [b.position.x, b.position.y, b.position.z];
         let claim = point.claim_at(benilla_world::world_point::Subject::Unit(e), at);
         if claim == benilla_world::liquid::LiquidClaim::Unknown
             || !facets.map().loaded_at(at[0], at[1])
         {
-            return None;
+            return Err(());
         }
-        let depth = point
+        Ok(point
             .liquid_at_claimed(claim, at)
-            .map(|hit| hit.surface_z - at[2]);
+            .map(|hit| hit.surface_z - at[2]))
+    };
+    // The dry branch's splash line (`0x730ded`), which runs whatever the start test said.
+    let mut splash = |depth: Option<f32>, h: f32| {
+        if !was {
+            dry.push(crate::player::DryDecision {
+                unit: crate::player::Decided::Unit(e),
+                depth: depth.unwrap_or(0.0),
+                h,
+                create: false,
+            });
+        }
+    };
+    let swims = if b.transport != 0 {
+        // A rider may not swim; its splash line runs once the world can answer it.
+        if let Ok(depth) = depth() {
+            splash(depth, b.collision_height);
+        }
+        false
+    } else {
+        let unit_flags = unit_flags?;
+        let Ok(depth) = depth() else {
+            return None;
+        };
+        splash(depth, b.collision_height);
         super::spline::block_swims(b, depth, b.collision_height, unit_flags)
     };
     if swims == was {
@@ -1212,7 +1306,7 @@ pub(in crate::net) fn move_remote_units(
     facets: benilla_world::terrain_stream::WorldFacets,
     // The liquid over a body and its room, for its swim decision.
     point: benilla_world::world_point::WorldPoint,
-    mut landings: MessageWriter<crate::creature_anim::HardLanding>,
+    mut landings: MessageWriter<crate::units::creature_anim::HardLanding>,
     // The runaway watch's last reported silent second per mover.
     mut warned: Local<bevy::platform::collections::HashMap<Entity, u32>>,
     // When each mover last wrote a `rem` line.
@@ -1224,28 +1318,33 @@ pub(in crate::net) fn move_remote_units(
             &mut RemoteMotion,
             &mut RemoteBody,
             Option<&mut UnitSpeeds>,
-            Option<&mut crate::creature_anim::BodyTwist>,
+            Option<&mut crate::units::creature_anim::BodyTwist>,
             Has<super::FacingStep>,
-            Option<&mut crate::transport::TransportRider>,
+            Option<&mut crate::game_world::transport::TransportRider>,
             // Trace-only: joins a `rem` line to its `rly` lines.
-            Option<&crate::net::Guid>,
+            Option<&benilla_session::net::Guid>,
             // The body's box (`+0xcc`, `+0xc8`) and its descriptors' scale and hover height.
-            Option<&crate::entities::CollisionHeight>,
-            Option<&crate::entities::CollisionRadius>,
-            Option<&crate::net::ObjectStore>,
+            Option<&crate::units::entities::CollisionHeight>,
+            Option<&crate::units::entities::CollisionRadius>,
+            Option<&benilla_session::net::ObjectStore>,
             &mut super::MoveEventCue,
             Option<Mut<'static, super::UnitMoveModes>>,
         ),
         (
             Without<Spline>,
             Without<ActiveMover>,
-            Without<crate::transport::Transport>,
+            Without<crate::game_world::transport::Transport>,
         ),
     >,
-    transports: Query<(&crate::net::Guid, &Transform), With<crate::transport::Transport>>,
-    index: Res<crate::net::GuidIndex>,
+    transports: Query<
+        (&benilla_session::net::Guid, &Transform),
+        With<crate::game_world::transport::Transport>,
+    >,
+    index: Res<benilla_session::net::GuidIndex>,
+    // The dry decisions, for the splash line (`sound::water`); absent where nothing splashes.
+    mut dry: Option<ResMut<crate::player::DryDecisions>>,
 ) {
-    use crate::creature_anim::{ease_strafe_yaw, strafe_body_offset, wrap_pi};
+    use crate::units::creature_anim::{ease_strafe_yaw, strafe_body_offset, wrap_pi};
     let dt = time.delta_secs();
     let now_ms = time.elapsed_secs_f64() * 1000.0;
     let now = now_ms as u32;
@@ -1320,9 +1419,19 @@ pub(in crate::net) fn move_remote_units(
                 ..
             } = body;
             let unit_flags = store.map(|s| s.0.unit_flags());
-            let mut decide =
-                |b: &mut MoveBlock| decide_swim(b, e, unit_flags, &point, &facets, modes.as_mut());
-            move_body(
+            let mut dried = Vec::new();
+            let mut decide = |b: &mut MoveBlock| {
+                decide_swim(
+                    b,
+                    e,
+                    unit_flags,
+                    &point,
+                    &facets,
+                    modes.as_mut(),
+                    &mut dried,
+                )
+            };
+            let moved = move_body(
                 block,
                 lists,
                 &mut rm.pending,
@@ -1338,7 +1447,11 @@ pub(in crate::net) fn move_remote_units(
                 &mut boarding,
                 &mut facets.source(),
                 applies.then(|| guid.map_or(0, |g| g.0)),
-            )
+            );
+            if let Some(dry) = dry.as_mut().filter(|_| !dried.is_empty()) {
+                dry.0.append(&mut dried);
+            }
+            moved
         };
         if let Some(found) = repick.take() {
             cue.tell(found);
@@ -1357,9 +1470,9 @@ pub(in crate::net) fn move_remote_units(
         }
         if let Some(descent) = landed
             .map(|d| d as f32)
-            .filter(|&d| d > crate::creature_anim::HARD_LANDING_DESCENT)
+            .filter(|&d| d > crate::units::creature_anim::HARD_LANDING_DESCENT)
         {
-            landings.write(crate::creature_anim::HardLanding {
+            landings.write(crate::units::creature_anim::HardLanding {
                 entity: e,
                 descent,
                 voiced: true,
@@ -1432,7 +1545,7 @@ pub(in crate::net) fn move_remote_units(
             orientation
         };
         // The swim body pitch from the pitch, as for our own avatar.
-        let rotation = crate::creature_anim::swim_body_rotation(yaw, rm.flags, rm.pitch);
+        let rotation = crate::units::creature_anim::swim_body_rotation(yaw, rm.flags, rm.pitch);
         if t.rotation != rotation {
             t.rotation = rotation;
         }
@@ -1480,6 +1593,95 @@ pub(in crate::net) fn fall_arc_step(
         (true, true) => (fall_start_z, None),    // still airborne
         (true, false) => (None, fall_start_z.map(|start| start - packet_z)), // landing edge
         (false, false) => (None, None),          // grounded
+    }
+}
+
+/// A watched unit's body on a floor at height zero as far as `edge` along x, and another 30 yd
+/// under it everywhere, moved as a frame of [`move_remote_units`] moves it.
+#[cfg(test)]
+pub(crate) struct WatchedBody {
+    pub(crate) block: MoveBlock,
+    lists: FacetLists,
+    listed: bool,
+    edge: f32,
+}
+
+#[cfg(test)]
+impl WatchedBody {
+    pub(crate) fn standing(edge: f32) -> Self {
+        Self {
+            block: MoveBlock {
+                run_speed: 7.0,
+                walk_speed: 2.5,
+                run_back_speed: 4.5,
+                collision_radius: 0.3,
+                collision_height: 2.0,
+                step_height: 1.0,
+                ..MoveBlock::default()
+            },
+            lists: FacetLists::default(),
+            listed: true,
+            edge,
+        }
+    }
+
+    /// Queues `mv` to run at `fire` ms, taken as it arrives when that is past.
+    pub(crate) fn queue(rm: &mut RemoteMotion, fire: u32, mv: RelayMove) {
+        rm.pending.push_back(PendingMove {
+            fire_ms: f64::from(fire),
+            mv,
+            armed: false,
+        });
+    }
+
+    /// The update from `last` to `now` ms, into `rm`; what it tells the unit's animation.
+    pub(crate) fn update(
+        &mut self,
+        rm: &mut RemoteMotion,
+        last: u32,
+        now: u32,
+    ) -> Option<super::MoveEventCue> {
+        use benilla_movement::math::{Bounds, Facet, Plane};
+        let edge = self.edge;
+        let mut world =
+            move |_: &Bounds, _: &Bounds, _: u32, f: &mut Vec<Facet>, ids: &mut Vec<u64>| {
+                for (z, to) in [(0.0, edge), (-30.0, 1000.0)] {
+                    let at = |x, y| MVec3::new(x, y, z);
+                    for v in [
+                        [at(-1000.0, -1000.0), at(to, -1000.0), at(to, 1000.0)],
+                        [at(-1000.0, -1000.0), at(to, 1000.0), at(-1000.0, 1000.0)],
+                    ] {
+                        f.push(Facet {
+                            plane: Plane::new(MVec3::new(0.0, 0.0, 1.0), -z),
+                            v,
+                        });
+                        ids.push(ids.len() as u64 + 1);
+                    }
+                }
+                true
+            };
+        let (_, _, mut repick) = move_body(
+            &mut self.block,
+            &mut self.lists,
+            &mut rm.pending,
+            &mut rm.fall,
+            &mut RelaySwim {
+                listed: &mut self.listed,
+                owed: &mut false,
+                decide: &mut |_: &mut MoveBlock| Some(false),
+            },
+            last,
+            now,
+            &[],
+            &mut Boarding {
+                held: &|_| true,
+                refused: None,
+            },
+            &mut world,
+            None,
+        );
+        rm.mirror(&self.block, None);
+        repick.take()
     }
 }
 
@@ -1595,6 +1797,7 @@ mod tests {
             },
             orientation: 0.0,
             seat: 0,
+            time: Default::default(),
         });
         let mut q = VecDeque::from([queued(1100.0, m)]);
         let mut boarding = Boarding {
@@ -2305,6 +2508,7 @@ mod tests {
                 },
                 orientation: 0.0,
                 seat: -1,
+                time: Default::default(),
             });
             VecDeque::from([queued(1000.0, m)])
         };

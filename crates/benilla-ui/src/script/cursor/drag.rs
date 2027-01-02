@@ -298,16 +298,25 @@ mod tests {
         )
         .unwrap();
         s.resolve();
+        s.set_item_template(
+            117,
+            crate::script::ItemTemplateView {
+                name: "Tough Jerky".into(),
+                quality: 1,
+                ..Default::default()
+            },
+        );
         s.set_cursor_for_test(CursorPayload::Item(CursorItem {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
             count: None,
             quality: Some(3),
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         }));
 
         s.mouse_button(100.0, 300.0, "LeftButton", true); // press inside A
@@ -346,23 +355,32 @@ mod tests {
         )
         .unwrap();
         s.resolve();
+        s.set_item_template(
+            117,
+            crate::script::ItemTemplateView {
+                name: "Tough Jerky".into(),
+                quality: 1,
+                ..Default::default()
+            },
+        );
         s.set_cursor_for_test(CursorPayload::Item(CursorItem {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
-            link: None, // no link ⇒ an empty name, not an error
+            link: None,
             count: None,
-            quality: None, // unknown quality ⇒ 0
-            equip_slots: Vec::new(),
+            quality: None,
+            equip: Default::default(),
         }));
 
         assert!(s.world_drop_click(crate::script::WorldPick::Nothing));
         s.tick(0.01);
         assert_eq!(s.eval::<i64>("return heard").unwrap(), 1);
-        assert_eq!(s.eval::<String>("return name").unwrap(), "");
-        assert_eq!(s.eval::<i64>("return quality").unwrap(), 0);
+        assert_eq!(s.eval::<String>("return name").unwrap(), "Tough Jerky");
+        assert_eq!(s.eval::<i64>("return quality").unwrap(), 1);
         assert!(s.cursor_item().is_some(), "the payload stays held");
     }
 

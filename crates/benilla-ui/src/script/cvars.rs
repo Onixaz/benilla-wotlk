@@ -4,9 +4,11 @@
 //! The host registers the vars it backs, and each write a row takes reaches the host's table inside
 //! the call that made it ([`super::ScriptCall::CvarSet`]); the host's own writes reach this mirror
 //! before Lua runs again. The table dies with the VM, where the reference's outlives every
-//! `ReloadUI`, so the host seeds each new VM with the saved values before anything registers. An unknown name
-//! warns once and is ignored (`GetCVar` answers nil), where the reference's `GetCVar`, `SetCVar`
-//! and `GetCVarDefault` raise `Couldn't find CVar named '%s'`.
+//! `ReloadUI`, so the host seeds each new VM with the saved values before anything registers. An
+//! unknown name warns once and is ignored by the in-game verbs (`GetCVar` answers nil, as the
+//! reference's does at `0x5100a0`), where the reference's in-game `GetCVarDefault` (`0x5101b0`)
+//! and `SetCVar` (`0x514d24`) raise `Couldn't find CVar named '%s'`. The glue's own verbs
+//! ([`super::glue_system`]) raise it as the reference's do.
 
 use mlua::{Lua, Value};
 
@@ -403,6 +405,11 @@ pub(super) fn set_from_engine(model: &mut Model, name: &str, value: String) {
 /// stores `latchedValue` and skips the internal set; writing back the applied value unstages it.
 fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
     let slot = model.cvars.get_mut(key)?;
+    // A refused value is not stored; the host's table is told, and prints the callback's line.
+    if super::cvar_range::cvar_refusal(key, &value).is_some() {
+        model.cvar_writes.push((slot.name.clone(), value));
+        return None;
+    }
     if slot.latched {
         let staged = (value != slot.value).then_some(value.clone());
         if slot.pending == staged && staged.is_some() {
@@ -434,9 +441,13 @@ pub(super) fn set_callback(lua: &Lua, name: &str, value: &str) {
             super::binding_abi::str_bool_or_default(value.as_bytes(), false),
         );
     }
+    if name.eq_ignore_ascii_case("threatWarning") && read_cvar(lua, name, |_| ()).is_some() {
+        super::instance::threat_warning_changed(lua, value);
+    }
     if name.eq_ignore_ascii_case("previewTalents") && read_cvar(lua, name, |_| ()).is_some() {
         super::talent::preview_talents_changed(lua);
     }
+    super::ui_scale::cvar_callback(lua, name, value);
     if name.eq_ignore_ascii_case("guildRecruitmentChannel")
         && read_cvar(lua, name, |_| ()).is_some()
     {
@@ -557,7 +568,7 @@ pub fn sstr_to_int(s: &str) -> i32 {
 /// digit other than `0` or one of `tTyY` is true and `0` or one of `fFnN` false; any other first
 /// byte, the empty string included, is false unless the whole value is `on` or `enabled`, in any
 /// case (`off` and `disabled` are tested first, also false).
-fn cvar_truth(value: &str) -> bool {
+pub(super) fn cvar_truth(value: &str) -> bool {
     match value.as_bytes().first() {
         Some(b'0' | b'f' | b'F' | b'n' | b'N') => false,
         Some(b'1'..=b'9' | b't' | b'T' | b'y' | b'Y') => true,
@@ -706,8 +717,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     super::video_pairs::install(lua)
 }
 
-/// The CVar verbs both states register, each a binding of its own (glue table `0xac3e00`, in-game
-/// `0xac80b0`) with the same behaviour: `GetCVar`, `GetCVarDefault`, `GetCVarBool` and `SetCVar`.
+/// The in-game CVar verbs (table `0xac80b0`): `GetCVar`, `GetCVarDefault`, `GetCVarBool` and
+/// `SetCVar`. The glue state registers its own four (table `0xac3e00`, in
+/// [`super::glue_system`]), which behave otherwise.
 pub(super) fn install_cvar_verbs(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetCVar",
@@ -1029,9 +1041,10 @@ fn install_video_verbs(lua: &Lua) -> mlua::Result<()> {
     // ── GetRefreshRates ─────────────────────────────────────────────────────────────────────
     // The rates the monitor offers at one listed size, ascending and deduplicated (`0x54f690`):
     // the size is the argument's 1-based entry, or the first without a number, which is how the
-    // stock dropdown calls it (`VideoOptionsPanels.lua:274`). An index past the count answers no
-    // values. A platform with no mode-set publishes the single rate 0, the stock panel's sentinel
-    // for a disabled dropdown (`:280`).
+    // stock dropdown calls it (`VideoOptionsPanels.lua:274`). A number is the inline chop's low
+    // dword less one (`0x54f6d7`), unsigned, so 0, a negative and NaN are past the count as an
+    // index past it is, and answer no values (`0x54f719`). A platform with no mode-set publishes
+    // the single rate 0, the stock panel's sentinel for a disabled dropdown (`:280`).
     lua.globals().set(
         "GetRefreshRates",
         lua.create_function(|lua, args: mlua::MultiValue| {
@@ -1040,7 +1053,9 @@ fn install_video_verbs(lua: &Lua) -> mlua::Result<()> {
                 None => None,
             };
             let modes = display_modes(lua).0;
-            let idx = n.map_or(0, |v| (v.trunc() as i64 - 1).max(0) as usize);
+            let idx = n.map_or(0, |v| {
+                super::binding_abi::chop(v).wrapping_sub(1) as u32 as usize
+            });
             let mut out = mlua::MultiValue::new();
             if let Some(m) = modes.get(idx) {
                 for rate in &m.refresh_rates {
@@ -1098,7 +1113,7 @@ fn install_video_verbs(lua: &Lua) -> mlua::Result<()> {
     // FSUBR over the f64 1.0, so `GetGamma()` answers `1.0 - gamma` and `SetGamma(v)` writes
     // `gamma = 1.0 - v`; the registered `"1.0"` reads as 0.0, the slider's centre. The reference
     // clamps nowhere (`SetGamma(5)` writes `"-4.000000"`); the clamp is the consumer's
-    // (`ui_gamma::GAMMA_RANGE`).
+    // (`ui::gamma::GAMMA_RANGE`).
     lua.globals().set(
         "GetGamma",
         // Any argument is ignored (the getter never calls `lua_gettop`); one number comes back.
@@ -1271,6 +1286,50 @@ mod tests {
             ("4", "2"),
         ] {
             assert_eq!(format(&s, n), want, "SetMultisampleFormat({n})");
+        }
+    }
+
+    /// `GetRefreshRates`' index is the inline chop's low dword less one, unsigned against the
+    /// count (`0x54f6d7`, `0x54f719`): 2^32 + 1 is the first size, and 0, a negative and NaN are
+    /// past the count with no rates, where a 64-bit truncation clamped to the first; no number is
+    /// the first size.
+    #[test]
+    fn the_refresh_rate_index_takes_12340s_chop() {
+        use super::{ScreenMode, ScreenResolution};
+        let mode = |width, height, refresh_rates: &[u32]| ScreenMode {
+            size: ScreenResolution { width, height },
+            refresh_rates: refresh_rates.to_vec(),
+        };
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_modes(
+            vec![
+                mode(800, 600, &[60, 75]),
+                mode(1024, 768, &[60]),
+                mode(1920, 1080, &[60, 144]),
+            ],
+            None,
+        );
+        let rates = |s: &UiScript, n: &str| {
+            s.eval::<String>(&format!(
+                "return table.concat({{ GetRefreshRates({n}) }}, ',')"
+            ))
+            .unwrap_or_else(|e| panic!("GetRefreshRates({n}): {e}"))
+        };
+        for (n, want) in [
+            ("1", "60,75"),
+            ("3.9", "60,144"),
+            ("'2'", "60"),
+            ("2 ^ 32 + 1", "60,75"),
+            ("-2 ^ 32 + 2", "60"),
+            ("0", ""),
+            ("-1", ""),
+            ("0 / 0", ""),
+            ("2 ^ 63", ""),
+            ("4", ""),
+            ("'x'", "60,75"),
+            ("", "60,75"),
+        ] {
+            assert_eq!(rates(&s, n), want, "GetRefreshRates({n})");
         }
     }
 

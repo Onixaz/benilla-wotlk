@@ -1,15 +1,13 @@
 //! The relayed `MSG_MOVE_*` values against the object layer: a speed or height relay naming the
 //! active mover, the observed collision height and swim-to-fly bit, and the flight spline sync.
 
-use crate::creature_anim::move_flags::{self, MoveFlags};
+use crate::units::creature_anim::move_flags::{self, MoveFlags};
 use benilla_protocol::{RelayVerb, SessionEvent, SpeedKind};
 use bevy::prelude::*;
 
-use crate::entities::CollisionHeight;
-use crate::net::{
-    ActiveMover, GuidIndex, MonsterMoveCue, MoveEventCue, RemoteMotion, SelfGuid, SelfMoveMessage,
-    SwimFlyTransition,
-};
+use crate::net::{MonsterMoveCue, MoveEventCue, RemoteMotion, SwimFlyTransition};
+use crate::units::entities::CollisionHeight;
+use benilla_session::net::{ActiveMover, GuidIndex, SelfGuid, SelfMoveMessage};
 
 const ME: u64 = 0x0000_0000_0000_0007;
 const EYE: u64 = 0xF130_006F_5F29_221A;
@@ -236,7 +234,7 @@ fn the_update_mirrors_a_watched_units_base_speed() {
     let world = app.world_mut();
     world.entity_mut(mob).insert((
         Transform::default(),
-        crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+        benilla_session::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
             walk: 2.5,
             run: 7.0,
             run_back: 4.5,
@@ -245,8 +243,8 @@ fn the_update_mirrors_a_watched_units_base_speed() {
     ));
     crate::net::handlers::dispatch(world, vec![relay(MOB, RelayVerb::Pose)]);
     for (flags, want) in [
-        (crate::creature_anim::move_flags::FORWARD, 7.0),
-        (crate::creature_anim::move_flags::BACKWARD, 4.5),
+        (crate::units::creature_anim::move_flags::FORWARD, 7.0),
+        (crate::units::creature_anim::move_flags::BACKWARD, 4.5),
         (MoveFlags::empty(), 0.0),
     ] {
         world.get_mut::<RemoteBody>(mob).unwrap().block.flags = flags.bits();
@@ -393,7 +391,7 @@ fn a_backward_monster_move_runs_the_unit_backward() {
         let ship = world
             .spawn((
                 Transform::default(),
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_OBJECT_TYPE,
                     0x08,
                 )])),
@@ -628,8 +626,8 @@ fn relayed_player(at: [f32; 3], flags: MoveFlags, level: f32) -> (App, Entity) {
     (app, e)
 }
 
-fn unit_flags(flags: u32) -> crate::net::ObjectStore {
-    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+fn unit_flags(flags: u32) -> benilla_session::net::ObjectStore {
+    benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
         benilla_protocol::field::FIELD_UNIT_FLAGS,
         flags,
     )]))
@@ -748,6 +746,34 @@ fn a_relayed_walker_is_decided_in_the_frame_it_walks_into_deep_water() {
     assert_ne!(flags & SWIMMING, 0, "deep: it swims as it walks");
 }
 
+/// A relayed player's swim decisions hand their dry branch to the splash (`0x730ded`), with the
+/// depth at its block, 0 over no liquid (`0x730d42`), the frame that starts its swim included;
+/// one that finds it swimming hands nothing on (`0x730db9`).
+#[test]
+fn a_relayed_players_dry_decisions_are_handed_to_the_splash() {
+    use crate::player::{Decided, DryDecisions};
+    use benilla_movement::flags::SWIMMING;
+    let (mut app, e) = relayed_player([15.0, 0.0, 3.0], MoveFlags::empty(), 6.0);
+    let world = app.world_mut();
+    world.init_resource::<DryDecisions>();
+    let took = |world: &mut World| std::mem::take(&mut world.resource_mut::<DryDecisions>().0);
+    assert_eq!(relayed_frame(world, e, 0) & SWIMMING, 0, "dry");
+    let dry = took(world);
+    assert!(!dry.is_empty(), "its first move is decided");
+    assert!(dry
+        .iter()
+        .all(|d| d.unit == Decided::Unit(e) && !d.create && d.depth == 0.0));
+    status_now(world, e, [0.0, 0.0, 3.0], move_flags::FORWARD);
+    assert_ne!(relayed_frame(world, e, 50) & SWIMMING, 0, "it swims");
+    let dry = took(world);
+    assert!(
+        dry.last().is_some_and(|d| d.depth > 2.5),
+        "the start's own: {dry:?}"
+    );
+    relayed_frame(world, e, 50);
+    assert!(took(world).is_empty(), "swimming");
+}
+
 /// A relayed swimmer aboard a transport may not swim (`0x730d75`): its still status there stops
 /// it, deep under water or not.
 #[test]
@@ -784,6 +810,7 @@ fn a_relayed_swimmer_aboard_a_transport_stops_on_its_status() {
         },
         orientation: 0.0,
         seat: -1,
+        time: Default::default(),
     });
     let flags = relayed_frame(world, e, 50);
     assert_eq!(flags & SWIMMING, 0, "aboard, it stops");
@@ -827,9 +854,32 @@ fn created_player(at: [f32; 3], flags: MoveFlags, level: f32, h: f32) -> (App, E
         benilla_formats::LiquidKind::Still,
         level,
     );
-    let create = SessionEvent::ObjectCreate {
-        guid: PLAYER,
-        kind: benilla_protocol::EntityKind::Player,
+    let create = create_of(PLAYER, benilla_protocol::EntityKind::Player, at, flags);
+    crate::net::handlers::dispatch(world, vec![create]);
+    world.flush();
+    let e = world.resource::<GuidIndex>().0[&PLAYER];
+    world.entity_mut(e).insert((
+        benilla_world::wmo_portal::UnitWmoRoom::default(),
+        CollisionHeight(h),
+    ));
+    (app, e)
+}
+
+/// A create of `guid` as a `kind` at `at`, its movement block's word `flags`, with speeds and the
+/// `UNIT_FIELD_FLAGS` of a unit that may swim.
+fn create_of(
+    guid: u64,
+    kind: benilla_protocol::EntityKind,
+    at: [f32; 3],
+    flags: MoveFlags,
+) -> SessionEvent {
+    let object_type = match kind {
+        benilla_protocol::EntityKind::Player => benilla_protocol::messages::ObjectType::Player,
+        _ => benilla_protocol::messages::ObjectType::Unit,
+    };
+    SessionEvent::ObjectCreate {
+        guid,
+        kind,
         display_id: None,
         position: at,
         orientation: 0.0,
@@ -854,16 +904,67 @@ fn created_player(at: [f32; 3], flags: MoveFlags, level: f32, h: f32) -> (App, E
             benilla_protocol::field::FIELD_UNIT_FLAGS,
             0x8,
         )])
-        .into_created(benilla_protocol::messages::ObjectType::Player),
-    };
-    crate::net::handlers::dispatch(world, vec![create]);
-    world.flush();
-    let e = world.resource::<GuidIndex>().0[&PLAYER];
-    world.entity_mut(e).insert((
-        benilla_world::wmo_portal::UnitWmoRoom::default(),
-        CollisionHeight(h),
-    ));
-    (app, e)
+        .into_created(object_type),
+    }
+}
+
+/// A create whose block is left still owes the decision the unit's constructor makes on it
+/// (`0x73fb44` -> `0x6eb9a6`, when `0x6eb98f` finds no `0xc010ff` bit), a creature's as a player's;
+/// swimming counts as still. One created moving owes the create's decision alone.
+#[test]
+fn a_still_create_owes_its_constructor_decision() {
+    use crate::net::motion::body::SwimOwed;
+    use benilla_protocol::EntityKind::{Player, Unit};
+    const NEW: u64 = 0xF130_0000_4321_0001;
+    for (kind, guid, flags, want) in [
+        (
+            Unit,
+            NEW,
+            MoveFlags::empty(),
+            SwimOwed::Create { still: true },
+        ),
+        (
+            Unit,
+            NEW,
+            move_flags::SWIMMING,
+            SwimOwed::Create { still: true },
+        ),
+        (
+            Unit,
+            NEW,
+            move_flags::FORWARD,
+            SwimOwed::Create { still: false },
+        ),
+        (
+            Unit,
+            NEW,
+            move_flags::FALLING,
+            SwimOwed::Create { still: false },
+        ),
+        (
+            Player,
+            PLAYER,
+            move_flags::SWIMMING,
+            SwimOwed::CreatePlayer { still: true },
+        ),
+        (
+            Player,
+            PLAYER,
+            move_flags::FORWARD,
+            SwimOwed::CreatePlayer { still: false },
+        ),
+    ] {
+        let (mut app, _, _) = world();
+        let world = app.world_mut();
+        crate::net::handlers::dispatch(world, vec![create_of(guid, kind, [0.0, 0.0, 3.0], flags)]);
+        world.flush();
+        let e = world.resource::<GuidIndex>().0[&guid];
+        let owed = world
+            .get::<crate::net::UnitBody>(e)
+            .expect("a create with a block gives a body")
+            .swim_owed;
+        assert_eq!(owed, want, "{kind:?} {flags:?}");
+    }
 }
 
 /// The swim mark's pass; the player's block flags after it.
@@ -879,12 +980,13 @@ fn marked(world: &mut World, e: Entity) -> u32 {
 }
 
 /// 12340 decides another player as it is created, before any relayed move: its movement's
-/// decision in the unit's constructor (`0x73fb44` -> `0x73c260` -> `0x6f1520` -> `0x6eb9a6`) on
-/// the constructor's height when the block it took is still, then its init's (`0x6e8397`) on its
-/// own height, which the unit's init took first (`0x6e82ac` -> `0x73febf`). An 8 yd swimmer
-/// 2.5 yd under water passes the first and is stopped by the second; a 1 yd one 0.74 yd under,
-/// over its own stay line, is stopped by the first and not started again by the second; moving,
-/// it skips the first and swims on.
+/// decision in the unit's constructor (`0x73fb44` -> `0x73c260` -> `0x6f1520` -> `0x6eb9a6`) when
+/// the block it took is still, then its init's (`0x6e8397`) on its own height, which the unit's
+/// init took first (`0x6e82ac` -> `0x73febf`). The constructor's reads no liquid, as the unit's map
+/// entity is made after it (`0x743760`; `0x77f1e8`), so it stops a still swimmer (`0x730e8f`) and
+/// the init's may start it again. An 8 yd swimmer 2.5 yd under water is stopped by the first and
+/// not started by the second; a 1 yd one 0.74 yd under, over its own stay line but under its start
+/// line, likewise; 1 yd under, the second starts it again; moving, it skips the first and swims on.
 #[test]
 fn another_player_is_decided_as_it_is_created() {
     use benilla_movement::flags::{FALLING, SWIMMING};
@@ -893,14 +995,21 @@ fn another_player_is_decided_as_it_is_created() {
     assert_eq!(
         flags & (SWIMMING | FALLING),
         FALLING,
-        "tall: its own line stops it"
+        "tall: stopped, and its own line starts nothing"
     );
     let (mut app, e) = created_player([0.0, 0.0, 3.26], move_flags::SWIMMING, 4.0, 1.0);
     let flags = marked(app.world_mut(), e);
     assert_eq!(
         flags & SWIMMING,
         0,
-        "small and still: the constructor's line stops it"
+        "small and still: the constructor's stops it"
+    );
+    let (mut app, e) = created_player([0.0, 0.0, 3.0], move_flags::SWIMMING, 4.0, 1.0);
+    let flags = marked(app.world_mut(), e);
+    assert_eq!(
+        flags & (SWIMMING | FALLING),
+        SWIMMING,
+        "small, still and deep: the init's starts it again"
     );
     let moving = move_flags::SWIMMING | move_flags::FORWARD;
     let (mut app, e) = created_player([0.0, 0.0, 3.26], moving, 4.0, 1.0);
@@ -937,7 +1046,7 @@ fn a_movement_block_decides_another_player() {
         world.get::<RemoteMotion>(e).is_none(),
         "the block takes it over"
     );
-    world.entity_mut(e).insert(crate::net::NetEntity {
+    world.entity_mut(e).insert(benilla_session::net::NetEntity {
         kind: benilla_protocol::EntityKind::Player,
         display_id: None,
         scale: 1.0,
@@ -954,7 +1063,7 @@ fn a_player_created_running_shows_the_run() {
         let (app, e) = created_player([15.0, 0.0, 3.0], flags, 0.0, 2.0);
         let body = app.world().get::<crate::net::UnitBody>(e).expect("a body");
         assert!(app.world().get::<RemoteMotion>(e).is_none(), "not relayed");
-        crate::creature_anim::select::unify(
+        crate::units::creature_anim::select::unify(
             None,
             None,
             None,
@@ -978,8 +1087,8 @@ fn a_player_created_running_shows_the_run() {
 /// keeps the word.
 #[test]
 fn a_falling_path_ends_a_kept_flight_and_a_normal_path_keeps_it() {
-    use crate::creature_anim::select::{idle_fallback, unify, HOVER};
     use crate::net::UnitMoveModes;
+    use crate::units::creature_anim::select::{idle_fallback, unify, HOVER};
     use move_flags::{CAN_FLY, DISABLE_GRAVITY, FLYING, FORWARD, WATERWALKING};
     let path = |falling: bool| {
         let (start, end) = ([0.0, 0.0, 20.0], [0.0; 3]);
@@ -1066,7 +1175,7 @@ fn watched() -> (App, Entity) {
     };
     world
         .entity_mut(mob)
-        .insert((Transform::default(), crate::net::UnitSpeeds(ones)));
+        .insert((Transform::default(), benilla_session::net::UnitSpeeds(ones)));
     crate::net::handlers::dispatch(world, vec![relay(MOB, RelayVerb::Pose)]);
     world.flush();
     (app, mob)
@@ -1097,7 +1206,10 @@ fn speed_relay(world: &mut World, e: Entity, kind: SpeedKind, speed: f32, ahead_
 
 /// One speed of a unit: its component's, and its body's block's.
 fn speeds_of(world: &World, e: Entity, kind: SpeedKind) -> (f32, f32) {
-    let s = world.get::<crate::net::UnitSpeeds>(e).expect("speeds").0;
+    let s = world
+        .get::<benilla_session::net::UnitSpeeds>(e)
+        .expect("speeds")
+        .0;
     let b = world
         .get::<crate::net::motion::RemoteBody>(e)
         .expect("seeded")
@@ -1183,4 +1295,251 @@ fn a_spline_speed_is_written_at_its_packet() {
         }],
     );
     assert_eq!(speeds_of(world, mob, SpeedKind::Run).0, 9.0);
+}
+
+/// `SMSG_SPLINE_MOVE_*` for [`MOB`], as the drain gets it.
+fn spline(mode: benilla_protocol::messages::SplineMode, apply: bool) -> SessionEvent {
+    SessionEvent::SplineMoveMode {
+        guid: MOB,
+        mode,
+        apply,
+    }
+}
+
+/// A watched player running forward off a jump, `flags` beside it, a frame under way.
+fn jumping(flags: MoveFlags) -> (App, Entity) {
+    let (mut app, mob) = watched();
+    let world = app.world_mut();
+    world.insert_resource(benilla_world::terrain_stream::FacetMap::new(
+        false,
+        |_, _| false,
+    ));
+    let mut jump = relay(MOB, RelayVerb::Jump);
+    if let SessionEvent::UnitMove {
+        position,
+        flags: f,
+        jump: j,
+        ..
+    } = &mut jump
+    {
+        *position = [0.0, 0.0, 100.0];
+        *f = flags | move_flags::FALLING | move_flags::FORWARD;
+        *j = Some(benilla_protocol::JumpInfo {
+            zspeed: -7.955,
+            cos_angle: 1.0,
+            sin_angle: 0.0,
+            xy_speed: 7.0,
+        });
+    }
+    // Seeded afresh, on the jump.
+    world
+        .entity_mut(mob)
+        .remove::<(RemoteMotion, crate::net::motion::RemoteBody)>();
+    crate::net::handlers::dispatch(world, vec![jump]);
+    world.flush();
+    relayed_frame(world, mob, 0);
+    relayed_frame(world, mob, 100);
+    (app, mob)
+}
+
+fn pos(world: &World, e: Entity) -> [f32; 3] {
+    world.get::<RemoteMotion>(e).expect("seeded").wow_pos
+}
+
+/// The unit's one word as the animation reads it: its relay state's and its kept word.
+fn word(world: &World, e: Entity) -> MoveFlags {
+    let kept = world.get::<crate::net::UnitMoveModes>(e);
+    world.get::<RemoteMotion>(e).expect("seeded").flags | kept.map_or(MoveFlags::empty(), |m| m.0)
+}
+
+/// `0x740ba0`: the flush halts a body with no path (`0x740bb4` -> `0x6ed871`), so a root lands on
+/// no fall: it stops a jump where it is, and the unroot (`0x6eba20`) drops the player from there.
+#[test]
+fn a_root_in_a_watched_players_jump_holds_them_where_they_are() {
+    use benilla_protocol::messages::SplineMode;
+    let (mut app, mob) = jumping(MoveFlags::empty());
+    let world = app.world_mut();
+    let at = pos(world, mob);
+    assert!(at[2] > 100.0 && at[0] > 0.0, "jumping: {at:?}");
+
+    crate::net::handlers::dispatch(world, vec![spline(SplineMode::Root, true)]);
+    for _ in 0..3 {
+        relayed_frame(world, mob, 100);
+        assert_eq!(pos(world, mob), at, "held");
+        let w = word(world, mob);
+        assert_eq!(
+            w & (move_flags::ROOT | move_flags::FALLING | move_flags::FORWARD),
+            move_flags::ROOT
+        );
+        assert!(!w.intersects(move_flags::PENDING_ROOT));
+    }
+
+    crate::net::handlers::dispatch(world, vec![spline(SplineMode::Root, false)]);
+    relayed_frame(world, mob, 200);
+    let w = word(world, mob);
+    assert!(!w.intersects(move_flags::ROOT) && w.intersects(move_flags::FALLING));
+    let fell = pos(world, mob);
+    assert!(
+        fell[2] < at[2] && fell[0] == at[0],
+        "falls from there: {fell:?}"
+    );
+}
+
+/// `0x6ebc20`: gravity going off leaves the jumper where it is, and its coming on again starts a
+/// fall from there (`0x98b710`).
+#[test]
+fn gravity_off_in_a_watched_players_fall_stops_it() {
+    use benilla_protocol::messages::SplineMode;
+    let (mut app, mob) = jumping(MoveFlags::empty());
+    let world = app.world_mut();
+    let at = pos(world, mob);
+    crate::net::handlers::dispatch(world, vec![spline(SplineMode::DisableGravity, true)]);
+    for _ in 0..3 {
+        relayed_frame(world, mob, 100);
+        assert_eq!(pos(world, mob), at);
+        let w = word(world, mob);
+        assert!(w.intersects(move_flags::DISABLE_GRAVITY));
+        assert!(!w.intersects(move_flags::FALLING));
+    }
+    crate::net::handlers::dispatch(world, vec![spline(SplineMode::DisableGravity, false)]);
+    relayed_frame(world, mob, 200);
+    assert!(!word(world, mob).intersects(move_flags::DISABLE_GRAVITY));
+    assert!(pos(world, mob)[2] < at[2], "falls again");
+}
+
+/// `0x6ebe50`: a flight start ends the fall of a unit that may fly (`0x989890`), and the stop
+/// (`0x98c240`) starts one.
+#[test]
+fn a_flight_starts_and_stops_on_a_watched_players_block() {
+    use benilla_protocol::messages::SplineMode;
+    let (mut app, mob) = jumping(MoveFlags::empty());
+    let world = app.world_mut();
+    crate::net::handlers::dispatch(world, vec![spline(SplineMode::Flying, true)]);
+    assert!(
+        !word(world, mob).intersects(move_flags::FLYING),
+        "no CAN_FLY, no flight"
+    );
+
+    let (mut app, mob) = jumping(move_flags::CAN_FLY);
+    let world = app.world_mut();
+    let at = pos(world, mob);
+    crate::net::handlers::dispatch(world, vec![spline(SplineMode::Flying, true)]);
+    for _ in 0..3 {
+        relayed_frame(world, mob, 100);
+        assert_eq!(pos(world, mob), at, "hovers, its moves halted");
+        let w = word(world, mob);
+        assert_eq!(
+            w & (move_flags::FLYING | move_flags::FALLING),
+            move_flags::FLYING
+        );
+    }
+    crate::net::handlers::dispatch(world, vec![spline(SplineMode::Flying, false)]);
+    relayed_frame(world, mob, 200);
+    let w = word(world, mob);
+    assert!(!w.intersects(move_flags::FLYING) && w.intersects(move_flags::CAN_FLY));
+    assert!(pos(world, mob)[2] < at[2], "falls");
+}
+
+/// `0x740bb4`: the queued relays run ahead of the mode.
+#[test]
+fn a_queued_relay_runs_ahead_of_a_spline_mode() {
+    use benilla_protocol::messages::SplineMode;
+    let (mut app, mob) = watched();
+    let world = app.world_mut();
+    relayed_frame(world, mob, 0);
+    status_now(world, mob, [5.0, 6.0, 7.0], move_flags::FORWARD);
+    let mut rm = world.get_mut::<RemoteMotion>(mob).unwrap();
+    rm.pending.back_mut().unwrap().fire_ms += 5_000.0;
+    crate::net::handlers::dispatch(world, vec![spline(SplineMode::Root, true)]);
+    assert!(world.get::<RemoteMotion>(mob).unwrap().pending.is_empty());
+    assert_eq!(pos(world, mob), [5.0, 6.0, 7.0]);
+    let w = word(world, mob);
+    assert_eq!(
+        w & (move_flags::ROOT | move_flags::FORWARD),
+        move_flags::ROOT
+    );
+}
+
+/// The word is one: the player's next relayed status replaces what a spline mode set, and no
+/// kept copy brings it back.
+#[test]
+fn the_next_relayed_status_replaces_what_a_spline_mode_set() {
+    use benilla_protocol::messages::SplineMode;
+    for (mode, bit) in [
+        (SplineMode::Root, move_flags::ROOT),
+        (SplineMode::Hover, move_flags::HOVER),
+        (SplineMode::WaterWalk, move_flags::WATERWALKING),
+        (SplineMode::FeatherFall, move_flags::FALLING_SLOW),
+        (SplineMode::WalkMode, move_flags::WALKING),
+    ] {
+        let (mut app, mob) = watched();
+        let world = app.world_mut();
+        relayed_frame(world, mob, 0);
+        crate::net::handlers::dispatch(world, vec![spline(mode, true)]);
+        let block = relayed_frame(world, mob, 10);
+        assert!(block & bit.bits() != 0, "{mode:?} on the block");
+        assert!(word(world, mob).intersects(bit), "{mode:?}");
+        status_now(world, mob, [1.0, 2.0, 3.0], MoveFlags::empty());
+        let block = relayed_frame(world, mob, 10);
+        assert_eq!(block & bit.bits(), 0, "{mode:?} gone from the block");
+        assert!(!word(world, mob).intersects(bit), "{mode:?} gone");
+    }
+}
+
+/// A rooted unit takes no path (`0x6eb6a1`), a watched rider by its relay state's word.
+#[test]
+fn a_spline_rooted_watched_rider_refuses_a_deck_path() {
+    use benilla_protocol::messages::SplineMode;
+    let (mut app, mob) = watched();
+    let world = app.world_mut();
+    world
+        .entity_mut(mob)
+        .insert(crate::game_world::transport::TransportRider {
+            transport_guid: EYE + 1,
+            local_pos: [0.0; 3],
+            local_orientation: 0.0,
+            seat: -1,
+        });
+    crate::net::handlers::dispatch(world, vec![spline(SplineMode::Root, true)]);
+    let walk = SessionEvent::MonsterMove {
+        guid: MOB,
+        transport: Some(EYE + 1),
+        seat: -1,
+        exit_voluntary: false,
+        start: [1.0, 2.0, 3.0],
+        spline_id: 1,
+        path: vec![[1.0, 2.0, 3.0], [30.0, 2.0, 3.0]],
+        facing: benilla_protocol::MonsterMoveFacing::None,
+        stop: false,
+        duration_ms: 4000,
+        flying: false,
+        run_mode: true,
+        arc: None,
+        facing_fixed: false,
+        falling: false,
+        animation: None,
+        cycle: None,
+        spline_flags: 0,
+        waypoints: Vec::new(),
+    };
+    crate::net::handlers::dispatch(world, vec![walk]);
+    world.flush();
+    assert!(world.get::<crate::net::Spline>(mob).is_none());
+}
+
+/// A unit the server moves takes the mode on its own block and kept word, as before.
+#[test]
+fn a_server_moved_unit_takes_the_mode_on_its_body_and_kept_word() {
+    use benilla_protocol::messages::SplineMode;
+    let (mut app, _, mob) = world();
+    let world = app.world_mut();
+    world
+        .entity_mut(mob)
+        .insert((Transform::default(), crate::net::UnitBody::default()));
+    crate::net::handlers::dispatch(world, vec![spline(SplineMode::Root, true)]);
+    world.flush();
+    let body = world.get::<crate::net::UnitBody>(mob).expect("a body");
+    assert_ne!(body.block.flags & move_flags::ROOT.bits(), 0);
+    let kept = world.get::<crate::net::UnitMoveModes>(mob).expect("kept");
+    assert_eq!(kept.0, move_flags::ROOT);
 }

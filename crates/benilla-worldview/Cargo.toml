@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 # Only the engine, never a game crate: a world concept that needs the game fails to build here.
 benilla-world = { path = "../benilla-world" }
+benilla-scene = { path = "../benilla-scene" }
 
 [build-dependencies]
 benilla-buildstamp = { path = "../benilla-buildstamp" }

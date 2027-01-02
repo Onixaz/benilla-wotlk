@@ -4,7 +4,8 @@
 use crate::block::{MoveBlock, SplineFall, SPLINE_DONE};
 use crate::fall::{drop_after, time_to_drop_from_rest};
 use crate::flags::{BACKWARD, FLYING, FORWARD, PENDING_ROOT, ROOT, SWIMMING};
-use crate::math::Vec3;
+use crate::math::{Matrix, Vec3};
+use crate::matrix::transform;
 use crate::x87::{fild_u32, fistp, fpatan, store, MS_TO_S};
 
 /// The path has run out (`spline+0x20`).
@@ -352,6 +353,22 @@ impl Path {
             destination,
             ..Self::default()
         }
+    }
+
+    /// Carries the path into another frame with its block (`0x98b770`): its points and its end
+    /// through `m`, the facing at its end turned by `angle`. The binary leaves the end
+    /// (`+0x1f8`) in the old frame and turns an end point's x as an angle (`0x98b7af`), which
+    /// would stop the body off its path.
+    pub fn change_frame(&mut self, b: &mut MoveBlock, m: &Matrix, angle: f32) {
+        let points = self.curve.points.iter().map(|&p| transform(p, m)).collect();
+        self.curve = Curve::new(points, self.curve.smooth);
+        self.destination = transform(self.destination, m);
+        self.facing = match self.facing {
+            FinalFacing::Point(p) => FinalFacing::Point(transform(p, m)),
+            FinalFacing::Angle(a) => FinalFacing::Angle(crate::verbs::normalize_angle(a + angle)),
+            other => other,
+        };
+        self.sync(b);
     }
 
     /// The fields the block's fall math reads.

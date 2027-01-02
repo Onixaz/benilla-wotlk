@@ -5,8 +5,8 @@
 
 use bevy::prelude::*;
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
-use crate::ui_party::GroupState;
+use crate::windows::party::GroupState;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// The selected unit as the use reads it: its guid, and its level when its object is in view.
 #[derive(Clone, Copy, Debug, Default)]
@@ -23,7 +23,7 @@ pub(crate) fn meeting_stone_refusal(
     group: Option<&GroupState>,
     target: StoneTarget,
     level: u32,
-    stone: Option<crate::go_templates::MeetingStoneTemplate>,
+    stone: Option<crate::game_world::go_templates::MeetingStoneTemplate>,
 ) -> Option<&'static str> {
     let in_range = |l: u32| stone.is_some_and(|s| s.min_level <= l && l <= s.max_level);
     let group = group.filter(|g| g.in_group && !g.members.is_empty());
@@ -54,7 +54,7 @@ pub(crate) fn meeting_stone_refusal(
 /// refusal line, shown before the click goes on, or `CMSG_GAMEOBJ_USE`. The shared use's lock arms
 /// never apply, as the type has no lock slot.
 pub(super) fn use_stone(world: &mut World, go_guid: u64) {
-    crate::script_calls::raising_step_out_with(world, use_stone_body, go_guid);
+    crate::ui_host::script_calls::raising_step_out_with(world, use_stone_body, go_guid);
 }
 
 /// [`use_stone`]'s body: what it raises fires as the step returns.
@@ -63,13 +63,13 @@ fn use_stone_body(
     In(go_guid): In<u64>,
     group: Option<Res<GroupState>>,
     selection: Res<super::Selection>,
-    templates: Res<crate::go_templates::GameObjectTemplates>,
+    templates: Res<crate::game_world::go_templates::GameObjectTemplates>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     stores: Query<&ObjectStore>,
     commands: Res<NetCommands>,
-    mut signals: crate::ui_action::signals::QueuedSignals,
-    spells: Option<Res<crate::ui_action::Spells>>,
-    auras: Query<&crate::unit_auras::UnitAuras, With<SelfPlayer>>,
+    mut signals: crate::windows::action::signals::QueuedSignals,
+    spells: Option<Res<crate::windows::action::Spells>>,
+    auras: Query<&crate::units::unit_auras::UnitAuras, With<SelfPlayer>>,
     mut ecs: Commands,
 ) {
     let Ok(own) = self_q.single() else {
@@ -88,22 +88,22 @@ fn use_stone_body(
     let stone = templates.get(go_guid).and_then(|t| t.meeting_stone);
     if let Some(key) = meeting_stone_refusal(group.as_deref(), target, level, stone) {
         trace_use(&format!("meeting stone {go_guid:#x} refused: {key}"));
-        crate::ui_action::signals::SignalSink::line(
+        crate::windows::action::signals::SignalSink::line(
             &mut signals,
-            crate::ui_action::UiError::key(key),
+            benilla_ui::frames::action::errors::UiError::key(key),
         );
         return;
     }
     // Past its own gates the stone's use is the shared one, dismount first (`0x71190c`).
-    if crate::creature_anim::dismount_first(own, &commands) {
-        crate::entities::queue_drop_own_mount(&mut ecs);
+    if crate::units::creature_anim::dismount_first(own, &commands) {
+        crate::units::entities::queue_drop_own_mount(&mut ecs);
     }
     let mut cancels = Vec::new();
     let form = own.0.unit_shapeshift_form();
     if let (Some(spells), Ok(auras)) = (spells.as_deref(), auras.single()) {
         let flags = spells.forms.get(&u32::from(form)).map_or(0, |f| f.flags);
         if crate::spell::validator::form_blocks_interact(form, flags) {
-            cancels = crate::ui_shapeshift::form_auras(form, auras, &spells.catalog);
+            cancels = crate::windows::shapeshift::form_auras(form, auras, &spells.catalog);
         }
     }
     trace_use(&format!("SEND CMSG_GAMEOBJ_USE guid={go_guid:#x}"));
@@ -114,10 +114,10 @@ fn use_stone_body(
         // Each aura cancel's drop and its listeners, its send, then the use (`0x80324d`, `0x803458`).
         ecs.queue(move |w: &mut World| {
             for id in cancels {
-                crate::ui_shapeshift::cancel_aura_step(w, id);
+                crate::windows::shapeshift::cancel_aura_step(w, id);
             }
-            crate::ui_shapeshift::send_after_raises(w, use_go);
-            crate::ui_script::live::fire_handler_events(w);
+            crate::windows::shapeshift::send_after_raises(w, use_go);
+            crate::ui_host::script::live::fire_handler_events(w);
         });
     }
 }
@@ -132,7 +132,7 @@ fn trace_use(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::go_templates::MeetingStoneTemplate;
+    use crate::game_world::go_templates::MeetingStoneTemplate;
     use benilla_protocol::messages::{GroupMemberEntry, PartyMemberStatsInfo};
 
     const MATE: u64 = 0xa11e;

@@ -9,12 +9,12 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use super::camera_channel::{Arm, SmoothChannel};
 use super::camera_dynamics::{DynamicsInput, HeadBob, SmartPivot, TerrainTilt};
 use super::camera_water::DiveTilt;
-use super::camera_zoom::{ZoomLimit, CAM_DISTANCE_MAX_RANGE};
-use crate::creature_anim::{move_flags as mf, wrap_pi};
-use crate::cvars::camera_tuning::SmoothRows;
-use crate::net::Embodied;
+use super::camera_zoom::ZoomLimit;
+use crate::host::cvars::camera_tuning::SmoothRows;
 use crate::target::WorldDropClick;
+use crate::units::creature_anim::{move_flags as mf, wrap_pi};
 use benilla_assets::materials::WowModelMaterial;
+use benilla_session::net::Embodied;
 use benilla_world::interact::{WorldClick, WorldRightClick};
 use benilla_world::model_fade::{
     floor_self_fade, self_model_fade_alpha, FadeMaterials, PendingAppearFade, RenderFade,
@@ -77,56 +77,32 @@ pub(crate) const MOUSE_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.5..=1.5;
 
 /// The camera rows' change callback: the look, zoom and follow knobs.
 pub(crate) fn on_cvar(
-    ev: On<crate::cvars::CvarChanged>,
+    ev: On<crate::host::cvars::CvarChanged>,
     mut look: ResMut<LookConfig>,
     mut zoom: ResMut<ZoomLimit>,
     mut follow: ResMut<FollowConfig>,
 ) {
-    let v = ev.num();
+    // The record's number (`0x76fb80`); its range was checked before it was stored.
+    let v = benilla_ui::script::cvar_number(&ev.new) as f32;
     match ev.key().as_str() {
         "mouseinvertpitch" => look.invert_pitch = v != 0.0,
         "mouseinvertyaw" => look.invert_yaw = v != 0.0,
         "mousespeed" => {
             look.sensitivity = v.clamp(*MOUSE_SPEED_RANGE.start(), *MOUSE_SPEED_RANGE.end());
         }
-        "camerayawmovespeed" | "camerapitchmovespeed" => {
-            if !CAMERA_SPEED_RANGE.contains(&v) {
-                warn!(
-                    "cvar {}: value out of range ({} - {}) — ignored",
-                    ev.name,
-                    CAMERA_SPEED_RANGE.start(),
-                    CAMERA_SPEED_RANGE.end()
-                );
-                return;
-            }
-            if ev.is("cameraYawMoveSpeed") {
-                look.yaw_speed = v;
-            } else {
-                look.pitch_speed = v;
-            }
-        }
+        "camerayawmovespeed" => look.yaw_speed = v,
+        "camerapitchmovespeed" => look.pitch_speed = v,
         "cameradistancemax" => {
-            if !zoom.set_distance_max(v) {
-                warn!(
-                    "cvar {}: value out of range ({} - {}) — ignored",
-                    ev.name,
-                    CAM_DISTANCE_MAX_RANGE.start(),
-                    CAM_DISTANCE_MAX_RANGE.end()
-                );
-            }
+            zoom.set_distance_max(v);
         }
-        "cameradistancemaxfactor" => zoom.set_factor(v),
+        "cameradistancemaxfactor" => zoom.set_factor(ev.num()),
         "cameradistancemovespeed" => {
-            if !zoom.set_move_speed(v) {
-                warn!("cvar {}: value out of range — ignored", ev.name);
-            }
+            zoom.set_move_speed(v);
         }
         // The stock dropdown writes 1 Smart, 4 Smarter, 2 Always, 0 Never.
         "camerasmoothstyle" => follow.style = FollowStyle::from_cvar(v),
         "camerasmoothtrackingstyle" => follow.tracking_style = FollowStyle::from_cvar(v),
-        "camerayawsmoothspeed" => {
-            follow.yaw_speed = v.clamp(*FOLLOW_SPEED_RANGE.start(), *FOLLOW_SPEED_RANGE.end());
-        }
+        "camerayawsmoothspeed" => follow.yaw_speed = v,
         "cameracustomviewsmoothing" => follow.custom_view_smoothing = ev.flag(),
         "camerasmoothpitch" => follow.smooth_pitch = ev.flag(),
         "camerasmoothyaw" => follow.smooth_yaw = ev.flag(),
@@ -147,10 +123,6 @@ pub(crate) fn on_cvar(
 /// with no acceleration.
 const LOOK_YAW_PER_SPEED: f32 = std::f32::consts::PI / 180.0 / 800.0;
 const LOOK_PITCH_PER_SPEED: f32 = std::f32::consts::PI / 180.0 / 600.0;
-
-/// The reference's validator range for the `camera*MoveSpeed`/`SmoothSpeed` CVars: an out-of-range
-/// value prints "Value out of range" and the old one stands.
-pub(crate) const CAMERA_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.1..=360.0;
 
 /// The mouse-look knobs. `invert_pitch` is 1.12's `mouseInvertPitch` checkbox
 /// (`UIOptionsFrame.lua:4`); `sensitivity` is `mousespeed`, scaling both the rotation and the click
@@ -195,8 +167,6 @@ impl LookConfig {
 /// `cameraYawSmoothSpeed`, default 180°/s: a duration divisor, as a return lasts
 /// `|Δyaw| / rate × factor`. The AUTO_FOLLOW_SPEED slider, greyed under Never.
 pub(crate) const FOLLOW_SPEED_DEFAULT: f32 = 180.0;
-/// The 1.12 slider's own range for [`FollowConfig::yaw_speed`].
-pub(crate) const FOLLOW_SPEED_RANGE: std::ops::RangeInclusive<f32> = 90.0..=270.0;
 /// The reference's 0.001 already-there and same-arm epsilon.
 const FOLLOW_EPS: f32 = 1.0e-3;
 
@@ -875,7 +845,7 @@ pub(crate) fn vehicle_fade_alpha(fade: &VehicleFade, eye: Vec3, near_clip: f32) 
 }
 
 /// The camera rig's state: the zoom, the collided arm, the mouse-look session and the pose
-/// channels. `pub(crate)` so [`crate::cursor`] can hide the cursor while looking.
+/// channels. `pub(crate)` so [`crate::ui_host::cursor`] can hide the cursor while looking.
 #[derive(Resource, Default)]
 pub(crate) struct CameraControl {
     /// Third-person orbit distance (yd), gliding toward `target_distance`.
@@ -883,9 +853,9 @@ pub(crate) struct CameraControl {
     pub(super) target_distance: f32,
     pub(super) collision_arm: CollisionArm,
     pub(super) look: Option<LookButton>,
-    /// The driven vehicle's legal facings, in world yaw ([`crate::vehicle::facing`]): a key turn
-    /// stops at a limit and a synced mouse-look holds the camera's yaw there. Set each frame by
-    /// the vehicle rig facts and at each relative move.
+    /// The driven vehicle's legal facings, in world yaw ([`crate::units::vehicle::facing`]): a key
+    /// turn stops at a limit and a synced mouse-look holds the camera's yaw there. Set each frame
+    /// by the vehicle rig facts and at each relative move.
     pub(crate) vehicle_facing: Option<(f32, f32)>,
     /// The look session has been inside `vehicle_facing` (`m_flags & 0x4`, `0x6023d0`): once set,
     /// dragging past a limit clamps the camera's yaw with the body.
@@ -949,9 +919,9 @@ pub(crate) struct CameraControl {
     pub(crate) vehicle_chase: Option<VehicleChase>,
     /// Where a vehicle seat's centre is looked at from, while a seat's camera is held. Written by the
     /// seat camera.
-    pub(crate) vehicle_head: Option<crate::vehicle::VehicleHead>,
+    pub(crate) vehicle_head: Option<crate::units::vehicle::VehicleHead>,
     /// How much of the way from there to the centre is open.
-    pub(super) clear_centre: crate::vehicle::ClearCentre,
+    pub(super) clear_centre: crate::units::vehicle::ClearCentre,
     /// The vehicle the fade last reached, to hand back opaque.
     pub(super) vehicle_faded: Option<Entity>,
     /// The vehicle zoom is on (`0x600590`): a 50 yd default max, its own saved distance.
@@ -1310,7 +1280,7 @@ fn publish_turn_or_action(world: &mut World) {
     else {
         return;
     };
-    crate::ui_script::safe_world::lend(world, |script| script.set_turn_or_action_held(turn));
+    crate::ui_host::script::safe_world::lend(world, |script| script.set_turn_or_action_held(turn));
 }
 
 /// A mouse button message as the world frame takes it, in the input pass as the message is taken
@@ -1350,11 +1320,11 @@ pub(crate) fn world_button(world: &mut World, button: MouseButton, down: bool, o
 /// the cursor (`0x519280` at `0x51fb37`), and repair mode returns to Point (`0x616270` at
 /// `0x51fb4b`). It sends nothing and consumes nothing (`0x51fb5a`): the press still turns the
 /// camera. A held payload or wrap reaches it only while the world frame holds the capture, as the
-/// game UI's filter takes such a press first ([`crate::ui_script::UiWalk::filter_mouse`]); a press
-/// another frame takes never reaches it.
+/// game UI's filter takes such a press first ([`crate::ui_host::script::UiWalk::filter_mouse`]); a
+/// press another frame takes never reaches it.
 pub(crate) fn world_right_press(world: &mut World) {
     crate::spell::targeting::cancel_targeting_on_right_press(world);
-    crate::ui_script::safe_world::lend(world, |s| {
+    crate::ui_host::script::safe_world::lend(world, |s| {
         if s.gift_wrap_armed().is_some() {
             s.clear_cursor_payload();
         }
@@ -1370,8 +1340,8 @@ pub(crate) fn world_right_press(world: &mut World) {
 /// press.
 pub(crate) fn arm_click_in_call(world: &mut World, right: bool) {
     let word = world
-        .get_resource::<crate::bindings::BindingsState>()
-        .map_or(0, crate::bindings::BindingsState::control_word);
+        .get_resource::<crate::host::bindings::BindingsState>()
+        .map_or(0, crate::host::bindings::BindingsState::control_word);
     let scripted = world
         .get_resource::<CameraControl>()
         .is_some_and(|r| r.world_mouse.scripted);
@@ -1388,16 +1358,16 @@ pub(crate) fn arm_click_in_call(world: &mut World, right: bool) {
         return;
     }
     let inspecting = world
-        .get_resource::<crate::ui_script::InspectMode>()
+        .get_resource::<crate::ui_host::script::InspectMode>()
         .is_some_and(|i| i.enabled);
     if !right && inspecting {
         return;
     }
     let drop = world
-        .get_resource::<crate::ui_script::PlayerUiClickConsumed>()
+        .get_resource::<crate::ui_host::script::PlayerUiClickConsumed>()
         .is_some_and(|c| c.0);
     let now = world
-        .get_resource::<crate::async_clock::InputEventTime>()
+        .get_resource::<crate::host::async_clock::InputEventTime>()
         .map_or(0, |t| t.0);
     let _ = world.run_system_cached(crate::target::latch_press_pick);
     let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() else {
@@ -1461,8 +1431,8 @@ pub(crate) fn cursor_to_normal_in_call(world: &mut World) {
 /// [`cursor_to_normal_in_call`]'s system: a cursor the window already handed back stays put.
 fn cursor_to_normal(
     mut rig: ResMut<CameraControl>,
-    cinematic: Option<Res<crate::cinematic::Cinematic>>,
-    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
+    cinematic: Option<Res<crate::game_world::cinematic::Cinematic>>,
+    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
     let stash = rig.cursor_stash.take();
@@ -1505,7 +1475,7 @@ pub(crate) fn cursor_bit_returned_in_call(world: &mut World) {
 /// binds.
 pub(crate) fn default_action_in_call(world: &mut World) {
     let now = world
-        .get_resource::<crate::async_clock::InputEventTime>()
+        .get_resource::<crate::host::async_clock::InputEventTime>()
         .map_or(0, |t| t.0);
     default_action_at(world, now);
 }
@@ -1522,8 +1492,8 @@ pub(crate) fn forget_armed_presses(world: &mut World) {
 /// at the clock it read (`0x86ae20` at `0x5fac64`, passed to `0x5fa450` at `0x5fac72`).
 pub(crate) fn default_action_at(world: &mut World, now: u32) {
     let word = world
-        .get_resource::<crate::bindings::BindingsState>()
-        .map_or(0, crate::bindings::BindingsState::control_word);
+        .get_resource::<crate::host::bindings::BindingsState>()
+        .map_or(0, crate::host::bindings::BindingsState::control_word);
     let scripted = world
         .get_resource::<CameraControl>()
         .is_some_and(|r| r.world_mouse.scripted);
@@ -1546,7 +1516,7 @@ pub(crate) fn default_action_at(world: &mut World, now: u32) {
     } else {
         let mut drop = armed.drop;
         let charmed = world
-            .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+            .query_filtered::<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>()
             .iter(world)
             .any(|s| s.0.unit_charmed_by().is_some());
         if charmed {
@@ -1554,8 +1524,9 @@ pub(crate) fn default_action_at(world: &mut World, now: u32) {
                 press.as_sky();
             }
             // The sky's click with a payload on entry (`0x5278d5`) never deselects (`0x5279c9`).
-            drop |= crate::ui_script::safe_world::lend(world, |s| s.cursor_payload().is_some())
-                .unwrap_or(false);
+            drop |=
+                crate::ui_host::script::safe_world::lend(world, |s| s.cursor_payload().is_some())
+                    .unwrap_or(false);
         }
         if drop {
             world.write_message(WorldDropClick);
@@ -1570,8 +1541,8 @@ pub(crate) fn default_action_at(world: &mut World, now: u32) {
     if !right {
         crate::target::click::clear_virtual_item_on_left_click(world);
     }
-    crate::ui_action::drop_item::drop_item_on_unit(world);
-    crate::ui_action::drop_item::drop_on_world_click(world);
+    crate::windows::action::drop_item::drop_item_on_unit(world);
+    crate::windows::action::drop_item::drop_on_world_click(world);
     crate::target::click::act_on_right_click(world);
     crate::target::click::select_on_click(world);
     crate::spell::targeting::commit_ground_cast_on_click(world);
@@ -1696,7 +1667,7 @@ pub(crate) fn engage_look_in_call(world: &mut World, turn: bool) {
 fn engage_in_call(
     In(turn): In<bool>,
     mut rig: ResMut<CameraControl>,
-    inspect: Option<Res<crate::ui_script::InspectMode>>,
+    inspect: Option<Res<crate::ui_host::script::InspectMode>>,
     window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
     if rig.look.is_some() {
@@ -1719,7 +1690,7 @@ fn engage_in_call(
 /// (`0x756f00` at `0x5fbb23`): the camera's pitch stays still and the move's pitch delta is handed
 /// back in [`LookSync::held_pitch_delta`] for the aim.
 pub(super) fn turn_by_move(
-    m: &crate::async_clock::LookMove,
+    m: &crate::host::async_clock::LookMove,
     (active, both_buttons): (LookButton, bool),
     rig: &mut CameraControl,
     cam: &mut FlyCam,
@@ -1777,12 +1748,12 @@ pub(super) fn turn_by_move(
 pub(super) fn limit_sync_pitch(
     aim: f32,
     tracking: bool,
-    followed: Option<&crate::net::ObjectStore>,
+    followed: Option<&benilla_session::net::ObjectStore>,
     rig: &CameraControl,
     options: &super::camera_dynamics::CameraOptions,
 ) -> f32 {
     let drunk = followed
-        .and_then(crate::vplates::drunk_turn_value)
+        .and_then(crate::units::vplates::drunk_turn_value)
         .is_some_and(|turn| turn != 0.0);
     if tracking || drunk {
         aim
@@ -1797,7 +1768,7 @@ pub(super) fn limit_sync_pitch(
 pub(super) fn body_facing_from_camera(rig: &mut CameraControl, cam: &mut FlyCam) -> f32 {
     if let Some(limit) = rig
         .vehicle_facing
-        .and_then(|r| crate::vehicle::facing::clamp(cam.yaw, r))
+        .and_then(|r| crate::units::vehicle::facing::clamp(cam.yaw, r))
     {
         let clamped = cam.yaw - super::wrap_pi(cam.yaw - limit);
         if rig.vehicle_facing_latched {
@@ -1984,7 +1955,7 @@ pub(super) fn seat_on_subject(
         && !dynamics
             .subject
             .move_flags
-            .intersects(crate::creature_anim::move_flags::FLYING);
+            .intersects(crate::units::creature_anim::move_flags::FLYING);
     // `cameraTerrainTilt`'s probe looks at the ground ahead of the subject: a level ray along its
     // facing from `feet + 5/3`, the hit pulled back `5/18`, then a `64/9` drop, so the slope is
     // that of the ground being walked onto, the subject's own under far sight.
@@ -2165,8 +2136,8 @@ pub(super) fn seat_camera(
             look * Quat::from_rotation_x(bias + rig.vehicle_pitch_offset)
         });
     // The head bob is a world-space translation of the eye, added last into the slot
-    // [`crate::camera_shake`] writes, as the reference folds the bob into the shake's accumulator
-    // and applies the pair once. Zero when nothing bobs.
+    // [`crate::player::camera_shake`] writes, as the reference folds the bob into the shake's
+    // accumulator and applies the pair once. Zero when nothing bobs.
     let translation = seated + rig.head_bob.offset();
     // Written only on a change, so a settled camera does not mark its transform changed every
     // frame; bit equality, so a sub-epsilon drift still lands.
@@ -2237,7 +2208,7 @@ pub(super) fn seat_camera(
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn apply_self_model_fade(
     mut rig: ResMut<CameraControl>,
-    self_player: Query<(Entity, Option<&crate::aura_visual::AuraNodes>), With<Embodied>>,
+    self_player: Query<(Entity, Option<&crate::spell::aura_visual::AuraNodes>), With<Embodied>>,
     children_of: Query<&Children>,
     mut parts: Query<
         (
@@ -2312,7 +2283,7 @@ pub(crate) fn apply_self_model_fade(
     };
     // Our own aura translucency (stealth, invisibility, ghost) multiplies in, since this system
     // writes the self body's alpha last; the release fires only once the product is opaque.
-    let feather = rig.self_fade_alpha * crate::aura_visual::root_alpha(aura);
+    let feather = rig.self_fade_alpha * crate::spell::aura_visual::root_alpha(aura);
     // The walked set names the anchors that belong to this model, for the card pass.
     let mut walked = EntityHashSet::default();
     apply_self_fade_to_descendants(
@@ -2801,7 +2772,7 @@ mod tests {
             let flying = name == "a flyer's ceiling";
             let mut subject = super::super::camera_dynamics::SubjectState::default();
             if flying {
-                subject.move_flags = crate::creature_anim::move_flags::FLYING;
+                subject.move_flags = crate::units::creature_anim::move_flags::FLYING;
             }
             let seat =
                 move |collide: WorldCollision, mut cams: Query<(&mut FlyCam, &mut Transform)>| {
@@ -2870,7 +2841,7 @@ mod tests {
             ..default()
         };
         let walking = SubjectState {
-            move_flags: crate::creature_anim::move_flags::FORWARD,
+            move_flags: crate::units::creature_anim::move_flags::FORWARD,
             ..default()
         };
         let dt = 1.0 / 60.0;
@@ -3415,7 +3386,7 @@ mod tests {
         cfg: FollowConfig,
         pitch: f32,
         yaw: f32,
-        flags: crate::creature_anim::move_flags::MoveFlags,
+        flags: crate::units::creature_anim::move_flags::MoveFlags,
         looking: bool,
         rate: f32,
     }
@@ -3639,7 +3610,7 @@ mod tests {
             buttons.press(MouseButton::Right);
             rig.world_mouse.update(&buttons, world_press);
             super::super::input::look_input(
-                &crate::bindings::BindingsState::default(),
+                &crate::host::bindings::BindingsState::default(),
                 &super::super::Player::default(),
                 &rig,
             )
@@ -3998,7 +3969,7 @@ mod tests {
             buttons.clear();
             world.insert_resource(buttons);
             world.insert_resource(rig);
-            world.init_resource::<crate::bindings::BindingsState>();
+            world.init_resource::<crate::host::bindings::BindingsState>();
             world.init_resource::<super::super::view_subject::ViewSubject>();
             world.init_resource::<super::super::Player>();
             let cancels = world

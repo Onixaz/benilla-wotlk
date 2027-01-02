@@ -295,6 +295,8 @@ pub enum QuestRequest {
     ConfirmAccept,
     /// `QueryQuestsCompleted()`: the empty `CMSG_QUERY_QUESTS_COMPLETED` (`0x5b1be7`).
     QueryCompleted,
+    /// `SelectQuestLogEntry()`'s minimap point (`0x5dffa0`): `clear` takes the shown one down, then `quest`'s is shown, 0 for none.
+    SelectionPoint { clear: bool, quest: u32 },
     /// The tracking load's flip of the low-level quest type: every visible object's marker is refreshed inside the load (`0x57e0d4`, `0x57e0e0`).
     TrivialTracking(bool),
 }
@@ -539,22 +541,15 @@ impl super::UiScript {
         quest_row_of(&self.model_ref(), quest_id).map(|r| r.slot)
     }
 
-    /// The selected quest's id, 0 for none: the reference's selection (`0x5dffa0`), which the app
-    /// re-finds across a rebuild.
-    pub fn quest_log_selected_id(&self) -> u32 {
-        selected_id(&self.model_ref())
+    /// The selection word (`0xc23ad8`) as the minimap point reads it: the last quest selected,
+    /// kept when that quest leaves the log, 0 after an index out of range.
+    pub fn quest_log_point_quest(&self) -> u32 {
+        self.model_ref().quest_log_point_quest
     }
 
     /// The live `questLogCollapseFilter`: bit `i` set shows sort type `i`'s quests (`0x5e08f0`).
     pub fn quest_log_collapse_filter(&self) -> i32 {
         collapse_filter(&self.model_ref())
-    }
-
-    /// Store the collapse filter the rebuild carried (`0x5e6c0e`), in the CVar and the model.
-    pub fn set_quest_log_collapse_filter(&mut self, filter: i32) {
-        if self.quest_log_collapse_filter() != filter {
-            set_collapse_filter(&mut self.model_mut(), filter);
-        }
     }
 
     /// The `AbandonQuest()` calls made with no host lent, as quest ids.
@@ -582,11 +577,6 @@ impl super::UiScript {
             matches!(c, super::ScriptCall::Quest(QuestRequest::ConfirmAccept)).then_some(())
         })
         .len() as u32
-    }
-
-    /// Set the selection, re-pointed by the app at the same quest when a rebuild shifts the rows.
-    pub fn set_quest_log_selection(&mut self, i: u32) {
-        set_field!(self, quest_log_selection, i);
     }
 }
 
@@ -740,19 +730,38 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // `SelectQuestLogEntry(index)` (`0x5e02f0` -> `0x5dffa0`): out of range clears the selection,
-    // a header leaves it where it was, as the reference's selection is a quest id.
+    // a header leaves it where it was, as the reference's selection is a quest id. Every index
+    // takes the selected quest's minimap point down first; a quest row then shows its own.
     g.set(
         "SelectQuestLogEntry",
         lua.create_function(|lua, i: Value| {
             let i = ftol_arg(lua, i, "Usage: SelectQuestLogEntry(index)")?;
             let mut model = crate::script::model_mut_of(lua);
+            let clear = model.quest_log_point_quest != 0;
+            let mut shown = 0;
             match (i as usize)
                 .checked_sub(1)
                 .and_then(|n| model.quest_log.get(n))
+                .map(|e| (e.is_header, e.quest_id))
             {
-                None => model.quest_log_selection = 0,
-                Some(e) if e.is_header => {}
-                Some(_) => model.quest_log_selection = i as u32,
+                None => {
+                    model.quest_log_selection = 0;
+                    model.quest_log_point_quest = 0;
+                }
+                Some((true, _)) => {}
+                Some((false, id)) => {
+                    model.quest_log_selection = i as u32;
+                    model.quest_log_point_quest = id;
+                    shown = id;
+                }
+            }
+            drop(model);
+            if clear || shown != 0 {
+                let request = QuestRequest::SelectionPoint {
+                    clear,
+                    quest: shown,
+                };
+                super::calls::make(lua, super::ScriptCall::Quest(request));
             }
             Ok(())
         })?,
@@ -799,7 +808,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
             let row = match n {
-                Some(n) => quest_row(lua, &model, n as i64),
+                // Chopped to a qword, its low dword the row (`0x5e41fc`): 2^32 + 1 is row 1.
+                Some(n) => quest_row(lua, &model, i64::from(super::binding_abi::chop(n))),
                 None => quest_row(lua, &model, i64::from(model.quest_log_selection)),
             };
             Ok(row.as_ref().map_or(0, leader_board_count))
@@ -1320,8 +1330,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // ── The party share ──────────────────────────────────────────────────────
     /// The row the share verbs read: the 1-based `index` given, else the selection (`0x5df520`,
     /// `0x5e4ed0`); the tracker passes its own quest's row (`WatchFrame.lua:1010`, `:1089`).
+    /// A bare `lua_tonumber` chopped to a qword, its low dword the row (`0x5df547`, `0x5e4ef8`):
+    /// 2^32 is 0, the selection, and 2^32 + 1 row 1.
     fn share_row(lua: &Lua, model: &Model, index: Option<Value>) -> Option<QuestLogEntryView> {
-        let index = super::binding_abi::coerced_number(lua, index) as i64;
+        let index = i64::from(super::binding_abi::chop(
+            super::binding_abi::coerced_number(lua, index),
+        ));
         let row = if index != 0 {
             index
         } else {

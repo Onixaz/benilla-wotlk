@@ -6,6 +6,9 @@
 //! visible rows first; every Lua index is 1-based into that whole array, and
 //! `GetNumTrainerServices` (`0x593d10`) counts only the visible rows.
 
+use crate::script::binding_abi::opt_string;
+use crate::script::model_ref_of;
+use crate::script::skills::collate;
 use std::collections::HashSet;
 
 use mlua::{Lua, MultiValue, Value};
@@ -262,7 +265,7 @@ fn with_window<R>(lua: &Lua, f: impl FnOnce(Option<&TrainerWindow>) -> R) -> R {
     }
     #[cfg(any(test, feature = "fixtures"))]
     {
-        let model = read(lua);
+        let model = model_ref_of(lua);
         (f.take().expect("once"))(model.trainer.as_ref())
     }
     #[cfg(not(any(test, feature = "fixtures")))]
@@ -298,13 +301,6 @@ fn with_window_mut<R>(lua: &Lua, f: impl FnOnce(Option<&mut TrainerWindow>) -> R
 enum Row {
     Header(usize),
     Service(usize),
-}
-
-/// Folds case, raw bytes breaking ties, as the reference's case-insensitive UTF-8 sort.
-fn collate(a: &str, b: &str) -> std::cmp::Ordering {
-    a.to_lowercase()
-        .cmp(&b.to_lowercase())
-        .then_with(|| a.cmp(b))
 }
 
 const TRAINER_TYPE_TRADESKILL: u32 = 2;
@@ -489,7 +485,7 @@ fn commit(
     lua: &Lua,
     edit: impl FnOnce(&mut TrainerWindow) -> mlua::Result<()>,
 ) -> mlua::Result<()> {
-    let filter = type_filter(&read(lua));
+    let filter = type_filter(&model_ref_of(lua));
     with_window_mut(lua, |w| match w {
         Some(w) => {
             edit(w)?;
@@ -538,18 +534,6 @@ fn other_lines(w: &TrainerWindow, keep: Option<u32>) -> HashSet<u32> {
         .map(|g| g.key)
         .filter(|&k| Some(k) != keep)
         .collect()
-}
-
-fn opt_str(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
-    Ok(match s {
-        Some(s) => Value::String(lua.create_string(s)?),
-        None => Value::Nil,
-    })
-}
-
-fn read(lua: &Lua) -> mlua::AppDataRef<'_, crate::script::ModelCell> {
-    lua.app_data_ref::<crate::script::ModelCell>()
-        .expect("model app_data")
 }
 
 /// The setter's zero leg (`0x5940e0`) on an open trainer: `TRAINER_CLOSED` (`0x594108`), the
@@ -637,9 +621,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
             });
             Ok(MultiValue::from_vec(vec![
-                opt_str(lua, name.as_deref())?,
-                opt_str(lua, sub.as_deref())?,
-                opt_str(lua, kind)?,
+                opt_string(lua, name.as_deref())?,
+                opt_string(lua, sub.as_deref())?,
+                opt_string(lua, kind)?,
                 binding_abi::flag(expanded),
             ]))
         })?,
@@ -649,13 +633,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua,
         "GetTrainerServiceSkillLine",
         "Usage: GetTrainerServiceSkillLine(index)",
-        |lua, s| opt_str(lua, s.and_then(|(_, s)| s.skill_line.as_deref())),
+        |lua, s| opt_string(lua, s.and_then(|(_, s)| s.skill_line.as_deref())),
     )?;
     getter(
         lua,
         "GetTrainerServiceIcon",
         "Usage: GetTrainerServiceIcon(index)",
-        |lua, s| opt_str(lua, s.and_then(|(_, s)| s.texture.as_deref())),
+        |lua, s| opt_string(lua, s.and_then(|(_, s)| s.texture.as_deref())),
     )?;
     // `0x5959d0`: the description parsed at the call, a recipe's product asked with the trainer's
     // record callback.
@@ -670,7 +654,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .flatten()
                     .unwrap_or_else(|| s.description.clone())
             });
-            opt_str(lua, text.as_deref())
+            opt_string(lua, text.as_deref())
         },
     )?;
     getter(
@@ -703,7 +687,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let text = s
                 .filter(|(_, s)| s.category != TrainerServiceCategory::Used)
                 .and_then(|(_, s)| s.step_increase.as_deref());
-            opt_str(lua, text)
+            opt_string(lua, text)
         },
     )?;
     // `0x596290`: a recipe's product link off the item cache at the call.
@@ -713,7 +697,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "Usage: GetTrainerServiceItemLink(index)",
         |lua, s| {
             let link = s.and_then(|(si, s)| service_live(si, s).item_link);
-            opt_str(lua, link.as_deref())
+            opt_string(lua, link.as_deref())
         },
     )?;
 
@@ -778,7 +762,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 service_live(si, &s).ability_reqs.get(n).cloned().flatten()
             });
             Ok(MultiValue::from_vec(vec![
-                opt_str(lua, req.as_ref().and_then(|r| r.name.as_deref()))?,
+                opt_string(lua, req.as_ref().and_then(|r| r.name.as_deref()))?,
                 binding_abi::flag(req.is_none_or(|r| r.met)),
             ]))
         })?,
@@ -830,7 +814,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let bit = type_from_str(&kind.to_string_lossy()).ok_or_else(|| {
                 mlua::Error::runtime("Bad service type in GetTrainerServiceTypeFilter")
             })?;
-            Ok(binding_abi::flag(type_filter(&read(lua)) & (1 << bit) != 0))
+            Ok(binding_abi::flag(
+                type_filter(&model_ref_of(lua)) & (1 << bit) != 0,
+            ))
         })?,
     )?;
 
@@ -892,7 +878,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             });
             names
                 .iter()
-                .map(|n| opt_str(lua, n.as_deref()))
+                .map(|n| opt_string(lua, n.as_deref()))
                 .collect::<mlua::Result<Vec<_>>>()
                 .map(MultiValue::from_vec)
         })?,

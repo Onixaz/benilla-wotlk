@@ -5,9 +5,10 @@ use mlua::{Lua, Variadic};
 /// Install `bit`: its eight functions (`reference/3.3.5a-shapes.tsv`), on 32-bit words.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let bit = lua.create_table()?;
-    // `__ftol2` (`0x88b9f6`): truncate to an integer and keep the low 32 bits.
+    // `_ftol2` (`0x88b9f6`, called directly): truncate into 64 bits and keep the low 32, so 2^32 + 5
+    // is 5, and NaN or anything past +-2^63 is 0 (the low dword of the integer indefinite).
     fn word(v: f64) -> u32 {
-        v as i64 as u32
+        super::binding_abi::chop(v) as u32
     }
     // Every result but `arshift` and `mod` is pushed unsigned: a negative int gains 2^32.
     fn unsigned(v: u32) -> f64 {

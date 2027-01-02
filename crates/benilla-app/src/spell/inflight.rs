@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 
-use crate::creature_anim::{CastEvent, CastEventKind, Casting, PlaySeq};
-use crate::net::{ClientCommand, GuidIndex, NetCommands, SelfGuid};
-use crate::ui_action::Spells;
+use crate::units::creature_anim::{CastEvent, CastEventKind, Casting, PlaySeq};
+use crate::windows::action::Spells;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, SelfGuid};
 
 /// The pending-spell list (`[0xaf5254]`): a record per sent attempt keyed by count, spell and caster, released by its answer alone (`0x805180`, `0x809af0`, `0x809c70`, `0x806200`) or the teardown (`0x807526`).
 #[derive(Resource, Default)]
@@ -202,8 +202,10 @@ impl PendingCast {
 }
 
 /// The world's teardown empties the pending-spell list (`0x406510` -> `0x742bb0` -> `0x8073a0`, `0x807526`).
-pub(crate) fn clear_on_world_leave(mut pending: ResMut<PendingCast>) {
-    pending.clear();
+pub(crate) fn clear_on_world_leave(world: &mut World) {
+    if let Some(mut pending) = world.get_resource_mut::<PendingCast>() {
+        pending.clear();
+    }
 }
 
 /// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit has a cast time for it (`0x6d68d0` for the player, `0x71ad20` for a pet), started or not, or it is on-next-swing (`0x8062a6`-`0x8062fe`), the enchanting item's release (`0x806258`), the cast end (`0x806358`), the whole finish (`0x806366` -> `0x8054f0`: chain, release, gated selection), then the repeat stop where `stops_repeat` asks it (`0x8063c5`, `0x80646b` -> `0x806375`). A missing spell row ends nothing (`0x80622d`), and a caster that does not resolve to a unit skips the end and the finish (`0x806345`).
@@ -215,7 +217,7 @@ pub(crate) fn cancel_records(
 ) {
     let active = world.get_resource::<SelfGuid>().and_then(|g| g.0);
     let controlled = world
-        .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+        .query_filtered::<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .and_then(|s| s.0.unit_pet_guid());
@@ -236,10 +238,10 @@ pub(crate) fn cancel_records(
                         let mods = world.get_resource::<crate::spell::SpellModifiers>();
                         let level = crate::spell::unit_spell_level(
                             def,
-                            world.get::<crate::net::ObjectStore>(e),
-                            world.get::<crate::net::SelfPlayer>(e).is_some(),
+                            world.get::<benilla_session::net::ObjectStore>(e),
+                            world.get::<benilla_session::net::SelfPlayer>(e).is_some(),
                             world
-                                .get_resource::<crate::ui_spellbook::SkillLines>()
+                                .get_resource::<crate::windows::spellbook::SkillLines>()
                                 .map(|s| &*s.catalog),
                             Some(&spells.catalog),
                             world.get_resource::<crate::items::Items>(),
@@ -255,10 +257,11 @@ pub(crate) fn cancel_records(
                 });
             }
         }
-        let unit_present = crate::ui_action::refusal_unit_present(world, unit);
+        let unit_present = crate::windows::action::refusal_unit_present(world, unit);
         if record.item.is_some() && record.caster != 0 {
-            if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-                ui.cast_edge(crate::ui_cast::CastBarEdge::CastItemCancelled(
+            if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>()
+            {
+                ui.cast_edge(crate::windows::cast::CastBarEdge::CastItemCancelled(
                     record.caster,
                 ));
             }
@@ -269,6 +272,9 @@ pub(crate) fn cancel_records(
                 .is_some_and(|c| c.ended_by(record.spell_id, record.count));
             if ended {
                 world.entity_mut(e).remove::<Casting>();
+                if Some(unit) == active {
+                    crate::player::cast_track::cast_ended(world, record.spell_id);
+                }
             }
             let seq = world.get_resource_or_init::<PlaySeq>().next();
             world.write_message(CastEvent {
@@ -283,17 +289,17 @@ pub(crate) fn cancel_records(
                 seq,
             });
         }
-        if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+        if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
             if unit_present {
                 // The end names the cancelled record's own spell and count (`0x7fee19`, `0x7fee2c`).
-                ui.cast_edge(crate::ui_cast::CastBarEdge::Failed {
+                ui.cast_edge(crate::windows::cast::CastBarEdge::Failed {
                     caster: unit,
                     spell_id: record.spell_id,
                     cast_count: record.count,
                     reason: benilla_protocol::messages::wotlk_cast_fail_shared(wire_reason),
                 });
                 // `0x806366` -> `0x8054f0`: the whole finish, chain, release and gated selection.
-                ui.cast_edge(crate::ui_cast::CastBarEdge::RefusalFinish(
+                ui.cast_edge(crate::windows::cast::CastBarEdge::RefusalFinish(
                     crate::spell::RefusalFinish {
                         spell_id: record.spell_id,
                         cast_count: record.count,
@@ -305,7 +311,7 @@ pub(crate) fn cancel_records(
                 ));
             }
             if stops_repeat {
-                ui.cast_edge(crate::ui_cast::CastBarEdge::RecastStop);
+                ui.cast_edge(crate::windows::cast::CastBarEdge::RecastStop);
             }
         }
     }
@@ -377,7 +383,7 @@ const TARGET_DEAD_REASON: u8 = 0x6d;
 /// The pet setter's modal test and cancel (`0x5d6afb`-`0x5d6b24`): a record of the new head, a changed guid or an empty head cancels the handed guid's records (`0x806390`, reason `0x1b` at `0x8063c1`).
 pub(crate) fn pet_setter_cancel(world: &mut World, changed: bool, handed: u64) {
     let head = world
-        .get_resource::<crate::ui_pet::PetList>()
+        .get_resource::<crate::windows::pet::PetList>()
         .and_then(|l| l.head());
     let Some(mut pending) = world.get_resource_mut::<PendingCast>() else {
         return;
@@ -564,7 +570,7 @@ impl AutoRepeatActive {
     pub(crate) fn set(
         &mut self,
         spell_id: u32,
-        sink: &mut dyn crate::ui_action::signals::SignalSink,
+        sink: &mut dyn crate::windows::action::signals::SignalSink,
     ) -> bool {
         if self.0 == Some(spell_id) {
             return false;
@@ -579,7 +585,10 @@ impl AutoRepeatActive {
     /// Clear it (`0x807560`): a held spell signals the stop while no auto-ranged spell is set.
     /// Whether one was held.
     #[cfg(test)]
-    pub(crate) fn clear(&mut self, sink: &mut dyn crate::ui_action::signals::SignalSink) -> bool {
+    pub(crate) fn clear(
+        &mut self,
+        sink: &mut dyn crate::windows::action::signals::SignalSink,
+    ) -> bool {
         let held = self.0.take().is_some();
         if held && self.1.is_none() {
             sink.signal("STOP_AUTOREPEAT_SPELL");
@@ -597,7 +606,7 @@ impl AutoRepeatActive {
     pub(crate) fn set_ranged(
         &mut self,
         spell_id: Option<u32>,
-        sink: &mut dyn crate::ui_action::signals::SignalSink,
+        sink: &mut dyn crate::windows::action::signals::SignalSink,
     ) {
         if self.1 == spell_id {
             return;
@@ -651,10 +660,10 @@ pub(crate) fn end_ranged_mode(world: &mut World) {
     };
     if let Ok(mut e) = world.get_entity_mut(entity) {
         e.remove::<(
-            crate::creature_anim::AutoRepeatArmed,
-            crate::creature_anim::RangedHold,
-            crate::creature_anim::NockedAmmo,
-            crate::creature_anim::NockLatch,
+            crate::units::creature_anim::AutoRepeatArmed,
+            crate::units::creature_anim::RangedHold,
+            crate::units::creature_anim::NockedAmmo,
+            crate::units::creature_anim::NockLatch,
         )>();
     }
 }
@@ -691,9 +700,9 @@ pub(crate) fn auto_repeat_finish(world: &mut World) {
     if !stop {
         return;
     }
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         ui.fire("STOP_AUTOREPEAT_SPELL", Vec::new());
-        ui.cast_edge(crate::ui_cast::CastBarEdge::AutoRepeatMeleeLeave);
+        ui.cast_edge(crate::windows::cast::CastBarEdge::AutoRepeatMeleeLeave);
     }
 }
 
@@ -703,7 +712,7 @@ pub(crate) fn auto_repeat_melee_leave(world: &mut World) {
         .get_resource::<AutoRepeatActive>()
         .is_some_and(|a| a.0.is_some());
     if restarted {
-        crate::auto_combat::melee_leave_now(world);
+        crate::spell::auto_combat::melee_leave_now(world);
     }
 }
 
@@ -718,8 +727,8 @@ pub(crate) fn cancel_auto_repeat_records_and_tail(
 }
 
 fn schedule_auto_repeat_finish(world: &mut World) {
-    match world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-        Some(mut ui) => ui.cast_edge(crate::ui_cast::CastBarEdge::AutoRepeatFinish),
+    match world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
+        Some(mut ui) => ui.cast_edge(crate::windows::cast::CastBarEdge::AutoRepeatFinish),
         None => auto_repeat_finish(world),
     }
 }
@@ -741,14 +750,14 @@ fn begin_auto_repeat_cancel(active: &mut AutoRepeatActive) -> Option<u32> {
 /// `World` lent; a world with no event queue runs them in place.
 fn finish_auto_repeat_cancel(world: &mut World, spell_id: u32, except: Option<(u32, u8)>) {
     if world
-        .get_resource::<crate::ui_script::live::UiEvents>()
+        .get_resource::<crate::ui_host::script::live::UiEvents>()
         .is_some()
     {
-        if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-            ui.cast_edge(crate::ui_cast::CastBarEdge::AutoRepeatRecords { spell_id, except });
-            ui.cast_edge(crate::ui_cast::CastBarEdge::AutoRepeatFinish);
+        if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
+            ui.cast_edge(crate::windows::cast::CastBarEdge::AutoRepeatRecords { spell_id, except });
+            ui.cast_edge(crate::windows::cast::CastBarEdge::AutoRepeatFinish);
         }
-        crate::ui_script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
         return;
     }
     cancel_auto_repeat_records_started(world, spell_id, except);
@@ -787,7 +796,7 @@ pub(crate) fn press_cancel_auto_repeat(
     auto_repeat: &mut AutoRepeatActive,
     commands: &mut Commands,
     net: Option<&NetCommands>,
-    sink: &mut dyn crate::ui_action::signals::SignalSink,
+    sink: &mut dyn crate::windows::action::signals::SignalSink,
 ) -> bool {
     let Some(spell_id) = begin_auto_repeat_cancel(auto_repeat) else {
         return false;
@@ -799,10 +808,10 @@ pub(crate) fn press_cancel_auto_repeat(
     }
     if let Some(e) = entity {
         commands.entity(e).remove::<(
-            crate::creature_anim::AutoRepeatArmed,
-            crate::creature_anim::RangedHold,
-            crate::creature_anim::NockedAmmo,
-            crate::creature_anim::NockLatch,
+            crate::units::creature_anim::AutoRepeatArmed,
+            crate::units::creature_anim::RangedHold,
+            crate::units::creature_anim::NockedAmmo,
+            crate::units::creature_anim::NockLatch,
         )>();
     }
     if !sink.cancel_auto_repeat_records(spell_id, None) {
@@ -834,7 +843,7 @@ enum CancelBy {
 }
 
 /// What the cancels read and write: the move verbs' and the Esc cancel, each a script call
-/// (`SpellStopCasting`) and lands in call order ([`crate::script_calls`]).
+/// (`SpellStopCasting`) and lands in call order ([`crate::ui_host::script_calls`]).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct SelfCancel<'w, 's> {
     pending: ResMut<'w, PendingCast>,
@@ -842,13 +851,13 @@ pub(crate) struct SelfCancel<'w, 's> {
     channel: Res<'w, ActiveChannel>,
     auto_repeat: ResMut<'w, AutoRepeatActive>,
     /// The cancel's bar end, fired by the caller inside the press (`0x806200`).
-    pub(crate) press: crate::ui_cast::PressSignals<'w>,
+    pub(crate) press: crate::windows::cast::PressSignals<'w>,
     spells: Option<Res<'w, Spells>>,
     mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     // The cast-time test's spell rank: the skill lines and the worn weapons' templates.
-    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
     items: Option<Res<'w, crate::items::Items>>,
-    stores: Query<'w, 's, &'static crate::net::ObjectStore>,
+    stores: Query<'w, 's, &'static benilla_session::net::ObjectStore>,
     net: Res<'w, NetCommands>,
     self_guid: Res<'w, SelfGuid>,
     index: Res<'w, GuidIndex>,
@@ -921,10 +930,10 @@ impl SelfCancel<'_, '_> {
         // Esc stops one thing, auto-repeat first.
         let esc = by == CancelBy::Esc;
         let esc = if esc && auto_repeat.0.is_some() {
-            if *crate::net::CAST_TRACE {
+            if *benilla_session::net::CAST_TRACE {
                 info!("cast-trace: LOCAL auto-repeat self-cancel (esc), CMSG_CANCEL_AUTO_REPEAT_SPELL");
             }
-            crate::creature_anim::cancel_auto_repeat_local(
+            crate::units::creature_anim::cancel_auto_repeat_local(
                 self_e,
                 auto_repeat,
                 ecs,
@@ -959,7 +968,7 @@ impl SelfCancel<'_, '_> {
                     spell_id,
                 )
             {
-                if *crate::net::CAST_TRACE {
+                if *benilla_session::net::CAST_TRACE {
                     info!("cast-trace: LOCAL self-cancel — {slot:?} ({by:?}), CMSG_CANCEL_CAST");
                 }
                 // The cancel names the cancelled record's own count (`0x8062de`).
@@ -1088,7 +1097,7 @@ impl SelfCancel<'_, '_> {
                     |d| d.channel_interrupt_flags & CHANNEL_INTERRUPT_MOVING != 0,
                     spell_id,
                 ) {
-                    if *crate::net::CAST_TRACE {
+                    if *benilla_session::net::CAST_TRACE {
                         info!("cast-trace: LOCAL channel self-cancel — spell {spell_id}, CMSG_CANCEL_CHANNELLING");
                     }
                     let _ = net.0.send(ClientCommand::CancelChannelling { spell_id });
@@ -1118,12 +1127,12 @@ mod tests {
             channel_interrupt_flags,
             ..Default::default()
         };
-        let spells = |cast: SpellDisplay, channel: SpellDisplay| crate::ui_action::Spells {
+        let spells = |cast: SpellDisplay, channel: SpellDisplay| crate::windows::action::Spells {
             catalog: SpellCatalog::from_displays(std::collections::HashMap::from([
                 (FIREBALL, cast),
                 (CHANNEL, channel),
             ])),
-            ..crate::ui_action::Spells::empty_for_tests()
+            ..crate::windows::action::Spells::empty_for_tests()
         };
         let mut ours = PendingCast::default();
         ours.file(PendingRecord::player(FIREBALL, 1, ME));
@@ -1228,25 +1237,17 @@ mod tests {
     /// The pet setter's modal cancel (`0x5d6afb`-`0x5d6b24`), on a world with the pet streamed.
     #[test]
     fn the_world_leave_drops_a_record_no_answer_named() {
-        use crate::char_select::ClientState;
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
-            .insert_state(ClientState::InWorld)
-            .init_resource::<PendingCast>()
-            .add_systems(OnExit(ClientState::InWorld), clear_on_world_leave);
-        app.update();
+        let mut world = World::new();
+        world.init_resource::<PendingCast>();
         let count = {
-            let mut pending = app.world_mut().resource_mut::<PendingCast>();
+            let mut pending = world.resource_mut::<PendingCast>();
             let count = pending.take_count();
             pending.file(PendingRecord::player(133, count, 7));
             assert!(pending.in_flight());
             count
         };
-        app.world_mut()
-            .resource_mut::<NextState<ClientState>>()
-            .set(ClientState::CharSelect);
-        app.update();
-        let mut pending = app.world_mut().resource_mut::<PendingCast>();
+        clear_on_world_leave(&mut world);
+        let mut pending = world.resource_mut::<PendingCast>();
         assert!(pending.records().is_empty(), "the leave empties the list");
         assert!(pending.current().is_none(), "nothing reads as current");
         assert_ne!(pending.take_count(), count, "the counter runs on");
@@ -1297,8 +1298,8 @@ mod tests {
             world.insert_resource(spells());
             world.init_resource::<GuidIndex>();
             world.init_resource::<PendingCast>();
-            world.init_resource::<crate::ui_script::live::UiEvents>();
-            world.insert_resource(crate::ui_pet::PetList(head.to_vec()));
+            world.init_resource::<crate::ui_host::script::live::UiEvents>();
+            world.insert_resource(crate::windows::pet::PetList(head.to_vec()));
             let pet = world.spawn((
                 Casting {
                     spell_id: CLAW,
@@ -1307,7 +1308,7 @@ mod tests {
                     listed: true,
                     hidden: false,
                 },
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_OBJECT_TYPE,
                     0x9,
                 )])),
@@ -1341,16 +1342,16 @@ mod tests {
             assert!(world.get::<Casting>(pet).is_none());
             assert_eq!(
                 world
-                    .resource::<crate::ui_script::live::UiEvents>()
+                    .resource::<crate::ui_host::script::live::UiEvents>()
                     .cast_edges(),
                 [
-                    crate::ui_cast::CastBarEdge::Failed {
+                    crate::windows::cast::CastBarEdge::Failed {
                         caster: PET,
                         spell_id: CLAW,
                         cast_count: 4,
                         reason: benilla_protocol::messages::wotlk_cast_fail_shared(0x1b)
                     },
-                    crate::ui_cast::CastBarEdge::RefusalFinish(crate::spell::RefusalFinish {
+                    crate::windows::cast::CastBarEdge::RefusalFinish(crate::spell::RefusalFinish {
                         spell_id: CLAW,
                         cast_count: 4,
                         caster: PET,
@@ -1358,7 +1359,7 @@ mod tests {
                         gate: false,
                         target: 0,
                     }),
-                    crate::ui_cast::CastBarEdge::RecastStop
+                    crate::windows::cast::CastBarEdge::RecastStop
                 ]
             );
         }
@@ -1502,7 +1503,9 @@ mod tests {
                 benilla_protocol::field::FIELD_UNIT_LEVEL,
                 80,
             )]);
-            world.entity_mut(unit).insert(crate::net::ObjectStore(pet));
+            world
+                .entity_mut(unit)
+                .insert(benilla_session::net::ObjectStore(pet));
             let record = PendingRecord {
                 pet: true,
                 ..PendingRecord::player(CLAW, 4, PET)
@@ -1556,9 +1559,9 @@ mod tests {
     /// the real `SpellStopCasting()` and apply what it queued.
     mod local_cancel {
         use super::*;
-        use crate::creature_anim::PlaySeq;
-        use crate::net::{Guid, GuidIndex, NetCommands, SelfGuid, SelfPlayer};
+        use crate::units::creature_anim::PlaySeq;
         use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_session::net::{Guid, GuidIndex, NetCommands, SelfGuid, SelfPlayer};
         use benilla_ui::script::{ScriptCall, UiScript};
         use bevy::ecs::system::RunSystemOnce;
         use std::collections::HashMap;
@@ -1568,7 +1571,7 @@ mod tests {
 
         /// `SpellStopCasting()` with the world lent, as the press asks it.
         fn stop_casting(app: &mut App) -> Option<i64> {
-            crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 s.eval::<Option<i64>>("return SpellStopCasting()")
             })
             .expect("a VM")
@@ -1576,23 +1579,26 @@ mod tests {
         }
 
         /// Our cast running on the unit, which the local cancel ends (`0x806200`).
-        fn running_cast() -> crate::ui_cast::UnitCasts {
-            let mut casts = crate::ui_cast::UnitCasts::default();
+        fn running_cast() -> crate::windows::cast::UnitCasts {
+            let mut casts = crate::windows::cast::UnitCasts::default();
             casts.run_for_test(10, FIREBALL, 1);
             casts
         }
 
         fn harness(
             displays: HashMap<u32, SpellDisplay>,
-        ) -> (App, crossbeam_channel::Receiver<crate::net::ClientCommand>) {
+        ) -> (
+            App,
+            crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+        ) {
             let (tx, rx) = crossbeam_channel::unbounded();
             let mut app = App::new();
             app.add_message::<CastEvent>()
-                .init_resource::<crate::ui_script::live::UiEvents>()
-                .init_resource::<crate::ui_cast::PressEdges>()
-                .init_resource::<crate::ui_script::UiClock>()
+                .init_resource::<crate::ui_host::script::live::UiEvents>()
+                .init_resource::<crate::windows::cast::PressEdges>()
+                .init_resource::<crate::ui_host::script::UiClock>()
                 .insert_resource(running_cast())
-                .init_resource::<crate::names::NameCache>()
+                .init_resource::<crate::units::names::NameCache>()
                 .init_resource::<PendingCast>()
                 .init_resource::<QueuedMeleeSpell>()
                 .init_resource::<ActiveChannel>()
@@ -1601,14 +1607,14 @@ mod tests {
                 .init_resource::<SelfGuid>()
                 .init_resource::<PlaySeq>()
                 .insert_resource(NetCommands(tx))
-                .insert_resource(crate::ui_action::Spells {
+                .insert_resource(crate::windows::action::Spells {
                     catalog: SpellCatalog::from_displays(displays),
                     // Row 0, a default spell's, is a 2000 ms cast; row 1 is the instant one.
                     cast_times: benilla_formats::SpellCastTimeCatalog::from_rows([
                         (0, cast_row(2000)),
                         (1, cast_row(0)),
                     ]),
-                    ..crate::ui_action::Spells::empty_for_tests()
+                    ..crate::windows::action::Spells::empty_for_tests()
                 });
             let self_e = app.world_mut().spawn((Guid(10), SelfPlayer)).id();
             app.world_mut()
@@ -1655,7 +1661,7 @@ mod tests {
                     .unwrap();
                 let sent = rx
                     .try_iter()
-                    .any(|c| matches!(c, crate::net::ClientCommand::CancelCast { .. }));
+                    .any(|c| matches!(c, benilla_session::net::ClientCommand::CancelCast { .. }));
                 assert_eq!(sent, sends, "known {known}");
                 assert!(!app.world().resource::<PendingCast>().in_flight());
             }
@@ -1675,7 +1681,7 @@ mod tests {
                 };
                 let (mut app, rx) = harness(HashMap::from([(FIREBALL, def)]));
                 app.world_mut()
-                    .resource_mut::<crate::ui_action::Spells>()
+                    .resource_mut::<crate::windows::action::Spells>()
                     .cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(
                     0,
                     benilla_formats::SpellCastTime {
@@ -1685,7 +1691,7 @@ mod tests {
                     },
                 )]);
                 app.world_mut()
-                    .insert_resource(crate::ui_spellbook::SkillLines {
+                    .insert_resource(crate::windows::spellbook::SkillLines {
                         catalog: std::sync::Arc::new(
                             benilla_formats::SkillLineCatalog::from_spell_lines([(FIREBALL, 8)]),
                         ),
@@ -1698,7 +1704,7 @@ mod tests {
                 let me = app.world().resource::<GuidIndex>().0[&10];
                 app.world_mut()
                     .entity_mut(me)
-                    .insert(crate::net::ObjectStore(fields));
+                    .insert(benilla_session::net::ObjectStore(fields));
                 app.world_mut()
                     .resource_mut::<PendingCast>()
                     .arm(FIREBALL, 1);
@@ -1710,7 +1716,7 @@ mod tests {
                     .unwrap();
                 let sent = rx
                     .try_iter()
-                    .any(|c| matches!(c, crate::net::ClientCommand::CancelCast { .. }));
+                    .any(|c| matches!(c, benilla_session::net::ClientCommand::CancelCast { .. }));
                 assert_eq!(sent, sends, "level {level}, rank {rank}");
             }
         }
@@ -1750,7 +1756,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 edges[0],
-                crate::ui_cast::CastBarEdge::Cancelled {
+                crate::windows::cast::CastBarEdge::Cancelled {
                     caster: 10,
                     spell_id: HEROIC_STRIKE,
                     cast_count: 4,
@@ -1759,9 +1765,9 @@ mod tests {
             );
             assert!(matches!(
                 edges[1],
-                crate::ui_cast::CastBarEdge::RefusalFinish(_)
+                crate::windows::cast::CastBarEdge::RefusalFinish(_)
             ));
-            assert_eq!(edges[2], crate::ui_cast::CastBarEdge::RecastStop);
+            assert_eq!(edges[2], crate::windows::cast::CastBarEdge::RecastStop);
             assert!(
                 app.world()
                     .resource::<QueuedMeleeSpell>()
@@ -1804,14 +1810,15 @@ mod tests {
                 .unwrap();
         }
 
-        /// Apply the `SpellStopCasting()` calls the VM queued, as `crate::script_calls` does.
+        /// Apply the `SpellStopCasting()` calls the VM queued, as `crate::ui_host::script_calls`
+        /// does.
         fn apply_stops(app: &mut App) {
             app.world_mut()
                 .run_system_once(
                     |mut script: NonSendMut<UiScript>,
                      mut cancel: SelfCancel,
-                     mut ui: ResMut<crate::ui_script::live::UiEvents>| {
-                        crate::script_calls::in_call_order(&mut script, |_, call| {
+                     mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
+                        crate::ui_host::script_calls::in_call_order(&mut script, |_, call| {
                             if call == ScriptCall::SpellStopCasting {
                                 cancel.stop_casting();
                                 // The cancel's edges, queued in turn as the call returns (`0x806200`).
@@ -1821,7 +1828,7 @@ mod tests {
                     },
                 )
                 .unwrap();
-            crate::ui_script::live::fire_handler_events(app.world_mut());
+            crate::ui_host::script::live::fire_handler_events(app.world_mut());
         }
 
         #[test]
@@ -1843,7 +1850,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelCast {
+                    Ok(benilla_session::net::ClientCommand::CancelCast {
                         spell_id: FIREBALL,
                         ..
                     })
@@ -1856,7 +1863,7 @@ mod tests {
             );
             assert!(
                 !app.world()
-                    .resource::<crate::ui_cast::UnitCasts>()
+                    .resource::<crate::windows::cast::UnitCasts>()
                     .casting(10),
                 "the cancel ends our running cast locally (`0x806200`): INTERRUPTED, then STOP"
             );
@@ -1891,7 +1898,7 @@ mod tests {
             );
             assert!(app
                 .world()
-                .resource::<crate::ui_cast::UnitCasts>()
+                .resource::<crate::windows::cast::UnitCasts>()
                 .casting(10));
         }
 
@@ -1907,7 +1914,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelCast {
+                    Ok(benilla_session::net::ClientCommand::CancelCast {
                         spell_id: FIREBALL,
                         ..
                     })
@@ -1933,7 +1940,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelCast {
+                    Ok(benilla_session::net::ClientCommand::CancelCast {
                         spell_id: FIREBALL,
                         ..
                     })
@@ -1963,7 +1970,7 @@ mod tests {
             assert!(app.world().resource::<PendingCast>().in_flight());
             assert!(app
                 .world()
-                .resource::<crate::ui_cast::UnitCasts>()
+                .resource::<crate::windows::cast::UnitCasts>()
                 .casting(10));
         }
 
@@ -2011,7 +2018,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelAutoRepeat)
+                    Ok(benilla_session::net::ClientCommand::CancelAutoRepeat)
                 ),
                 "the auto-repeat cancel ships first — the reference's priority branch"
             );
@@ -2023,7 +2030,7 @@ mod tests {
             );
             assert!(
                 app.world()
-                    .resource::<crate::ui_cast::UnitCasts>()
+                    .resource::<crate::windows::cast::UnitCasts>()
                     .casting(10),
                 "an auto-repeat cancel paints no bar edge"
             );
@@ -2034,7 +2041,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelCast {
+                    Ok(benilla_session::net::ClientCommand::CancelCast {
                         spell_id: FIREBALL,
                         ..
                     })
@@ -2111,7 +2118,7 @@ mod tests {
                     .unwrap();
                 (edges, log)
             };
-            use crate::ui_cast::CastBarEdge;
+            use crate::windows::cast::CastBarEdge;
             let end = [
                 // The controls clear's reason (`0x8063c1`).
                 CastBarEdge::Cancelled {
@@ -2171,7 +2178,7 @@ mod tests {
                 .unwrap();
             assert!(matches!(
                 rx.try_recv(),
-                Ok(crate::net::ClientCommand::CancelCast {
+                Ok(benilla_session::net::ClientCommand::CancelCast {
                     spell_id: FIREBALL,
                     ..
                 })
@@ -2183,7 +2190,7 @@ mod tests {
             );
             assert!(!app
                 .world()
-                .resource::<crate::ui_cast::UnitCasts>()
+                .resource::<crate::windows::cast::UnitCasts>()
                 .casting(10));
         }
 
@@ -2214,7 +2221,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelCast {
+                    Ok(benilla_session::net::ClientCommand::CancelCast {
                         spell_id: HEROIC_STRIKE,
                         ..
                     })
@@ -2228,7 +2235,7 @@ mod tests {
             );
             assert!(
                 app.world()
-                    .resource::<crate::ui_cast::UnitCasts>()
+                    .resource::<crate::windows::cast::UnitCasts>()
                     .casting(10),
                 "a queued strike opened no cast, so no event ends one"
             );
@@ -2276,7 +2283,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelCast {
+                    Ok(benilla_session::net::ClientCommand::CancelCast {
                         spell_id: FIREBALL,
                         ..
                     })
@@ -2299,7 +2306,7 @@ mod tests {
             apply_stops(&mut app);
             assert!(matches!(
                 rx.try_recv(),
-                Ok(crate::net::ClientCommand::CancelCast {
+                Ok(benilla_session::net::ClientCommand::CancelCast {
                     spell_id: HEROIC_STRIKE,
                     ..
                 })
@@ -2327,7 +2334,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelChannelling {
+                    Ok(benilla_session::net::ClientCommand::CancelChannelling {
                         spell_id: ARCANE_MISSILES
                     })
                 ),
@@ -2340,7 +2347,7 @@ mod tests {
             );
             assert!(
                 app.world()
-                    .resource::<crate::ui_cast::UnitCasts>()
+                    .resource::<crate::windows::cast::UnitCasts>()
                     .casting(10),
                 "no local bar edge — the bar closes on the wire's UNIT_SPELLCAST_CHANNEL_STOP"
             );

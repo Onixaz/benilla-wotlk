@@ -89,6 +89,7 @@ fn a_pet_book_hover_reads_the_pets_book_not_the_players() {
             ..Default::default()
         });
         let _book = s.set_pet_book(PetBookState {
+            unlisted: Vec::new(),
             token: Some("DEMON".into()),
             slots: vec![SpellSlotView {
                 spell_id: 3110,
@@ -305,7 +306,7 @@ fn requirement_and_reagent_lines_render_in_law_order() {
     });
     assert!(red, "an unmet equipped-item requirement is red");
     // The reagent's `|cffff2020` escape reaches the region verbatim over a white base colour; the
-    // app's text layer (`ui_text::markup`) turns it into colour runs.
+    // text layer (`crate::text::markup`) turns it into colour runs.
     let verbatim = quads.iter().any(|q| {
         matches!(&q.content, QuadContent::Text { text: Some(t), color: Some(c), .. }
             if t == "Reagents: |cffff2020Light Feather|r" && *c == [1.0, 1.0, 1.0, 1.0])
@@ -787,6 +788,49 @@ fn set_trainer_service_selects_the_builder_and_never_renders_its_own_line() {
     assert!(s.take_errors().is_empty());
 }
 
+/// `SetTrainerService`'s index passes `lua_isnumber` (`0x62e935`), so a numeric string is its
+/// number, as Lua converts it, then `_ftol2` (`0x62e94d`) less one against the records; a string
+/// used to raise as no number.
+#[test]
+fn the_trainer_service_index_takes_12340s_read() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.set_item_template(
+        2847,
+        ItemTemplateView {
+            name: "Copper Shortsword".into(),
+            quality: 1,
+            ..Default::default()
+        },
+    );
+    s.set_trainer(Some(TrainerState {
+        services: vec![trainer_service(
+            2756,
+            "Copper Shortsword",
+            TrainerTooltip::Item(2847),
+        )],
+        ..Default::default()
+    }));
+    s.run(
+        r#"
+        local a = CreateFrame("Button", "AB1"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
+        CreateFrame("GameTooltip", "TT")
+        for _, index in ipairs({ 2, 2.9, "2", "0x2", " 2 " }) do
+            TT:SetOwner(a, "ANCHOR_RIGHT")
+            TT:SetTrainerService(index)
+            assert(TTTextLeft1:GetText() == "Copper Shortsword", tostring(index))
+        end
+        for _, index in ipairs({ 2 ^ 32 + 2, 0 / 0, "x", {} }) do
+            TT:SetOwner(a, "ANCHOR_RIGHT")
+            local ok, err = pcall(TT.SetTrainerService, TT, index)
+            assert(not ok and string.find(tostring(err), "Invalid trainer service", 1, true), tostring(index))
+        end
+    "#,
+    )
+    .unwrap();
+    assert!(s.take_errors().is_empty());
+}
+
 /// `SetTradeSkillItem` is a selector like `SetTrainerService` (`0x62eae0`): an enchant hovers its
 /// own spell, a rod recipe the rod's item.
 #[test]
@@ -1058,6 +1102,7 @@ fn the_unit_selector_setters_read_the_pet_view() {
                 ..Default::default()
             };
             let _book = s.set_pet_book(PetBookState {
+                unlisted: Vec::new(),
                 token: Some("DEMON".into()),
                 slots: vec![slot.clone()],
             });

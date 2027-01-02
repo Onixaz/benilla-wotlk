@@ -844,7 +844,7 @@ mod tests {
     #[test]
     fn the_static_pass_sums_the_model_lamps_as_the_material_path() {
         let model = include_str!("shaders/wow_model.wgsl");
-        let gx = include_str!("../../benilla-world/src/shaders/static_gx.wgsl");
+        let gx = include_str!("../../benilla-scene/src/shaders/static_gx.wgsl");
         for name in ["fn lamp_in_cells(", "fn point_light_sum("] {
             let body = |src: &str| {
                 let at = src.find(name).expect("in both");
@@ -860,7 +860,7 @@ mod tests {
     #[test]
     fn a_model_takes_four_lamps_of_its_cells_and_clutter_three() {
         let model = include_str!("shaders/wow_model.wgsl");
-        let gx = include_str!("../../benilla-world/src/shaders/static_gx.wgsl");
+        let gx = include_str!("../../benilla-scene/src/shaders/static_gx.wgsl");
         assert!(model.contains("var slots = 4u;"));
         assert!(model.contains("lamp_in_cells(pos_range.xyz, anchor), slots == 4u"));
         let clutter = &model[model

@@ -5,9 +5,9 @@ use bevy::prelude::*;
 use benilla_formats::{SpellCatalog, SpellDisplay};
 use benilla_protocol::messages::ACTION_KIND_SPELL;
 
-use crate::cvars::Cvars;
-use crate::net::NetCommands;
-use crate::ui_action::ActionSlots;
+use crate::host::cvars::Cvars;
+use crate::windows::action::ActionSlots;
+use benilla_session::net::NetCommands;
 
 /// The calls and Totemic Recall (`0xaccccc`): their learn or unlearn refills the bar.
 pub(crate) const CALL_SPELLS: [u32; 4] = [66842, 66843, 66844, 36936];
@@ -133,9 +133,9 @@ pub(crate) fn refill_if_due(world: &mut World) {
             Ok(written) => {
                 // Each written slot signals (`0x5aae80`), in turn with the handler's events.
                 for slot in written {
-                    crate::ui_action::slots::slot_changed(world, slot);
+                    crate::windows::action::slots::slot_changed(world, slot);
                 }
-                crate::ui_script::live::fire_handler_events(world);
+                crate::ui_host::script::live::fire_handler_events(world);
             }
             Err(e) => warn!("multicast: the refill did not run: {e}"),
         }
@@ -149,7 +149,7 @@ fn run_refill(
     mut actions: ResMut<ActionSlots>,
     net: Res<NetCommands>,
     mut cvars: ResMut<Cvars>,
-    mut signals: NonSendMut<crate::ui_script::live::UniqueSignals>,
+    mut signals: NonSendMut<crate::ui_host::script::live::UniqueSignals>,
 ) -> Vec<u8> {
     if !lists.refill_due {
         return Vec::new();
@@ -264,7 +264,7 @@ mod tests {
         let mut sent: Vec<u8> = rx
             .try_iter()
             .map(|c| match c {
-                crate::net::ClientCommand::SetActionButton { button, .. } => button,
+                benilla_session::net::ClientCommand::SetActionButton { button, .. } => button,
                 other => panic!("{other:?}"),
             })
             .collect();

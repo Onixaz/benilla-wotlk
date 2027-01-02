@@ -38,8 +38,8 @@ pub struct ContainerSlot {
     /// An `|Hitem:…|h[Name]|h` link once the name is known.
     pub link: Option<String>,
     pub locked: bool,
-    /// The 1-based inventory slots the item equips into, from `inventoryType`; empty if none.
-    pub equip_slots: Vec<u8>,
+    /// The item's equip-check facts: class, subclass, `InventoryType` and template flags.
+    pub equip: super::EquipFacts,
     /// Whether the item may go on an action bar: `PlaceAction`'s only item filter, an on-use spell
     /// or equippable.
     pub bar_placeable: bool,
@@ -96,6 +96,9 @@ pub struct EnchantView {
     pub remaining_ms: Option<u64>,
     /// The spell an enchant's use effect (7) casts, 0 for none (`0x707c60`).
     pub use_spell: u32,
+    /// The row's first effect is a use spell: the tooltip prints its "Use:" line in place of the
+    /// name (`0x629776`).
+    pub use_line: bool,
     /// The sockets a prismatic enchant (slot 6) adds, its effect 8's points (`0x708140`).
     pub prismatic_sockets: u32,
     /// A gem enchant's activation condition, a meta gem's.
@@ -256,15 +259,6 @@ pub(crate) fn index_slot(model: &super::Model, bag: i64, slot: u32) -> Option<Co
     }
 }
 
-/// A cooldown triple from ms to seconds on the `GetTime` clock.
-fn ms_triple((start_ms, duration_ms, enabled): (i64, u32, bool)) -> (f64, f64, bool) {
-    (
-        start_ms as f64 / 1000.0,
-        f64::from(duration_ms) / 1000.0,
-        enabled,
-    )
-}
-
 /// A history read's `start, duration, enable` at `GetTime` `now` (`0x8090c0`): what runs, or
 /// `0, 0, 1` with nothing running. An expired triple reads cold, so a re-feed cannot replay the
 /// finish flash.
@@ -286,13 +280,7 @@ pub(crate) fn index_cooldown(
 ) -> Option<(f64, f64, bool)> {
     let (anchor, ui_now) = (model.clock_wall.get(), model.now);
     match super::read_live(|l| l.indexed_container_slot(bag, slot, anchor, ui_now)).flatten() {
-        Some(live) => live?.cooldown.map(|(start_ms, duration_ms, enabled)| {
-            (
-                start_ms as f64 / 1000.0,
-                f64::from(duration_ms) / 1000.0,
-                enabled,
-            )
-        }),
+        Some(live) => live?.cooldown.map(super::clock::ms_triple),
         None => live_cooldown(model, bag, slot),
     }
 }
@@ -308,13 +296,7 @@ pub(crate) fn live_bags(model: &super::Model) -> Vec<(i64, ContainerState)> {
 pub(crate) fn live_cooldown(model: &super::Model, bag: i64, slot: u32) -> Option<(f64, f64, bool)> {
     let (anchor, ui_now) = (model.clock_wall.get(), model.now);
     match super::read_live(|l| l.container_slot(bag, slot, anchor, ui_now)).flatten() {
-        Some(live) => live?.cooldown.map(|(start_ms, duration_ms, enabled)| {
-            (
-                start_ms as f64 / 1000.0,
-                f64::from(duration_ms) / 1000.0,
-                enabled,
-            )
-        }),
+        Some(live) => live?.cooldown.map(super::clock::ms_triple),
         None => model.container_cooldowns.get(&(bag, slot)).copied(),
     }
 }
@@ -335,15 +317,12 @@ impl super::UiScript {
         match state {
             Some(s) => {
                 for (&slot, cs) in &s.slots {
-                    let Some((start_ms, duration_ms, enabled)) = cs.cooldown else {
+                    let Some(cooldown) = cs.cooldown else {
                         continue;
                     };
-                    let abs = (
-                        start_ms as f64 / 1000.0,
-                        f64::from(duration_ms) / 1000.0,
-                        enabled,
-                    );
-                    model.container_cooldowns.insert((bag, slot), abs);
+                    model
+                        .container_cooldowns
+                        .insert((bag, slot), super::clock::ms_triple(cooldown));
                 }
                 model.containers.insert(bag, s);
             }
@@ -380,13 +359,14 @@ impl super::UiScript {
         let item = CursorItem {
             bag,
             slot,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.texture.clone(),
             link: s.link.clone(),
             quality: s.quality,
             count: None,
             bar_placeable: s.bar_placeable,
-            equip_slots: s.equip_slots.clone(),
+            equip: s.equip,
         };
         cursor::set_cursor_item_silent(&mut model, item);
     }
@@ -544,25 +524,26 @@ fn take_slot_item(model: &mut crate::script::ModelGuard<'_>, bag: i64, slot: u32
     let item = CursorItem {
         bag,
         slot,
+        guid: s.guid,
         item_id: s.item_id,
         texture: s.texture.clone(),
         link: s.link.clone(),
         quality: s.quality,
         count: None,
         bar_placeable: s.bar_placeable,
-        equip_slots: s.equip_slots.clone(),
+        equip: s.equip,
     };
     cursor::set_cursor(model, CursorPayload::Item(item));
     cursor::set_item_lock(model, bag, slot, true);
 }
 
 /// `PickupContainerItem`'s gesture (`0x5d7ff0`):
-/// - a click on the held item's own slot cancels;
+/// - a click on the held item's own item cancels (`0x5d8240`);
 /// - a whole stack placed anywhere else locks the slot's item and runs the swap, whose send clears
 ///   the cursor with its item still locked; a swap lands the displaced item in the source slot,
 ///   never on the cursor (no cursor set);
 /// - a split carry queues its split onto whatever the slot holds and clears the same way;
-/// - a vendor row buys into the slot and a guild bank item withdraws into it; a bar slot's item only clears;
+/// - a vendor row buys into the slot and a guild bank item withdraws into it; a bar slot's item or ammo off its slot only clears;
 /// - anything else held carries no item (`0x5d80ff`, `0x5d8108`): the slot's item is taken as on an empty cursor, the setter's clear dropping what was held.
 pub(super) fn pickup_container_item(
     model: &mut crate::script::ModelGuard<'_>,
@@ -570,7 +551,7 @@ pub(super) fn pickup_container_item(
     slot: u32,
 ) {
     match model.cursor.clone() {
-        Some(CursorPayload::Item(held)) if held.bag == bag && held.slot == slot => {
+        Some(CursorPayload::Item(held)) if cursor::holds_item_at(model, &held, bag, slot) => {
             cursor::clear_cursor(model);
         }
         // A split goes out as it is and the cursor clears, its item still locked (`0x5d8278`, `0x5d8281`).
@@ -623,10 +604,11 @@ pub(super) fn pickup_container_item(
         Some(CursorPayload::GuildBankItem(held)) => {
             super::guild_bank::drop_on_bag_slot(model, held, bag, slot);
         }
-        // A bar slot's item is a virtual one no arm here takes: the cursor clears (`0x5d8477`).
+        // A bar slot's item and ammo off its slot are virtual ones no arm here takes: the cursor clears (`0x5d8477`).
         Some(CursorPayload::Action(a)) if a.kind & 0xf0 == super::action::ACTION_KIND_ITEM => {
             cursor::clear_cursor(model);
         }
+        Some(CursorPayload::Ammo(_)) => cursor::clear_cursor(model),
         _ => take_slot_item(model, bag, slot),
     }
 }
@@ -941,7 +923,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(match live {
                 Some(super::InventoryItemCooldown::Off) => off,
                 Some(super::InventoryItemCooldown::History(c)) => {
-                    history_answer(c.map(ms_triple), now)
+                    history_answer(c.map(super::clock::ms_triple), now)
                 }
                 // The stand-in: no charges are held, so only an empty slot reads off.
                 None => match index_slot(&model, bag, slot) {
@@ -1272,7 +1254,7 @@ mod tests {
                 item_id: 117,
                 link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
                 locked: false,
-                equip_slots: Vec::new(),
+                equip: Default::default(),
                 cooldown: None,
                 readable: false,
                 creator: None,
@@ -1572,7 +1554,7 @@ mod tests {
                 ContainerSlot {
                     item_id,
                     count: 1,
-                    equip_slots: vec![1],
+                    equip: crate::script::EquipFacts::inventory(1),
                     ..Default::default()
                 },
             );
@@ -1590,7 +1572,7 @@ mod tests {
         worn[1] = Some(crate::script::InvSlotView {
             item_id: 77,
             count: 1,
-            equip_slots: vec![1],
+            equip: crate::script::EquipFacts::inventory(1),
             ..Default::default()
         });
         s.set_inventory_slots(worn);
@@ -1786,7 +1768,7 @@ mod tests {
                 item_id: 200, // item B, a different id
                 link: Some("|Hitem:200|h[Shiny Gem]|h".into()),
                 locked: false,
-                equip_slots: Vec::new(),
+                equip: Default::default(),
                 cooldown: None,
                 readable: false,
                 creator: None,
@@ -1994,6 +1976,82 @@ mod tests {
         s.run("PickupContainerItem(0, 1)").unwrap();
         assert!(s.cursor_item().is_none());
         assert!(s.waiting_moves().is_empty());
+    }
+
+    /// `PickupContainerItem` cancels on the held item's guid (`0x5d8240`-`0x5d8247`, `0x5d8477`):
+    /// a vault or keyring item reached through its player-array slot clears from the container
+    /// click, and the other way round, with no swap sent.
+    #[test]
+    fn pickup_container_item_cancels_for_the_same_bank_item_by_guid() {
+        fn bank_item(guid: u64) -> ContainerState {
+            let mut slots = HashMap::new();
+            slots.insert(
+                1,
+                ContainerSlot {
+                    guid,
+                    item_id: 4242,
+                    count: 1,
+                    equip: crate::script::EquipFacts::inventory(1),
+                    ..Default::default()
+                },
+            );
+            ContainerState {
+                bag_family: 0,
+                name: None,
+                num_slots: 28,
+                slots,
+            }
+        }
+        for (bag, inv) in [(-1i64, 40u32), (-2, 87)] {
+            let mut open = crate::script::live::TestView {
+                banker: Some(0x42),
+                ..Default::default()
+            };
+            crate::script::live::lending(&mut open, || {
+                // Container click first, then the player-array slot.
+                let mut s = UiScript::new().unwrap();
+                s.set_container(bag, Some(bank_item(0x77)));
+                s.set_inventory_slots(Default::default());
+                s.run(&format!("PickupContainerItem({bag}, 1)")).unwrap();
+                assert_eq!(
+                    s.cursor_item().map(|i| (i.bag, i.slot, i.guid)),
+                    Some((bag, 1, 0x77))
+                );
+                assert!(s
+                    .eval::<bool>(&format!("return PickupInventoryItem({inv})"))
+                    .unwrap());
+                assert!(
+                    s.cursor_item().is_none(),
+                    "bag {bag}: the same item clears the cursor"
+                );
+                assert!(s.waiting_moves().is_empty(), "bag {bag}: no swap goes out");
+                assert!(
+                    !s.eval::<bool>(&format!(
+                        "local _, _, locked = GetContainerItemInfo({bag}, 1) return locked"
+                    ))
+                    .unwrap(),
+                    "bag {bag}: the lock drops with the clear"
+                );
+
+                // Player-array slot first, then the container click.
+                let mut s = UiScript::new().unwrap();
+                s.set_container(bag, Some(bank_item(0x77)));
+                s.set_inventory_slots(Default::default());
+                assert!(s
+                    .eval::<bool>(&format!("return PickupInventoryItem({inv})"))
+                    .unwrap());
+                assert_eq!(
+                    s.cursor_item().map(|i| (i.bag, i.slot, i.guid)),
+                    Some((EQUIPMENT_BAG, inv, 0x77))
+                );
+                s.run(&format!("PickupContainerItem({bag}, 1)")).unwrap();
+                assert!(
+                    s.cursor_item().is_none(),
+                    "bag {bag}: the same item clears the cursor"
+                );
+                assert!(s.waiting_moves().is_empty(), "bag {bag}: no swap goes out");
+            });
+        }
     }
 
     #[test]

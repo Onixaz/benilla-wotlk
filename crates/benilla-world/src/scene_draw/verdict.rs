@@ -118,7 +118,7 @@ impl<F: QueryFilter + 'static> SceneShown<'_, '_, F> {
     }
 
     /// The verdict on a model batch: its own, under the model's a card follows.
-    pub(crate) fn batch(&self, batch: Entity, card: Option<&BillboardCard>) -> SceneVerdict {
+    pub fn batch(&self, batch: Entity, card: Option<&BillboardCard>) -> SceneVerdict {
         let own = self.judge(batch);
         match card.and_then(BillboardCard::follows) {
             Some(owner) if own.shown => {
@@ -135,7 +135,7 @@ impl<F: QueryFilter + 'static> SceneShown<'_, '_, F> {
 
     /// Whether a batch is worth its mesh: neither it nor its hierarchy is hidden and its body is
     /// drawn or casts. Its own cull is left aside, and a card, a world root, goes by its own hide.
-    pub(crate) fn batch_posed(&self, batch: Entity) -> bool {
+    pub fn batch_posed(&self, batch: Entity) -> bool {
         match self.nodes.get(batch) {
             Ok((Some(Visibility::Hidden), ..)) => false,
             Ok((Some(Visibility::Inherited), Some(parent), ..)) => self.posed(parent.parent()),
@@ -146,7 +146,7 @@ impl<F: QueryFilter + 'static> SceneShown<'_, '_, F> {
 
 /// The node a batch's verdict hangs on: the parent it is drawn under, or for a billboard card, which
 /// is a world root, the model it follows.
-pub(crate) fn body_of(card: Option<&BillboardCard>, parent: Option<&ChildOf>) -> Option<Entity> {
+pub fn body_of(card: Option<&BillboardCard>, parent: Option<&ChildOf>) -> Option<Entity> {
     card.and_then(BillboardCard::follows)
         .or(parent.map(ChildOf::parent))
 }
@@ -154,7 +154,7 @@ pub(crate) fn body_of(card: Option<&BillboardCard>, parent: Option<&ChildOf>) ->
 /// The verdicts on the bodies one walk's batches hang under, each read once however many batches
 /// ask: by entity index, the walk that read it over its bits. The table outlives the walk.
 #[derive(Default)]
-pub(crate) struct BodyVerdicts {
+pub struct BodyVerdicts {
     walk: u32,
     slots: Vec<AtomicU32>,
     /// One past the highest index asked for that the table does not hold.
