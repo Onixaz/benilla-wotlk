@@ -166,6 +166,18 @@ pub trait LiveState {
         None
     }
 
+    /// The group member or ourselves a verb's argument finds (`0x520190`, typemask `0x10`, filter
+    /// mode 5 or 6); `None` where the view holds no units.
+    fn group_player(&self, _query: &super::GroupQuery) -> Option<Option<u64>> {
+        None
+    }
+
+    /// Whether the same argument names a held unit with no filter (typemask 8, mode 0), which the
+    /// assignment verbs ask on a miss (`0x52e30f`, `0x52e0b2`); `None` where the view holds no units.
+    fn held_unit_named(&self, _query: &super::GroupQuery) -> Option<bool> {
+        None
+    }
+
     /// The active player's guid (`0x4d3790`), `None` before our create names one.
     fn active_player(&self) -> Option<u64>;
 

@@ -3,7 +3,9 @@
 //! `SetItemRef`'s player branch to the FRIEND dropdown in `FriendsFrame.xml`.
 
 use super::test_live::PetAnswersExt;
-use benilla_ui::script::{FollowRequest, PartyRequest, ScriptCall, UiScript, UnitState};
+use benilla_ui::script::{
+    FollowRequest, GroupQuery, PartyRequest, ScriptCall, UiScript, UnitState,
+};
 
 use super::test_ui::load_ui as load_xml;
 
@@ -127,7 +129,11 @@ fn chat_name_menu_and_the_party_slash_commands_queue_the_3_3_5a_verbs() {
                 unit: "Bob".into(),
                 reason: String::new()
             },
-            PartyRequest::PromoteToLeader("Bob".into()),
+            PartyRequest::PromoteToLeader(GroupQuery {
+                name: "Bob".into(),
+                exact: false,
+                token: None,
+            }),
         ]
     );
 
