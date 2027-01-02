@@ -350,8 +350,7 @@ fn build_book(
     }
 
     // General first with its fixed icon, then by `SkillLine.dbc` name. Its name is left empty for
-    // `GetSpellTabInfo` to read `GENERAL_SPELLS` at the call; so is an unresolved line's, with no
-    // icon.
+    // `GetSpellTabInfo` to read `GENERAL_SPELLS` at the call; an unresolved line has neither.
     let mut lines: Vec<(u32, String, Option<String>, Vec<u32>)> = by_line
         .into_iter()
         .map(|(line_id, spell_ids)| {
@@ -703,6 +702,28 @@ mod tests {
         assert_eq!(name("GENERAL_SPELLS = 'Allgemein'"), "Allgemein");
         assert_eq!(name("GENERAL_SPELLS = 'Divers'"), "Divers");
         assert_eq!(name("GENERAL_SPELLS = nil"), "");
+    }
+
+    /// A tab whose skill line the table lacks answers nil for its name and its icon (`0x53bf69`).
+    #[test]
+    fn a_tab_of_an_unknown_line_has_neither_name_nor_icon() {
+        let mut script = benilla_ui::script::UiScript::new().unwrap();
+        script.set_spellbook(SpellBookState {
+            tabs: vec![SpellTabView {
+                name: String::new(),
+                texture: None,
+                offset: 0,
+                num_spells: 0,
+            }],
+            ..Default::default()
+        });
+        script.run("GENERAL_SPELLS = 'General'").unwrap();
+        assert!(script
+            .eval::<bool>(
+                "local name, icon, offset = GetSpellTabInfo(1) \
+                 return name == nil and icon == nil and offset == 0"
+            )
+            .unwrap());
     }
 
     /// Keyed on `Effect[0] == SPELL_EFFECT_ATTACK`, not the id: the resolved face stands in for the
