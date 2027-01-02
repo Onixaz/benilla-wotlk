@@ -28,7 +28,15 @@ pub(super) fn item_id_by_name(model: &Model, text: &str) -> i64 {
 /// (`0x51c319` `GetItemCount`, `0x510f4d` `GetItemFamily`, `0x517212` `IsHelpfulItem`,
 /// `0x517555` `IsDressableItem`) but `GetItemUniqueness`, which calls `_ftol2` (`0x516f03`).
 pub(super) fn item_arg(lua: &Lua, model: &Model, v: &Value, cast: IntCast) -> mlua::Result<u32> {
-    if let Some(n) = lua.coerce_number(v.clone())? {
+    // A number is its own `lua_tonumber` answer: only a string needs the VM's conversion, which
+    // costs a stack round trip per call.
+    let n = match v {
+        Value::Integer(i) => Some(*i as f64),
+        Value::Number(n) => Some(*n),
+        Value::String(_) => lua.coerce_number(v.clone())?,
+        _ => None,
+    };
+    if let Some(n) = n {
         return Ok(u32::try_from(cast.apply(n)).unwrap_or(0));
     }
     Ok(match v {
