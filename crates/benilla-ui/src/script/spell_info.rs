@@ -9,6 +9,7 @@ use std::rc::Rc;
 use mlua::{Lua, MultiValue, Value};
 
 use super::spellbook::{book_slot, is_pet_book, spell_slot_args};
+use super::talent::TalentView;
 
 /// One spell as `GetSpellInfo` returns it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -100,8 +101,8 @@ pub trait SpellInfoSource {
         None
     }
 
-    /// The spell a talent's `rank` teaches, 0-based, and the talent's rank count.
-    fn talent_rank_spell(&self, _talent_id: u32, _rank: i32) -> Option<(u32, u32)> {
+    /// A `Talent.dbc` row of any class, as a `talent:` link reads it.
+    fn talent(&self, _talent_id: u32) -> Option<TalentView> {
         None
     }
 

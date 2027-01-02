@@ -14,7 +14,9 @@ use bevy::prelude::*;
 use benilla_formats::{
     RangeTargets, RangeUnit, SkillLineCatalog, SummonPropertiesCatalog, TalentCatalog,
 };
-use benilla_ui::script::{SpellInfo, SpellInfoSource, SpellStatEffect, SpellStatEffects, UiScript};
+use benilla_ui::script::{
+    SpellInfo, SpellInfoSource, SpellStatEffect, SpellStatEffects, TalentView, UiScript,
+};
 
 use crate::frames::action::Spells;
 use crate::spell::{usable, SpellModifiers};
@@ -223,10 +225,11 @@ impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {
         self.reads.cast_now().items.contains(&item_id)
     }
 
-    fn talent_rank_spell(&self, talent_id: u32, rank: i32) -> Option<(u32, u32)> {
-        self.tables
-            .talents?
-            .rank_spell(talent_id, usize::try_from(rank).ok()?)
+    fn talent(&self, talent_id: u32) -> Option<TalentView> {
+        let catalog = self.tables.talents?;
+        let t = catalog.talent_by_id(talent_id)?;
+        let spells = &self.tables.spells.catalog;
+        Some(crate::frames::talent::talent_view(catalog, t, spells))
     }
 
     /// `GetSpellLink` (`0x5408e0`): a row hidden by attributes `0x80` and `0x100` together has
@@ -440,8 +443,8 @@ impl SpellInfoSource for Installed {
         self.answers().spell_stat_effects(spell_id)
     }
 
-    fn talent_rank_spell(&self, talent_id: u32, rank: i32) -> Option<(u32, u32)> {
-        self.answers().talent_rank_spell(talent_id, rank)
+    fn talent(&self, talent_id: u32) -> Option<TalentView> {
+        self.answers().talent(talent_id)
     }
 
     fn spell_link(

@@ -655,4 +655,6 @@ fn health_fraction(byte: u8) -> f32 {
 }
 
 #[cfg(test)]
+mod talent_link_tests;
+#[cfg(test)]
 mod tests;

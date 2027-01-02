@@ -516,3 +516,238 @@ fn set_talent_asks_the_pet_for_a_pet_talents_required_spell() {
     v.pet_known = vec![777];
     assert!(!shows_req(&mut s, &mut v), "the pet knows Dash");
 }
+
+/// `Talent.dbc` rows of classes the player is not, as `talent()` answers them.
+struct Rows(Vec<TalentView>);
+
+impl SpellInfoSource for Rows {
+    fn spell_info(&self, _spell_id: u32, _pet: bool) -> Option<SpellInfo> {
+        None
+    }
+
+    fn is_current_spell(&self, _spell_id: u32) -> bool {
+        false
+    }
+
+    fn spell_has_range(&self, _spell_id: u32, _pet: bool) -> bool {
+        false
+    }
+
+    fn talent(&self, talent_id: u32) -> Option<TalentView> {
+        self.0.iter().find(|t| t.id == talent_id).cloned()
+    }
+}
+
+/// A player who knows the required spell.
+struct KnowsRend;
+
+impl LiveState for KnowsRend {
+    fn unit_flags(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+
+    fn unit_health(&self, _guid: u64) -> Option<u32> {
+        None
+    }
+
+    fn active_player(&self) -> Option<u64> {
+        Some(ME)
+    }
+
+    fn has_control(&self) -> bool {
+        true
+    }
+
+    fn far_sight(&self) -> bool {
+        false
+    }
+
+    fn spell_known(&self, spell_id: u32) -> bool {
+        spell_id == 777
+    }
+}
+
+/// A three-rank talent, a one-rank ability and a talent with two prerequisites and a required
+/// spell, with their spell views.
+fn link_tooltips() -> UiScript {
+    let mut s = script();
+    seed_talent_strings(&mut s);
+    s.run(
+        r#"
+        TOOLTIP_TALENT_TIER_POINTS = "Requires %d points in %s Talents"
+        ITEM_REQ_SKILL = "Requires %s"
+    "#,
+    )
+    .unwrap();
+    let prereq = |talent, rank, name: &str| TalentPrereqView {
+        talent,
+        rank,
+        seat: Some((1, 1)),
+        spell: 1,
+        name: Some(name.into()),
+    };
+    s.set_spell_info_source(std::rc::Rc::new(Rows(vec![
+        TalentView {
+            id: 124,
+            tier: 1,
+            ranks: ranks(100, "Improved Strike", 3),
+            ..Default::default()
+        },
+        TalentView {
+            id: 135,
+            tier: 7,
+            ranks: ranks(200, "Mortal Blow", 1),
+            exceptional: true,
+            prereqs: vec![prereq(124, 2, "Improved Strike")],
+            ..Default::default()
+        },
+        TalentView {
+            id: 121,
+            tier: 3,
+            ranks: ranks(300, "Wounds", 3),
+            prereqs: vec![prereq(124, 1, "Impale"), prereq(135, 0, "Mortal Blow")],
+            required_spell: 777,
+            required_spell_name: Some("Rend".into()),
+            ..Default::default()
+        },
+    ])));
+    for (id, description) in [
+        (100, "First."),
+        (101, "Second."),
+        (102, "Third."),
+        (300, "Bleeds."),
+    ] {
+        s.set_spell_tooltip(
+            id,
+            SpellTooltipView {
+                name: "Talent".into(),
+                description: description.into(),
+                ..Default::default()
+            },
+        );
+    }
+    s.set_spell_tooltip(
+        200,
+        SpellTooltipView {
+            name: "Mortal Blow".into(),
+            cost: Some("30 Rage".into()),
+            range: Some("Melee Range".into()),
+            cast_time: Some("Instant".into()),
+            cooldown: Some("6 sec cooldown".into()),
+            requires_item: Some("Requires Melee Weapon".into()),
+            item_met: false,
+            description: "A blow.".into(),
+            ..Default::default()
+        },
+    );
+    s.run(
+        r#"
+        CreateFrame("GameTooltip", "LT")
+        LTA = CreateFrame("Frame")
+        function hex(c) return math.floor(c * 255 + 0.5) end
+        -- Each line as "left[ / right] rrggbb".
+        function link(l)
+            LT:SetOwner(LTA, "ANCHOR_PRESERVE")
+            LT:SetHyperlink(l)
+            local out = {}
+            for i = 1, LT:NumLines() do
+                local left = getglobal("LTTextLeft" .. i)
+                local right = getglobal("LTTextRight" .. i):GetText()
+                local r, g, b = left:GetTextColor()
+                table.insert(out, string.format("%s%s %02x%02x%02x", left:GetText(),
+                    right and (" / " .. right) or "", hex(r), hex(g), hex(b)))
+            end
+            return table.concat(out, "\n")
+        end
+    "#,
+    )
+    .unwrap();
+    s
+}
+
+fn link(s: &mut UiScript, l: &str) -> Vec<String> {
+    let text: String = s.eval(&format!("return link(\"{l}\")")).unwrap();
+    text.lines().map(String::from).collect()
+}
+
+/// A talent link is `SetTalent`'s fill with no group (`0x62ddcf`): the next rank under
+/// `TOOLTIP_TALENT_NEXT_RANK` below the last rank (`0x62710a`), nothing above at the last, and at
+/// rank -1 the first rank's description without the header.
+#[test]
+fn a_talent_link_shows_the_next_rank() {
+    let mut s = link_tooltips();
+    assert_eq!(
+        link(&mut s, "talent:124:0"),
+        [
+            "Talent ffffff",
+            "[RANK 1/3] ffffff",
+            "First. ffd200",
+            "  ffd200",
+            "[NEXT_RANK] ffffff",
+            "Second. ffd200",
+        ]
+    );
+    assert_eq!(
+        link(&mut s, "talent:124:2"),
+        ["Talent ffffff", "[RANK 3/3] ffffff", "Third. ffd200"]
+    );
+    let unlearned = ["Talent ffffff", "[RANK 0/3] ffffff", "First. ffd200"];
+    // No rank part, a rank past the last and one below -1 all read -1 (`0x626e65`-`0x626e77`).
+    for l in [
+        "talent:124:-1",
+        "talent:124",
+        "talent:124:3",
+        "talent:124:9",
+        "talent:124:-5",
+    ] {
+        assert_eq!(link(&mut s, l), unlearned, "{l}");
+    }
+    assert!(s.take_errors().is_empty());
+}
+
+/// An ability talent's link is the spell builder whole (`0x626ea1`, `0x623b15`), with no hint, and
+/// at rank -1 it lists its prerequisite too (`0x623b64`).
+#[test]
+fn an_ability_talent_link_is_the_spell_tooltip() {
+    let mut s = link_tooltips();
+    let body = [
+        "30 Rage / Melee Range ffffff",
+        "Instant / 6 sec cooldown ffffff",
+        "Requires Melee Weapon ff2020",
+        "A blow. ffd200",
+    ];
+    let mut learned = vec!["Mortal Blow ffffff", "[RANK 1/1] ffffff"];
+    learned.extend(body);
+    assert_eq!(link(&mut s, "talent:135:0"), learned);
+    let mut unlearned = vec![
+        "Mortal Blow ffffff",
+        "[RANK 0/1] ffffff",
+        "Requires 3 points in Improved Strike ff2020",
+    ];
+    unlearned.extend(body);
+    assert_eq!(link(&mut s, "talent:135:-1"), unlearned);
+    assert!(s.take_errors().is_empty());
+}
+
+/// With no group every prerequisite is listed, then the required spell while the player lacks it,
+/// and no tier line (`0x62268b`).
+#[test]
+fn an_unlearned_talent_link_lists_every_requirement() {
+    let mut s = link_tooltips();
+    let want = [
+        "Talent ffffff",
+        "[RANK 0/3] ffffff",
+        "Requires 2 points in Impale ff2020",
+        "Requires 1 points in Mortal Blow ff2020",
+        "Requires Rend ff2020",
+        "Bleeds. ffd200",
+    ];
+    assert_eq!(link(&mut s, "talent:121:-1"), want);
+    let learned: Vec<_> = want
+        .into_iter()
+        .filter(|l| *l != "Requires Rend ff2020")
+        .collect();
+    let lines = live::lending(&mut KnowsRend, || link(&mut s, "talent:121:-1"));
+    assert_eq!(lines, learned, "the player knows it");
+    assert!(s.take_errors().is_empty());
+}
