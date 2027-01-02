@@ -195,6 +195,60 @@ pub(super) fn update_fire(lua: &Lua) -> mlua::Result<mlua::Function> {
 /// The wrapper's chunk name; its frames, and the `xpcall` between them, end a handler's traceback.
 const PCALL_CHUNK: &str = "=handler_pcall";
 
+/// The wrappers' `xpcall` lines in [`PCALL_CHUNK`] (which all three share), as `(line the function
+/// starts on, line it runs)`. At [`XPCALL_DIRECT`] the wrapper's `xpcall` calls the handler or
+/// chunk itself: `handler_pcall` with no arguments (`RunScript`, secure chunks), so a
+/// `(tail call)` above that `xpcall` is the chunk's own. At [`XPCALL_THUNK`] it calls a thunk that
+/// tail-calls the handler (`handler_pcall` with arguments, `update_fire`), so the thunk is lost
+/// and one `(tail call)` level stands above the `xpcall` in its place. `focus_unit`'s thunk calls
+/// the lookup without a tail call and stays a frame, so the walk reaches it first.
+const XPCALL_DIRECT: [(usize, usize); 1] = [(2, 4)];
+const XPCALL_THUNK: [(usize, usize); 2] = [(2, 6), (4, 9)];
+
+/// What the walk needs to know of a frame besides its text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameKind {
+    C,
+    TailCall,
+    Lua,
+    /// A frame of the wrappers ([`PCALL_CHUNK`]), and where in them it stands.
+    Wrapper(WrapperAt),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WrapperAt {
+    /// At its `xpcall` of the handler itself ([`XPCALL_DIRECT`]).
+    Xpcall,
+    /// At its `xpcall` of a thunk that tail-calls the handler ([`XPCALL_THUNK`]).
+    XpcallOfThunk,
+    /// Anywhere else: a thunk that stays a frame.
+    Elsewhere,
+}
+
+/// A frame's text and kind.
+fn described(d: &mlua::Debug, names_by: FrameNames) -> (String, FrameKind) {
+    (traceback_frame(d, names_by), frame_kind(d))
+}
+
+fn frame_kind(d: &mlua::Debug) -> FrameKind {
+    let src = d.source();
+    if src.source.as_deref() == Some(PCALL_CHUNK) {
+        let at = (src.line_defined.unwrap_or(0), d.current_line().unwrap_or(0));
+        return FrameKind::Wrapper(if XPCALL_DIRECT.contains(&at) {
+            WrapperAt::Xpcall
+        } else if XPCALL_THUNK.contains(&at) {
+            WrapperAt::XpcallOfThunk
+        } else {
+            WrapperAt::Elsewhere
+        });
+    }
+    match src.what {
+        "C" => FrameKind::C,
+        "tail" => FrameKind::TailCall,
+        _ => FrameKind::Lua,
+    }
+}
+
 /// The chunk name of the base library functions written in Lua, C functions in the reference.
 const STDLIB_CHUNK: &str = "=[benilla wow stdlib]";
 
@@ -1178,8 +1232,9 @@ fn traceback_frames(
     let at = |level: i32| level as u32 as usize;
     let exists = |level: i32| lua.inspect_stack(at(level), |_| ()).is_some();
     let limit = (start as u32).wrapping_add(count1 as u32);
-    let plumbing = &PCALL_CHUNK[1..];
     let mut lines: Vec<String> = Vec::new();
+    // Each line's level and kind, `None` for `...`.
+    let mut shown: Vec<Option<(i32, FrameKind)>> = Vec::new();
     let mut level = start;
     let mut first_part = true;
     while exists(level) {
@@ -1190,27 +1245,41 @@ fn traceback_frames(
                 level = level.wrapping_sub(1); // nothing to elide: print this level after all
             } else {
                 lines.push("...".to_string());
+                shown.push(None);
                 while exists(level.wrapping_add(count2)) {
                     level = level.wrapping_add(1);
                 }
             }
             continue;
         }
-        if let Some(f) =
-            lua.inspect_stack(at(level.wrapping_sub(1)), |d| traceback_frame(d, names_by))
-        {
-            // Stop before `protected_call`'s internal Lua `xpcall` wrapper so neither host
-            // tracebacks nor `debugstack` expose `handler_pcall` / `xpcall` / its thunk tail call.
-            if f.starts_with(plumbing) {
-                if lines.last().is_some_and(|l| l.ends_with("`xpcall'")) {
-                    lines.pop();
-                    if lines.last().is_some_and(|l| l == "(tail call): ?") {
+        let here = level.wrapping_sub(1);
+        if let Some((f, kind)) = lua.inspect_stack(at(here), |d| described(d, names_by)) {
+            // Stop at `protected_call`'s, `update_fire`'s and `focus_unit`'s Lua `xpcall`
+            // wrappers, which 12340 has none of: it calls a handler or chunk straight from C. So
+            // neither host tracebacks nor `debugstack` show the wrapper. Where it stands at its
+            // `xpcall`, the level right above it, that `xpcall`'s C frame, goes too, and on a
+            // thunk's path the `(tail call)` level right above that, the lost thunk. A thunk that
+            // stays a frame (one that called a C handler, or `focus_unit`'s) is reached first,
+            // and every level above it is real.
+            if let FrameKind::Wrapper(site) = kind {
+                let mut pop_if = |lv: i32, k: FrameKind| {
+                    let is = shown.last() == Some(&Some((lv, k)));
+                    if is {
                         lines.pop();
+                        shown.pop();
                     }
+                    is
+                };
+                if site != WrapperAt::Elsewhere
+                    && pop_if(here.wrapping_sub(1), FrameKind::C)
+                    && site == WrapperAt::XpcallOfThunk
+                {
+                    pop_if(here.wrapping_sub(2), FrameKind::TailCall);
                 }
                 break;
             }
             lines.push(f);
+            shown.push(Some((here, kind)));
         }
     }
     if lines.is_empty() {
