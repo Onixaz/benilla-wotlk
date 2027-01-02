@@ -105,8 +105,9 @@ fn list_and_open(world: &mut World, unit: u64, current: u32, known: &TaxiMask) {
             // The Travel tutorial after the open's event (`0x593792`).
             crate::frames::tutorial::queue_trigger(&mut ui, crate::frames::tutorial::id::TRAVEL);
         }
+        // Behind the event's listeners and the tutorial (`0x59379a`).
         if listed > 1 {
-            leave_for_the_flight(w);
+            crate::ui_host::script::live::in_turn(w, leave_for_the_flight);
         }
     });
 }

@@ -203,6 +203,8 @@ impl ItemInfo {
 pub const ITEM_FLAG_LOOTABLE: u32 = 0x0000_0004;
 /// Template bit for gift wrapping (`ItemPrototype.h:73`).
 pub const ITEM_FLAG_WRAPPER: u32 = 0x0000_0200;
+/// Template bit for a petition charter: the item readers return no enchant for it (`0x518b36`, `0x707390`).
+pub const ITEM_FLAG_PETITION: u32 = 0x0000_2000;
 /// Instance (`ITEM_FIELD_FLAGS`) bit a lockbox gains once picked or keyed open.
 pub const ITEM_DYNFLAG_UNLOCKED: u32 = 0x0000_0004;
 /// Instance bit on a wrapped gift; opening it swaps the entry back from `character_gifts`.

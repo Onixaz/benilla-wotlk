@@ -1741,7 +1741,7 @@ mod tests {
                 &CastCandidates {
                     selection: Some(guid),
                     caster: Some(ME),
-                    main_hand_item: None,
+                    hands: None,
                 },
                 false,
                 &TargetRelations {
@@ -1979,7 +1979,7 @@ mod tests {
                             &CastCandidates {
                                 selection: Some(guid),
                                 caster: Some(ME),
-                                main_hand_item: None,
+                                hands: None,
                             },
                             false,
                             &targeting.context().rel,

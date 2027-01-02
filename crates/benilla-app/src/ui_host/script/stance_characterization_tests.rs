@@ -40,6 +40,14 @@ fn lua(rig: &mut Rig, chunk: &str) {
         .expect("the chunk runs");
 }
 
+/// A chunk whose listener of `event` sends a roll, to order the event against the sends.
+fn roll_on(event: &str) -> String {
+    format!(
+        "local f = CreateFrame('Frame') f:RegisterEvent('{event}') \
+         f:SetScript('OnEvent', function() RandomRoll(1, 100) end)"
+    )
+}
+
 /// The stance sends the tap saw and the packets they stand beside, in send order.
 fn sent(rx: &Receiver<ClientCommand>) -> Vec<String> {
     rx.try_iter()
@@ -118,15 +126,15 @@ fn a_barber_cancel_stands_up_inside_its_call_behind_its_event() {
     sent(&rx);
     lua(
         &mut rig,
-        "local f = CreateFrame('Frame') f:RegisterEvent('BARBER_SHOP_CLOSE') \
-         f:SetScript('OnEvent', function() RandomRoll(1, 100) end) CancelBarberShop()",
+        &format!("{} CancelBarberShop()", roll_on("BARBER_SHOP_CLOSE")),
     );
     assert_eq!(sent(&rx), ["roll", "stand 0"]);
     rig.run(2);
     assert!(sent(&rx).is_empty(), "sent once");
 }
 
-/// A flight map with more than one node stands us up in its handler (`0x5937dc`).
+/// A flight map with more than one node stands us up in its handler (`0x5937dc`), behind
+/// `TAXIMAP_OPENED`'s listeners (`0x59378b`).
 #[test]
 fn a_flight_map_stands_us_up_in_its_handler() {
     use super::npc_characterization_tests::{npc_at, stormwind_nodes, NEAR, NPC};
@@ -135,6 +143,7 @@ fn a_flight_map_stands_us_up_in_its_handler() {
     };
     rig.packets(vec![npc_at(NPC, 0x2000, NEAR)], 2);
     seat(&mut rig, &rx);
+    lua(&mut rig, &roll_on("TAXIMAP_OPENED"));
     rig.packets(
         vec![
             stormwind_nodes(NPC),
@@ -143,7 +152,7 @@ fn a_flight_map_stands_us_up_in_its_handler() {
         1,
     );
     // The server's sit behind it is a change of the client copy, which the stand went ahead of.
-    assert_eq!(sent(&rx), ["stand 0"]);
+    assert_eq!(sent(&rx), ["roll", "stand 0"]);
     let player = rig.app.world().resource::<crate::player::Player>();
     assert_eq!(player.committed_stand_state(1), 1);
 }

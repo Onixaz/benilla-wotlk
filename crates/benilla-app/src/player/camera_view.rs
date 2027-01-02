@@ -316,17 +316,22 @@ pub(crate) fn run_request(world: &mut World, request: CameraViewRequest) {
         return;
     }
     use bevy::ecs::system::RunSystemOnce;
-    let _ = world.run_system_once_with(apply_request, request);
+    let Ok(rows) = world.run_system_once_with(apply_request, request) else {
+        return;
+    };
+    for (name, value) in rows {
+        crate::runtime::cvars::set(world, name, &value);
+    }
 }
 
-/// [`run_request`]'s body over the rig and the registry.
+/// [`run_request`]'s body over the rig: the rows the view leaves to write.
 fn apply_request(
     In(request): In<CameraViewRequest>,
-    mut cvars: ResMut<crate::runtime::cvars::Cvars>,
     mut targets: ViewTargets,
-) {
+) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
     let Ok(mut cam) = targets.cam.single_mut() else {
-        return; // no camera: a silent drop, as on the reference's camera-lookup miss
+        return rows; // no camera: a silent drop, as on the reference's camera-lookup miss
     };
     let face_yaw = targets.player.facing();
     // Written to the CVars after the move: the slot a save or reset moved, and the live index.
@@ -389,7 +394,7 @@ fn apply_request(
         }
     }
 
-    // Mirror into the registry so the change reaches the account's `config-cache.wtf`.
+    // Into the registry, so the change reaches the account's `config-cache.wtf`.
     for view in write_slots {
         // A reset writes the default string verbatim, so the diff-shaped file drops the key.
         let reset_to_default = targets.views.pose(view) == ViewPose::shipped(view);
@@ -400,12 +405,13 @@ fn apply_request(
             } else {
                 rendered[field].as_str()
             };
-            cvars.set(VIEW_CVARS[view][field], value);
+            rows.push((VIEW_CVARS[view][field], value.to_string()));
         }
     }
     if write_active {
-        cvars.set(CVAR_ACTIVE_VIEW, &targets.views.current.to_string());
+        rows.push((CVAR_ACTIVE_VIEW, targets.views.current.to_string()));
     }
+    rows
 }
 
 /// Seat one view; the distance glides through `target_distance`. `true` when the live index moved.

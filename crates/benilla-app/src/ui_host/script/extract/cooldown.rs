@@ -34,13 +34,13 @@ pub(super) fn emit(
     let centre = at([0.5, 0.5]);
     let shade = [0.0, 0.0, 0.0, COOLDOWN_SWIPE_ALPHA * alpha];
     for pair in paint.swipe.windows(2) {
-        let tri = [centre, at(pair[0]), at(pair[1])];
-        for corners in clipped_fan(&tri, clip) {
+        let tri = [centre, at(pair[0]), at(pair[1])].map(|p| p.extend(0.0).extend(0.0));
+        for piece in clipped_fan(&tri, clip) {
             out.push(UiQuad {
                 rect,
                 z_key: z,
                 color: shade,
-                corners: Some(corners),
+                corners: Some(piece.map(|v| v.truncate().truncate())),
                 ..default()
             });
         }
@@ -80,13 +80,14 @@ pub(super) fn emit(
 }
 
 /// A convex polygon cut to `clip` (Sutherland–Hodgman), as quads of the fan `(0,1,2)(0,2,3)`:
-/// the triangle itself when there is no clip, nothing when it falls outside.
-fn clipped_fan(tri: &[Vec2; 3], clip: Option<Rect>) -> Vec<[Vec2; 4]> {
-    let mut poly: Vec<Vec2> = tri.to_vec();
+/// the polygon itself when there is no clip, nothing when it falls outside. A vertex is its screen
+/// position in `xy`; `zw` is cut along with it.
+pub(super) fn clipped_fan(polygon: &[Vec4], clip: Option<Rect>) -> Vec<[Vec4; 4]> {
+    let mut poly: Vec<Vec4> = polygon.to_vec();
     if let Some(c) = clip {
         // Each edge keeps the side where `inside` holds; `cross` meets the boundary.
-        type Inside = fn(Vec2, Rect) -> bool;
-        type Cross = fn(Vec2, Vec2, Rect) -> Vec2;
+        type Inside = fn(Vec4, Rect) -> bool;
+        type Cross = fn(Vec4, Vec4, Rect) -> Vec4;
         let edges: [(Inside, Cross); 4] = [
             (
                 |p, c| p.x >= c.min.x,
@@ -141,7 +142,11 @@ mod tests {
 
     #[test]
     fn an_unclipped_triangle_is_one_degenerate_quad() {
-        let tri = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0)];
+        let tri = [
+            Vec4::ZERO,
+            Vec4::new(10.0, 0.0, 0.0, 0.0),
+            Vec4::new(10.0, 10.0, 0.0, 0.0),
+        ];
         let q = clipped_fan(&tri, None);
         assert_eq!(q.len(), 1);
         assert_eq!(q[0][2], q[0][3], "the fourth corner repeats the third");
@@ -149,7 +154,11 @@ mod tests {
 
     #[test]
     fn a_clip_cuts_the_triangle_and_keeps_its_inside() {
-        let tri = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0)];
+        let tri = [
+            Vec4::ZERO,
+            Vec4::new(10.0, 0.0, 0.0, 0.0),
+            Vec4::new(10.0, 10.0, 0.0, 0.0),
+        ];
         let clip = Rect::new(0.0, 0.0, 5.0, 10.0);
         let quads = clipped_fan(&tri, Some(clip));
         assert!(!quads.is_empty());

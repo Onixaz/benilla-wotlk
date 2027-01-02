@@ -1,7 +1,8 @@
 //! The spell and aura tooltip content, in the line order of the spell builder and the aura builder:
 //! name and rank; cost and range; cast time and cooldown (omitted for a passive or craft spell, with no
-//! "Passive" line); the required item class, then form, white when met and red when not; reagents,
-//! a missing one inline red; the description, gold (white on an aura). `SetPlayerBuff`, and
+//! "Passive" line); the totems and tools; the required item class, form and reputation, white when met
+//! and red when not; the unmet minimum level; reagents, a missing one inline red; the description,
+//! gold (white on an aura). `SetPlayerBuff`, and
 //! `SetUnitAura` and its siblings on a timed aura, add the gold time-remaining line.
 //!
 //! The app resolves each spell into a [`SpellTooltipView`] (`$`-tokens, cast, range and duration
@@ -33,11 +34,16 @@ pub struct SpellTooltipView {
     /// that row's `[+0x28]` flag is set, so Stealth has none.
     pub dispel_type: Option<String>,
     /// The cost cell, such as "35 Mana" or "11 Health, plus 5 per sec": the resolved cost through
-    /// the power-type keys, falling back to health.
+    /// the power-type keys, falling back to health, or the runes spent.
     pub cost: Option<String>,
     /// "Uses all Pyrite" and its kin, for a spell with `AttributesEx` bit 2.
     pub use_all_power: Option<String>,
+    /// The range cell, or with `dual_range` the enemy one.
     pub range: Option<String>,
+    /// With `dual_range`, the friendly cell, printed on a second line (`0x624252`-`0x624381`).
+    pub friendly_range: Option<String>,
+    /// The friendly and enemy ranges differ.
+    pub dual_range: bool,
     /// The cast cell ("1.5 sec cast", "Instant", "Next melee", "Channeled"); `None` omits the cast and
     /// cooldown line, as for a passive or craft spell (`0x624432`-`0x624457`).
     pub cast_time: Option<String>,
@@ -58,6 +64,15 @@ pub struct SpellTooltipView {
     pub reagents: Option<String>,
     /// Every reagent is carried, so the brief tooltip leaves the line out (`0x6238a0`).
     pub reagents_met: bool,
+    /// "Tools: ..." (`SPELL_TOTEMS`), the totem items and tool categories, a missing one red inline.
+    pub totems: Option<String>,
+    /// Every one is carried, so the brief tooltip leaves the line out (`0x62487c`).
+    pub totems_met: bool,
+    /// "Requires ... - ..." (`ITEM_REQ_REPUTATION`), red unless `reputation_met`.
+    pub reputation: Option<String>,
+    pub reputation_met: bool,
+    /// The red `ITEM_MIN_LEVEL` of a passive or trade-skill opener above the unit's level.
+    pub min_level: Option<String>,
     /// "2.62% chance to dodge" (`CHANCE_TO_DODGE` and its siblings, by `Effect[0]`), from the
     /// player's live stat, which the app re-pushes as it moves.
     pub chance: Option<String>,
@@ -282,6 +297,38 @@ fn render_spell(
     Ok(())
 }
 
+/// The cost and range line, white; a dual range takes two (`0x6241ec`-`0x6243cf`). The first of
+/// those gives its left cell to a space beside a cost, which the friendly line then carries; with
+/// no cost the enemy text stands on the left of both.
+fn cost_and_range(lua: &Lua, this: &Table, v: &SpellTooltipView) -> mlua::Result<()> {
+    // The builder's line writer (`0x61fec0`): an empty left takes the right, two empties add none.
+    let line = |left: &str, right: &str| {
+        let (left, right) = if left.is_empty() {
+            (right, "")
+        } else {
+            (left, right)
+        };
+        if left.is_empty() {
+            return Ok(());
+        }
+        let right = (!right.is_empty()).then(|| (right.to_string(), WHITE));
+        append_line(lua, this, (left.to_string(), WHITE), right, false)
+    };
+    let cost = v.cost.as_deref().unwrap_or_default();
+    let range = v.range.as_deref().unwrap_or_default();
+    if !v.dual_range {
+        return line(cost, range);
+    }
+    let friendly = v.friendly_range.as_deref();
+    if cost.is_empty() {
+        line(range, "")?;
+        line(range, friendly.unwrap_or_default())
+    } else {
+        line(" ", range)?;
+        line(cost, friendly.unwrap_or(range))
+    }
+}
+
 /// The lines; `OnTooltipSetSpell` follows them for the spell builders (`0x6238a0`), not the aura's.
 fn render_spell_lines(
     lua: &Lua,
@@ -321,18 +368,7 @@ fn render_spell_lines(
         }
     }
     if !aura && !talent_builder && !brief {
-        match (&v.cost, &v.range) {
-            (Some(c), Some(r)) => append_line(
-                lua,
-                this,
-                (c.clone(), WHITE),
-                Some((r.clone(), WHITE)),
-                false,
-            )?,
-            (Some(c), None) => append_line(lua, this, (c.clone(), WHITE), None, false)?,
-            (None, Some(r)) => append_line(lua, this, (r.clone(), WHITE), None, false)?,
-            (None, None) => {}
-        }
+        cost_and_range(lua, this, v)?;
         if let Some(ct) = &v.cast_time {
             match &v.cooldown {
                 Some(cd) => append_line(
@@ -348,16 +384,34 @@ fn render_spell_lines(
     }
     // The requirement lines; the brief tooltip keeps only an unmet one.
     if !aura && !talent_builder {
+        if let Some(totems) = v
+            .totems
+            .as_ref()
+            .filter(|_| !alt_caster && (!brief || !v.totems_met))
+        {
+            append_line(lua, this, (totems.clone(), WHITE), None, false)?;
+        }
+        // The one requirement line that wraps (`0x624ad4`).
         if let Some(req) = v.requires_item.as_ref().filter(|_| !brief || !v.item_met) {
             let color = if v.item_met { WHITE } else { RED };
-            append_line(lua, this, (req.clone(), color), None, false)?;
+            append_line(lua, this, (req.clone(), color), None, true)?;
         }
         if let Some(req) = v.requires_form.as_ref().filter(|_| !brief || !v.form_met) {
             let color = if v.form_met { WHITE } else { RED };
             append_line(lua, this, (req.clone(), color), None, false)?;
         }
-        // Reagents, white and wrapped, unless altCaster drops them; the totem line it also drops
-        // is not built.
+        if let Some(req) = v
+            .reputation
+            .as_ref()
+            .filter(|_| !brief || !v.reputation_met)
+        {
+            let color = if v.reputation_met { WHITE } else { RED };
+            append_line(lua, this, (req.clone(), color), None, false)?;
+        }
+        if let Some(level) = v.min_level.as_ref().filter(|_| !brief) {
+            append_line(lua, this, (level.clone(), RED), None, false)?;
+        }
+        // Reagents, white and wrapped, unless altCaster drops them.
         if let Some(reagents) = v
             .reagents
             .as_ref()

@@ -897,9 +897,25 @@ pub(crate) struct SelfCancel<'w, 's> {
 }
 
 impl SelfCancel<'_, '_> {
-    /// `SpellStopCasting()`, the ESC chain's cast rung.
-    pub(crate) fn stop_casting(&mut self) {
+    /// `SpellStopCasting()`'s cast step (`0x809f22` -> `0x809a80`).
+    pub(crate) fn stop_cast(&mut self) {
         self.cancel(CancelBy::Esc);
+    }
+
+    /// `SpellStopCasting()`'s auto-repeat step (`0x809f4d` -> `0x807560`).
+    pub(crate) fn stop_auto_repeat(&mut self) {
+        if *benilla_session::net::CAST_TRACE {
+            info!("cast-trace: LOCAL auto-repeat self-cancel (esc), CMSG_CANCEL_AUTO_REPEAT_SPELL");
+        }
+        let guid = self.self_guid.0;
+        let self_e = guid.and_then(|g| self.index.0.get(&g).copied());
+        crate::units::creature_anim::cancel_auto_repeat_local(
+            self_e,
+            &mut self.auto_repeat,
+            &mut self.ecs,
+            &self.net,
+            &mut self.press,
+        );
     }
 
     /// A move verb's cast abort inside its call (`0x5faa40` -> `0x806620` -> `0x806200`, then the
@@ -915,8 +931,8 @@ impl SelfCancel<'_, '_> {
 
     /// The client's local cancel on a move, jump or Esc mid-cast (the cast abort):
     ///
-    /// - Esc first stops a running auto-repeat (`SpellStopCasting`), and that spends the press; the
-    ///   cast survives to the next one.
+    /// - Esc is `SpellStopCasting`'s cast step alone: the auto-ranged mode comes before it and the
+    ///   auto-repeat after (`0x809ea0`).
     /// - The cast: `CMSG_CANCEL_CAST` where it has a cast time or is on-next-swing (`0x8062a8`-`0x8062b6`), `Casting` reaped, the cast ended by its caller's reason ([`CastBarEdge::Cancelled`]); only a move tests `InterruptFlags`.
     /// - The channel, on movement only: `CMSG_CANCEL_CHANNELLING` and nothing local; the bar and
     ///   [`ActiveChannel`] close on `MSG_CHANNEL_UPDATE(0)`. Esc cannot stop a channel: the Esc cancel
@@ -927,7 +943,7 @@ impl SelfCancel<'_, '_> {
         let Self {
             pending,
             queued_melee,
-            auto_repeat,
+            auto_repeat: _,
             channel,
             press,
             spells,
@@ -943,11 +959,7 @@ impl SelfCancel<'_, '_> {
             play_seq,
             ecs,
         } = self;
-        let (pending, queued_melee, auto_repeat) = (
-            pending.as_mut(),
-            queued_melee.as_mut(),
-            auto_repeat.as_mut(),
-        );
+        let (pending, queued_melee) = (pending.as_mut(), queued_melee.as_mut());
         let now = Instant::now();
         let self_e = self_guid.0.as_ref().and_then(|g| index.0.get(g)).copied();
         let moved = by == CancelBy::Moved;
@@ -956,27 +968,8 @@ impl SelfCancel<'_, '_> {
         } else {
             STOP_CANCEL_REASON
         };
-        // Esc stops one thing, auto-repeat first.
-        let esc = by == CancelBy::Esc;
-        let esc = if esc && auto_repeat.0.is_some() {
-            if *benilla_session::net::CAST_TRACE {
-                info!("cast-trace: LOCAL auto-repeat self-cancel (esc), CMSG_CANCEL_AUTO_REPEAT_SPELL");
-            }
-            crate::units::creature_anim::cancel_auto_repeat_local(
-                self_e,
-                auto_repeat,
-                ecs,
-                net,
-                &mut *press,
-            );
-            false // the press is spent
-        } else {
-            esc
-        };
-        let forced = esc || by == CancelBy::Controls;
-        if !forced && !moved {
-            return;
-        }
+        // Only a move tests the rows' interrupt flags.
+        let forced = !moved;
         let flags_open = |pick: fn(&benilla_formats::SpellDisplay) -> bool, spell_id: u32| {
             // An uncataloged spell cancels, as the server interrupts any ordinary cast.
             spells
@@ -1591,7 +1584,7 @@ mod tests {
         use crate::units::creature_anim::PlaySeq;
         use benilla_formats::{SpellCatalog, SpellDisplay};
         use benilla_session::net::{Guid, GuidIndex, NetCommands, SelfGuid, SelfPlayer};
-        use benilla_ui::script::{ScriptCall, UiScript};
+        use benilla_ui::script::{ScriptCall, StopStep, UiScript};
         use bevy::ecs::system::RunSystemOnce;
         use std::collections::HashMap;
 
@@ -1684,7 +1677,7 @@ mod tests {
                     .arm(FIREBALL, 1);
                 app.world_mut()
                     .run_system_once(|mut cancel: SelfCancel| {
-                        cancel.stop_casting();
+                        cancel.stop_cast();
                         cancel.press.flush(&mut cancel.ecs);
                     })
                     .unwrap();
@@ -1739,7 +1732,7 @@ mod tests {
                     .arm(FIREBALL, 1);
                 app.world_mut()
                     .run_system_once(|mut cancel: SelfCancel| {
-                        cancel.stop_casting();
+                        cancel.stop_cast();
                         cancel.press.flush(&mut cancel.ecs);
                     })
                     .unwrap();
@@ -1777,7 +1770,7 @@ mod tests {
             let edges = app
                 .world_mut()
                 .run_system_once(|mut cancel: SelfCancel| {
-                    cancel.stop_casting();
+                    cancel.stop_cast();
                     let edges = cancel.press.pending().to_vec();
                     cancel.press.flush(&mut cancel.ecs);
                     edges
@@ -1848,11 +1841,17 @@ mod tests {
                      mut cancel: SelfCancel,
                      mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
                         crate::frames::lua_api::calls::in_call_order(&mut script, |_, call| {
-                            if call == ScriptCall::SpellStopCasting {
-                                cancel.stop_casting();
-                                // The cancel's edges, queued in turn as the call returns (`0x806200`).
-                                cancel.press.defer(&mut ui);
+                            match call {
+                                ScriptCall::SpellStopCasting(StopStep::Cast) => {
+                                    cancel.stop_cast();
+                                }
+                                ScriptCall::SpellStopCasting(StopStep::AutoRepeat) => {
+                                    cancel.stop_auto_repeat();
+                                }
+                                _ => return,
                             }
+                            // The cancel's edges, queued in turn as the call returns (`0x806200`).
+                            cancel.press.defer(&mut ui);
                         });
                     },
                 )
@@ -2029,9 +2028,10 @@ mod tests {
             );
         }
 
-        /// `SpellStopCasting` stops the auto-repeat first and spends the press.
+        /// With no ranged bit `SpellStopCasting` cancels the cast and leaves the auto-repeat,
+        /// which the next call stops (`0x809f19`, `0x809f42`).
         #[test]
-        fn esc_cancels_the_auto_repeat_first_and_the_cast_on_the_next_press() {
+        fn esc_cancels_the_cast_first_and_the_auto_repeat_on_the_next_press() {
             const AUTO_SHOT: u32 = 75;
             let (mut app, rx) = harness(HashMap::new());
             app.insert_non_send_resource(UiScript::new().unwrap());
@@ -2041,42 +2041,30 @@ mod tests {
                 .arm(FIREBALL, 1);
             mark_casting(&mut app, FIREBALL);
 
-            // Press 1 stops the auto-repeat only.
+            // Press 1 cancels the cast only.
             assert_eq!(stop_casting(&mut app), Some(1));
             apply_stops(&mut app);
-            assert!(
-                matches!(
-                    rx.try_recv(),
-                    Ok(benilla_session::net::ClientCommand::CancelAutoRepeat)
-                ),
-                "the auto-repeat cancel ships first — the reference's priority branch"
-            );
-            assert!(rx.try_recv().is_err(), "the cast survives the first press");
-            assert!(app.world().resource::<AutoRepeatActive>().0.is_none());
-            assert!(
-                app.world().resource::<PendingCast>().in_flight(),
-                "the send guard still holds — one press stopped one thing"
-            );
-            assert!(
-                app.world()
-                    .resource::<crate::frames::cast::UnitCasts>()
-                    .casting(10),
-                "an auto-repeat cancel paints no bar edge"
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(benilla_session::net::ClientCommand::CancelCast {
+                    spell_id: FIREBALL,
+                    ..
+                })
+            ));
+            assert!(rx.try_recv().is_err(), "the auto-repeat survives");
+            assert_eq!(
+                app.world().resource::<AutoRepeatActive>().0,
+                Some(AUTO_SHOT)
             );
 
-            // Press 2 cancels the cast.
+            // Press 2 stops the auto-repeat.
             assert_eq!(stop_casting(&mut app), Some(1));
             apply_stops(&mut app);
-            assert!(
-                matches!(
-                    rx.try_recv(),
-                    Ok(benilla_session::net::ClientCommand::CancelCast {
-                        spell_id: FIREBALL,
-                        ..
-                    })
-                ),
-                "the second press reaches the cast half"
-            );
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(benilla_session::net::ClientCommand::CancelAutoRepeat)
+            ));
+            assert!(app.world().resource::<AutoRepeatActive>().0.is_none());
         }
 
         /// The cancel of a cast an item started releases the trade's enchanting item ahead of the cast's end (`0x806258`); another item's cast leaves it locked (`0x80624d`).

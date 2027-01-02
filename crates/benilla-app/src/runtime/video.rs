@@ -448,7 +448,10 @@ pub(crate) fn on_cvar(
             .ok()
             .filter(|m| benilla_assets::TEXTURE_FILTERING_RANGE.contains(m))
         {
-            Some(mode) => fx.tex_filter.mode = mode,
+            Some(mode) => {
+                fx.tex_filter.mode = mode;
+                crate::runtime::cvars::publish_filter(*fx.tex_filter);
+            }
             None => refuse(
                 &mut cvars,
                 &mut console,
@@ -458,7 +461,10 @@ pub(crate) fn on_cvar(
         },
         // `0x78df00`: refused above 1, else the device's base mip, every texture reloaded.
         "basemip" => match int {
-            0 | 1 => fx.tex_filter.base_mip = int as u8,
+            0 | 1 => {
+                fx.tex_filter.base_mip = int as u8;
+                crate::runtime::cvars::publish_filter(*fx.tex_filter);
+            }
             _ => refuse(&mut cvars, &mut console, &ev, "BaseMip must be 0 or 1"),
         },
         // `0x78d860`: refused outside [0.1, 1.0].
@@ -685,14 +691,7 @@ pub(crate) fn restart_gx_now(world: &mut World) {
         return;
     };
     restarts.0 = restarts.0.wrapping_add(1);
-    let Some(mut cvars) = world.get_resource_mut::<crate::runtime::cvars::Cvars>() else {
-        return;
-    };
-    let committed = cvars.commit_latched();
-    let events = cvars.take_events();
-    for event in events {
-        world.trigger(event);
-    }
+    let committed = crate::runtime::cvars::commit_latched(world);
     info!("video: RestartGx — {committed} staged setting(s) committed; re-asserting the display");
 }
 

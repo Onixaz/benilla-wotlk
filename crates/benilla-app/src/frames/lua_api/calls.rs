@@ -9,7 +9,7 @@
 
 use bevy::prelude::*;
 
-use benilla_ui::script::{ScriptCall, UiScript};
+use benilla_ui::script::{ScriptCall, StopStep, UiScript};
 
 use crate::ui_host::script_calls::{in_call_step, own_turn, step_ran, step_then_fire};
 
@@ -1053,7 +1053,11 @@ fn apply_one(
             ScriptCall::PlaceGlyph { socket, verdict } => {
                 appliers.p1().place_glyph(socket, verdict);
             }
-            ScriptCall::SpellStopCasting => appliers.p2().stop_casting(),
+            ScriptCall::SpellStopCasting(StopStep::AutoRanged) => {
+                appliers.p7().end_auto_ranged(ui);
+            }
+            ScriptCall::SpellStopCasting(StopStep::Cast) => appliers.p2().stop_cast(),
+            ScriptCall::SpellStopCasting(StopStep::AutoRepeat) => appliers.p2().stop_auto_repeat(),
             // Only the active player steering itself (`0x5faa70`-`0x5faa81`); a jump's abort is
             // skipped while swimming or flying (`0x5fbfed`).
             ScriptCall::CancelByMovement { unless_afloat } => {
@@ -4915,6 +4919,120 @@ mod tests {
             )
         );
         assert_eq!(casts(&f), vec![(NEXT, Some(OLD))]);
+    }
+
+    const AUTO_SHOT: u32 = 75;
+
+    /// The auto-ranged mode's bits as set, Auto Shot its spell and repeating.
+    fn shooting(f: &mut Frame, ranged: bool) {
+        use crate::spell::auto_combat::{CombatModeFlags, MODE_AUTO, MODE_RANGED};
+        let world = f.app.world_mut();
+        world
+            .resource_mut::<crate::frames::action::LearnedAbilities>()
+            .auto_ranged = Some(AUTO_SHOT);
+        let bit = if ranged { MODE_RANGED } else { 0 };
+        world.insert_resource(CombatModeFlags(MODE_AUTO | bit));
+        let mut repeat = world.resource_mut::<crate::spell::AutoRepeatActive>();
+        repeat.0 = Some(AUTO_SHOT);
+        repeat.1 = Some(AUTO_SHOT);
+    }
+
+    /// `SpellStopCasting()`'s answer.
+    fn stop_casting(f: &mut Frame) -> Option<i64> {
+        crate::ui_host::script::live::with_live_world(f.app.world_mut(), |s| {
+            s.eval::<Option<i64>>("return SpellStopCasting()")
+        })
+        .expect("the frame's VM")
+        .expect("the verb runs")
+    }
+
+    /// The stops sent, in order.
+    fn stops(f: &Frame) -> Vec<&'static str> {
+        f.rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::CancelAutoRepeat => Some("repeat"),
+                ClientCommand::CancelCast { .. } => Some("cast"),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn mode(f: &Frame) -> u32 {
+        f.app
+            .world()
+            .resource::<crate::spell::auto_combat::CombatModeFlags>()
+            .0
+    }
+
+    fn repeating(f: &Frame) -> Option<u32> {
+        f.app.world().resource::<crate::spell::AutoRepeatActive>().0
+    }
+
+    fn casting(f: &Frame) -> bool {
+        f.app
+            .world()
+            .resource::<crate::spell::PendingCast>()
+            .in_flight()
+    }
+
+    fn arm_cast(f: &mut Frame) {
+        f.app
+            .world_mut()
+            .resource_mut::<crate::spell::PendingCast>()
+            .arm(HEAL, 1);
+    }
+
+    /// With the ranged bit, `SpellStopCasting` ends the mode and its repeat and leaves the cast (`0x809ef5` -> `0x800ba0` -> `0x6e1660`).
+    #[test]
+    fn stop_casting_ends_the_auto_ranged_mode_before_the_cast() {
+        let mut f = frame(true);
+        shooting(&mut f, true);
+        arm_cast(&mut f);
+
+        assert_eq!(stop_casting(&mut f), Some(1));
+        assert_eq!(stops(&f), ["repeat"]);
+        assert_eq!(mode(&f), 0);
+        assert_eq!(repeating(&f), None);
+        assert!(casting(&f), "the cast is left");
+    }
+
+    /// With the ranged bit and nothing repeating the press still ends the mode and answers 1, the target kept (`0x800bd8`).
+    #[test]
+    fn stop_casting_ends_an_idle_auto_ranged_mode() {
+        let mut f = frame(true);
+        shooting(&mut f, true);
+        f.app
+            .world_mut()
+            .resource_mut::<crate::spell::AutoRepeatActive>()
+            .0 = None;
+
+        assert_eq!(stop_casting(&mut f), Some(1));
+        assert_eq!(stops(&f), [""; 0]);
+        assert_eq!(mode(&f), 0);
+        assert_eq!(f.app.world().resource::<Selection>().guid, Some(OLD));
+        assert_eq!(stop_casting(&mut f), None, "nothing is left to stop");
+    }
+
+    /// A charmed player stops nothing (`0x809eda`-`0x809ee0`).
+    #[test]
+    fn stop_casting_stops_nothing_while_charmed() {
+        let mut f = frame(true);
+        shooting(&mut f, true);
+        arm_cast(&mut f);
+        let world = f.app.world_mut();
+        let me = world.resource::<GuidIndex>().0[&ME];
+        world
+            .entity_mut(me)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_CHARMEDBY, NEW as u32),
+            ])));
+
+        assert_eq!(stop_casting(&mut f), None);
+        assert_eq!(stops(&f), [""; 0]);
+        assert_ne!(mode(&f), 0);
+        assert_eq!(repeating(&f), Some(AUTO_SHOT));
+        assert!(casting(&f));
     }
 
     /// A refused cursor click fires `UNIT_SPELLCAST_FAILED` once for the caster with the cursor record's count, then the finish's selection update.

@@ -100,6 +100,14 @@ fn string_arg(lua: &Lua, v: Value, usage: &str) -> mlua::Result<String> {
         .ok_or_else(|| mlua::Error::runtime(usage.to_string()))
 }
 
+/// What `GetItemCooldown` reads once its choice is made: the history of a spell, the record's
+/// query for an uncached template, or nothing.
+enum CooldownPick {
+    Read(u32),
+    Ask,
+    Nothing,
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
@@ -273,41 +281,53 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let now = super::clock::now(lua);
             let mut model = crate::script::model_mut_of(lua);
             let id = item_arg(lua, &model, &item, IntCast::ToInteger)?;
-            if super::read_live(|_| ()).is_some() {
+            // What the verb reads, chosen in one view: the template and the worn copy are read
+            // through the view that the choice holds, so the whole choice builds one.
+            let pick = super::read_live(|l| {
                 if id == 0 {
-                    return Ok((0.0, 0.0, 0));
+                    return CooldownPick::Nothing;
                 }
-                let read = |spell| match item_cooldown(&model, spell, id) {
-                    Some((start, duration, enabled)) => (start, duration, i32::from(enabled)),
-                    None => (0.0, 0.0, 1),
-                };
                 // The template, read with no callback (`0x706b90`): one that names an on-use
                 // spell (a block with trigger 0) searches no worn copy (`0x5a86c4`); its read
                 // takes the first positive one, and none reads nothing. Both picks come off the
-                // one view.
-                let view = item_record(&model, id);
+                // one record.
+                let view = super::item_stats::item_record_in(&model, l, id);
                 if let Some(view) = view
                     .as_ref()
                     .filter(|v| v.item_spells.iter().any(|s| s.trigger == 0))
                 {
-                    return Ok(match super::item_search::history_spell(&view.item_spells) {
-                        Some(spell) => read(spell),
-                        None => (0.0, 0.0, 0),
-                    });
+                    return match super::item_search::history_spell(&view.item_spells) {
+                        Some(spell) => CooldownPick::Read(spell),
+                        None => CooldownPick::Nothing,
+                    };
                 }
                 // Else a worn copy is read by its own use spell (`0x8090c0`, `0x707c60`): the
                 // first use enchant's, or 0, which the read answers cold for (`0x8079bf`).
-                if let Some(worn) = super::item_search::worn_copy(&model, id) {
+                if let Some(worn) = super::item_search::worn_copy_in(&model, Some(l), id) {
                     let spell = view
                         .as_ref()
                         .and_then(|_| super::item_search::first_use_enchant(&worn.enchants))
                         .unwrap_or(0);
-                    return Ok(read(spell));
+                    return CooldownPick::Read(spell);
                 }
                 if view.is_none() {
-                    super::item_stats::ask_item_record(&mut model, id);
+                    CooldownPick::Ask
+                } else {
+                    CooldownPick::Nothing
                 }
-                return Ok((0.0, 0.0, 0));
+            });
+            if let Some(pick) = pick {
+                return Ok(match pick {
+                    CooldownPick::Read(spell) => match item_cooldown(&model, spell, id) {
+                        Some((start, duration, enabled)) => (start, duration, i32::from(enabled)),
+                        None => (0.0, 0.0, 1),
+                    },
+                    CooldownPick::Ask => {
+                        super::item_stats::ask_item_record(&mut model, id);
+                        (0.0, 0.0, 0)
+                    }
+                    CooldownPick::Nothing => (0.0, 0.0, 0),
+                });
             }
             let held = (id != 0)
                 .then(|| find_item(&model, &ItemQuery::Id(id), CARRIED))

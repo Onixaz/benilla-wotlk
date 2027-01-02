@@ -2641,6 +2641,7 @@ fn the_chat_cache_restore_is_finished_before_player_login() {
             },
             flags: 0,
             customize_flags: 0,
+            first_login: 0,
             equipment: [benilla_protocol::CharEnumItem::default(); 19],
             bags: [benilla_protocol::CharEnumItem::default(); 4],
             pet_display_id: 0,
@@ -2840,18 +2841,14 @@ fn the_afk_clear_is_gated_on_the_mirror_and_the_cvar() {
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     world.resource_mut::<super::away::AfkMirror>().0 = 1;
-    world
-        .resource_mut::<crate::runtime::cvars::Cvars>()
-        .set("autoClearAFK", "0");
+    crate::runtime::cvars::set(&mut world, "autoClearAFK", "0");
     assert!(!super::input::clear_afk(&mut world, false), "cvar off");
     assert!(world.resource::<super::away::AfkMirror>().is_afk());
     assert!(
         super::input::clear_afk(&mut world, true),
         "forced past the cvar"
     );
-    world
-        .resource_mut::<crate::runtime::cvars::Cvars>()
-        .set("autoClearAFK", "1");
+    crate::runtime::cvars::set(&mut world, "autoClearAFK", "1");
     assert!(!super::input::clear_afk(&mut world, false), "not AFK");
     world.resource_mut::<super::away::AfkMirror>().0 = 2;
     assert!(super::input::clear_afk(&mut world, false), "2 is set");

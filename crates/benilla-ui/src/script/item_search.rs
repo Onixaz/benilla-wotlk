@@ -299,11 +299,34 @@ pub(super) fn enchant_use_spell(model: &Model, item_id: u32) -> Option<u32> {
 }
 
 /// The worn copy of `item_id` that a template with no on-use spell is read through (`0x5a86b0`:
-/// the equipment, in any state), its doll slot's view; `None` with none worn.
+/// the equipment, in any state), its doll slot's view; `None` with none worn. One view serves the
+/// whole search.
 pub(super) fn worn_copy(model: &Model, item_id: u32) -> Option<super::InvSlotView> {
-    let query = ItemQuery::Id(item_id);
-    let item = find_item(model, &query, IN_EQUIPMENT | IGNORE_STATE)?;
-    model.worn_slot(item.slot as usize)
+    super::read_live(|l| worn_copy_in(model, Some(l), item_id))
+        .unwrap_or_else(|| worn_copy_in(model, None, item_id))
+}
+
+/// [`worn_copy`] through `live`, a view that a read already holds: the first doll id of the
+/// equipment (1..=19, the search's order) that holds `item_id`. Each slot reads as
+/// [`Model::worn_slot`] reads it: the view's, else, with no view or no active player in it, a
+/// test's snapshot. Every doll id is read, as the equipment walk read them all, so that what a
+/// slot's read does besides (the ask for an uncached worn item's template) happens as before.
+pub(super) fn worn_copy_in(
+    model: &Model,
+    live: Option<&dyn super::LiveState>,
+    item_id: u32,
+) -> Option<super::InvSlotView> {
+    let mut found = None;
+    for id in 1..=19 {
+        let slot = match live.and_then(|l| l.inventory_slot(id)) {
+            Some(live) => live,
+            None => model.inventory_slots.get(id).cloned().flatten(),
+        };
+        if found.is_none() {
+            found = slot.filter(|s| s.item_id != 0 && s.item_id == item_id);
+        }
+    }
+    found
 }
 
 /// The use spell of the first of an item's enchants that has one (`0x707c60`).
@@ -764,6 +787,195 @@ mod tests {
             .eval::<Option<String>>("return GetContainerItemLink(-4, 2)")
             .unwrap()
             .is_none());
+    }
+
+    /// The worn copy's search (`0x5a86b0`) answers as the equipment walk it replaced did: the walk
+    /// in any state, then the found doll id's slot read again. Every doll id 0..=23 holding the
+    /// item, two copies, an empty stand-in, a broken copy and id 0, with no view lent and with a
+    /// view that holds no active player, so the test's snapshot answers. The first copy of doll
+    /// ids 1..=19 is the one read; the ammo slot and the equipped bags are not searched.
+    #[test]
+    fn the_worn_copy_search_answers_as_the_equipment_walk() {
+        use crate::script::live::{lending, TestView};
+        use crate::script::{EnchantView, InvSlotView, InventorySlots, INVENTORY_SLOT_COUNT};
+
+        const ITEM: u32 = 100;
+        // The walk: the search in any state, then the found slot read again.
+        let walked = |model: &Model, id: u32| {
+            let held = find_item(model, &ItemQuery::Id(id), IN_EQUIPMENT | IGNORE_STATE)?;
+            model.worn_slot(held.slot as usize)
+        };
+        // A copy told apart by its enchant id, the doll id it was put in.
+        let copy = |doll: usize, flags: u32| InvSlotView {
+            item_id: ITEM,
+            flags,
+            durability: (flags != 0).then_some((0, 40)),
+            enchants: vec![EnchantView {
+                id: doll as u32,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut cases: Vec<InventorySlots> = vec![Default::default()];
+        for doll in 0..INVENTORY_SLOT_COUNT {
+            let mut inv: InventorySlots = Default::default();
+            inv[doll] = Some(copy(doll, 0));
+            cases.push(inv.clone());
+            inv[doll] = Some(copy(doll, 0x10));
+            cases.push(inv);
+            for later in doll + 1..INVENTORY_SLOT_COUNT {
+                let mut inv: InventorySlots = Default::default();
+                inv[doll] = Some(copy(doll, 0));
+                inv[later] = Some(copy(later, 0));
+                cases.push(inv);
+            }
+        }
+        let mut stand_in: InventorySlots = Default::default();
+        stand_in[5] = Some(InvSlotView::default());
+        stand_in[9] = Some(copy(9, 0));
+        cases.push(stand_in);
+
+        let s = UiScript::new().unwrap();
+        for inv in &cases {
+            s.model_mut().inventory_slots = inv.clone();
+            let guard = s.model_mut();
+            let model: &Model = &guard;
+            for id in [0, ITEM, 200] {
+                let want = walked(model, id);
+                assert_eq!(worn_copy(model, id), want, "no view lent, id {id}: {inv:?}");
+                let lent = lending(&mut TestView::default(), || {
+                    (worn_copy(model, id), walked(model, id))
+                });
+                assert_eq!(lent.0, lent.1, "a view lent, id {id}: {inv:?}");
+                assert_eq!(lent.0, want, "a view lent reads the snapshot, id {id}");
+            }
+        }
+
+        let found = |dolls: &[usize]| {
+            let mut inv: InventorySlots = Default::default();
+            for &d in dolls {
+                inv[d] = Some(copy(d, 0));
+            }
+            s.model_mut().inventory_slots = inv;
+            let model = s.model_mut();
+            worn_copy(&model, ITEM).map(|v| v.enchants[0].id)
+        };
+        assert_eq!(found(&[0]), None, "the ammo slot is not searched");
+        assert_eq!(found(&[1]), Some(1), "the head");
+        assert_eq!(
+            found(&[19]),
+            Some(19),
+            "the tabard, the last doll id searched"
+        );
+        assert_eq!(found(&[20]), None, "an equipped bag is not searched");
+        assert_eq!(found(&[13, 14]), Some(13), "the first copy");
+        let mut stand_in: InventorySlots = Default::default();
+        stand_in[5] = Some(InvSlotView::default());
+        s.model_mut().inventory_slots = stand_in;
+        assert_eq!(
+            worn_copy(&s.model_mut(), 0),
+            None,
+            "an empty stand-in is no copy of id 0"
+        );
+    }
+
+    /// Every verb whose template names no on-use spell reads the worn copy's use enchant through
+    /// the one search (`0x5a86b0`, `0x707c60`): `GetItemSpell`, `ItemHasRange`, `IsItemInRange`,
+    /// `IsHelpfulItem` and `IsHarmfulItem` answer by its spell while the copy is worn in doll id
+    /// 13 or 19, and as for no spell with it carried in an equipped bag's slot (20) or not worn,
+    /// with no view lent and, but for the range check's unit, with a view that holds no active
+    /// player.
+    #[test]
+    fn the_use_enchant_callers_read_the_worn_copy() {
+        use crate::script::live::{lending, TestView};
+        use crate::script::{
+            EnchantView, InvSlotView, InventorySlots, ItemTemplateView, SpellInfo, SpellInfoSource,
+            SpellStatEffects,
+        };
+
+        const ITEM: u32 = 45_000;
+        const ROCKET: u32 = 54_757;
+        struct Rows;
+        impl SpellInfoSource for Rows {
+            fn spell_info(&self, spell_id: u32, _: bool) -> Option<SpellInfo> {
+                (spell_id == ROCKET).then(|| SpellInfo {
+                    name: "Rocket".into(),
+                    rank: "Rank 1".into(),
+                    ..Default::default()
+                })
+            }
+            fn spell_has_range(&self, spell_id: u32, _: bool) -> bool {
+                spell_id == ROCKET
+            }
+            fn spell_in_range(&self, spell_id: u32, _: bool, _: u64) -> Option<bool> {
+                (spell_id == ROCKET).then_some(true)
+            }
+            fn spell_stat_effects(&self, spell_id: u32) -> Option<SpellStatEffects> {
+                (spell_id == ROCKET).then(|| SpellStatEffects {
+                    harmful: true,
+                    ..Default::default()
+                })
+            }
+        }
+        let worn_in = |doll: Option<usize>| {
+            let mut s = UiScript::new().unwrap();
+            s.set_unit_guids(&UnitGuids {
+                player: 1,
+                ..Default::default()
+            });
+            s.set_spell_info_source(std::rc::Rc::new(Rows));
+            s.set_item_template(
+                ITEM,
+                ItemTemplateView {
+                    name: "Gloves".into(),
+                    inventory_type: 10,
+                    ..Default::default()
+                },
+            );
+            let mut inv: InventorySlots = Default::default();
+            if let Some(d) = doll {
+                inv[d] = Some(InvSlotView {
+                    item_id: ITEM,
+                    enchants: vec![EnchantView {
+                        id: 3_603,
+                        use_spell: ROCKET,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+            }
+            s.set_inventory_slots(inv);
+            s
+        };
+        let chunk = format!(
+            "local function f(...) local t = {{}} for i = 1, select('#', ...) do \
+               t[i] = tostring((select(i, ...))) end return table.concat(t, ',') end \
+             return f(GetItemSpell({ITEM})) .. ' ' .. f(ItemHasRange({ITEM})) .. ' ' \
+               .. f(IsHelpfulItem({ITEM})) .. ' ' .. f(IsHarmfulItem({ITEM}))"
+        );
+        let range = format!("return tostring(IsItemInRange({ITEM}, 'player'))");
+        for (doll, want, near) in [
+            (Some(13), "Rocket,Rank 1 1 nil 1", "1"),
+            (Some(19), "Rocket,Rank 1 1 nil 1", "1"),
+            (Some(20), "nil,nil nil nil nil", "nil"),
+            (None, "nil,nil nil nil nil", "nil"),
+        ] {
+            let s = worn_in(doll);
+            assert_eq!(
+                s.eval::<String>(&chunk).unwrap(),
+                want,
+                "no view, doll {doll:?}"
+            );
+            assert_eq!(
+                s.eval::<String>(&range).unwrap(),
+                near,
+                "range, doll {doll:?}"
+            );
+            let lent = lending(&mut TestView::default(), || {
+                s.eval::<String>(&chunk).unwrap()
+            });
+            assert_eq!(lent, want, "a view lent, doll {doll:?}");
+        }
     }
 
     /// `0x7545d0`: a zero link field is unread; the set ones must match.

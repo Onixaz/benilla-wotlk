@@ -2449,6 +2449,10 @@ impl LiveState for LiveView<'_, '_> {
             caster_auras: me.and_then(|(e, _)| self.auras.get(e).ok()),
             operands: &operands,
             difficulty: self.spell_difficulty.index(),
+            rune_costs: self.rune_costs.as_deref().map(|c| &c.0),
+            totem_categories: self.totem_categories.as_deref().map(|c| &c.0),
+            reputations: self.reputations.as_deref(),
+            factions: self.factions.as_deref().map(|f| f.catalog()),
         };
         if inspect {
             // The inspect target's streamed unit, ahead of the pet (`0x623951`-`0x623979`); the haste and the
@@ -2957,31 +2961,44 @@ impl LiveState for LiveView<'_, '_> {
         )
     }
 
-    /// The auto-repeating spell, else the in-flight slot the cancel resolves (`0x7fe130`,
-    /// `0x805f30`), as `SpellStopCasting` tests them.
-    fn has_stoppable_cast(&self) -> bool {
-        if self
-            .cast
+    /// `0x809ea0`'s order: a charmer stops nothing (`0x809eda`); the mode's ranged bit
+    /// (`0x800bcd`), then the in-flight slot (`0x7ffde0`), then the auto-repeating spell
+    /// (`0x809f42`).
+    fn stop_casting_step(&self) -> Option<benilla_ui::script::StopStep> {
+        use benilla_ui::script::StopStep;
+        let me = self.active_fields().flatten();
+        if me.is_some_and(|f| f.unit_charmed_by().is_some()) {
+            return None;
+        }
+        let ranged = crate::spell::auto_combat::MODE_RANGED;
+        if me.is_some()
+            && self
+                .combat_mode
+                .as_deref()
+                .is_some_and(|m| m.0 & ranged != 0)
+        {
+            return Some(StopStep::AutoRanged);
+        }
+        if let (Some(pending), Some(melee)) = (
+            self.cast.pending.as_deref(),
+            self.cast.queued_melee.as_deref(),
+        ) {
+            let started = self
+                .self_guid
+                .as_ref()
+                .and_then(|g| g.0)
+                .and_then(|g| self.index.as_ref()?.0.get(&g).copied())
+                .and_then(|e| self.casting.get(e).ok())
+                .map(|c| c.spell_id);
+            if crate::spell::inflight(pending, melee, started).is_some() {
+                return Some(StopStep::Cast);
+            }
+        }
+        self.cast
             .auto_repeat
             .as_deref()
             .is_some_and(|a| a.0.is_some())
-        {
-            return true;
-        }
-        let (Some(pending), Some(melee)) = (
-            self.cast.pending.as_deref(),
-            self.cast.queued_melee.as_deref(),
-        ) else {
-            return false;
-        };
-        let started = self
-            .self_guid
-            .as_ref()
-            .and_then(|g| g.0)
-            .and_then(|g| self.index.as_ref()?.0.get(&g).copied())
-            .and_then(|e| self.casting.get(e).ok())
-            .map(|c| c.spell_id);
-        crate::spell::inflight(pending, melee, started).is_some()
+            .then_some(StopStep::AutoRepeat)
     }
 
     /// The rune table and our `PLAYER_RUNE_REGEN` rates now, behind the player-mask lookup of the

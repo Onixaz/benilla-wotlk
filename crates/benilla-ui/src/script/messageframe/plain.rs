@@ -4,7 +4,6 @@
 //! scrolling class's takes an id there and forces alpha opaque. Its `SetInsertMode` reads any
 //! name but BOTTOM as TOP, where the scrolling class's raises on one.
 
-use crate::script::binding_abi::as_f32;
 use mlua::{Lua, Table, Value};
 
 use crate::script::object::frame_handle_of;
@@ -39,11 +38,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     super::install_justify(lua, &m, "MessageFrame")?;
     crate::script::font::install_frame_indented_wrap(lua, &m, false)?;
 
-    // AddMessage(text [, r, g, b [, a]]). An unusable text is a silent no-op
-    // ([`super::message_text`]). r, g and b count only as a trio, else white, and a bad colour
-    // still adds the line in white; the alpha defaults to 1.0. The closure's arity drops a sixth
-    // argument, as the binding reads five: addons that pass a hold time there get the frame's
-    // `displayDuration`, as on the reference.
+    // AddMessage(text [, r, g, b [, a]]) (`0x9747c0`). An unusable text is a silent no-op
+    // ([`super::message_text`]). The colour is read only when r, g and b all pass `is-number`
+    // (`0x97482a`..`0x974852`), so a numeric string counts; else the line is white, the alpha too.
+    // Past that gate the colour read `0x960420` clamps each channel, and its alpha is 1.0 unless
+    // the fifth argument passes `is-number` too. The closure's arity drops a sixth argument, as the
+    // binding reads five: addons that pass a hold time there get the frame's `displayDuration`, as
+    // on the reference.
     m.set(
         "AddMessage",
         lua.create_function(
@@ -53,19 +54,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 };
                 // The line's font string takes it through the grammar pass.
                 let text = crate::language::process_owned(text);
-                let has_rgb = !matches!(
-                    (&r, &g, &b),
-                    (Value::Nil, _, _) | (_, Value::Nil, _) | (_, _, Value::Nil)
-                );
-                let (r, g, b) = if has_rgb {
-                    (as_f32(&r), as_f32(&g), as_f32(&b))
+                use crate::script::binding_abi::{colour_alpha, colour_channel, number_of};
+                let has_rgb = number_of(lua, &r)?.is_some()
+                    && number_of(lua, &g)?.is_some()
+                    && number_of(lua, &b)?.is_some();
+                let (r, g, b, a) = if has_rgb {
+                    (
+                        colour_channel(lua, &r),
+                        colour_channel(lua, &g),
+                        colour_channel(lua, &b),
+                        colour_alpha(lua, &a).unwrap_or(1.0),
+                    )
                 } else {
-                    (1.0, 1.0, 1.0)
-                };
-                // The alpha counts only with the trio, read in the same parse.
-                let a = match (&a, has_rgb) {
-                    (Value::Number(_) | Value::Integer(_), true) => as_f32(&a),
-                    _ => 1.0,
+                    (1.0, 1.0, 1.0, 1.0)
                 };
                 with_mf(lua, &this, |mf| mf.add(text, r, g, b, a))
             },

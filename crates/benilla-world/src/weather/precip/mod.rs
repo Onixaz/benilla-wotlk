@@ -522,7 +522,6 @@ fn push_precip(
         raster_slope: 0.0,
         // Absolute verts suit centimetre-scale geometry; the flakes override this.
         cam_relative: false,
-        no_depth_test: false,
         main_entity: Entity::PLACEHOLDER,
         light: None,
         clip: None,
