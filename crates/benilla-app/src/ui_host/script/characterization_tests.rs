@@ -17035,10 +17035,10 @@ fn a_units_lootable_bit_triggers_looting_inside_its_update() {
 }
 
 /// Our own descriptor's tutorial watches trigger inside the update, ahead of the next packet's
-/// events: the resting bit set gives Resting then Hearthstones (`0x6e1115`, `0x6e111c`); the PvP
-/// byte moved with its `0x1` bit set gives PvP (`0x724dcd`, `0x724dd6`); the rest state moved to 1
-/// gives `UPDATE_EXHAUSTION`, its line, then Rested (`0x6da63a`, `0x6da67e`, `0x6da693`). The PvP
-/// flag of `UNIT_FIELD_FLAGS` triggers nothing.
+/// events: the resting bit set gives Resting then Hearthstones (`0x6e1115`, `0x6e111c`), ahead of
+/// `PLAYER_UPDATE_RESTING` (`0x6e112d`); the PvP byte moved with its `0x1` bit set gives PvP
+/// (`0x724dcd`, `0x724dd6`); the rest state moved to 1 gives `UPDATE_EXHAUSTION`, its line, then
+/// Rested (`0x6da63a`, `0x6da67e`, `0x6da693`). The PvP flag of `UNIT_FIELD_FLAGS` triggers nothing.
 #[test]
 fn our_descriptor_triggers_its_tutorials_inside_the_update() {
     use benilla_protocol::field::{
@@ -17053,6 +17053,7 @@ fn our_descriptor_triggers_its_tutorials_inside_the_update() {
     };
     let events = &[
         "TUTORIAL_TRIGGER",
+        "PLAYER_UPDATE_RESTING",
         "PLAYER_CONTROL_LOST",
         "PLAYER_CONTROL_GAINED",
     ];
@@ -17065,6 +17066,7 @@ fn our_descriptor_triggers_its_tutorials_inside_the_update() {
         vec![
             "TUTORIAL_TRIGGER 30",
             "TUTORIAL_TRIGGER 31",
+            "PLAYER_UPDATE_RESTING",
             "PLAYER_CONTROL_LOST"
         ],
         "resting set"
