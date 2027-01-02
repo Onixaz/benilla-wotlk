@@ -33,6 +33,15 @@ pub struct NpcGreetingCatalog {
 }
 
 impl NpcGreetingCatalog {
+    /// A catalog of `(display id, greeting)` pairs, for a test.
+    pub fn from_rows(rows: impl IntoIterator<Item = (u32, NpcGreeting)>) -> Self {
+        let rows: HashMap<u32, NpcGreeting> = rows.into_iter().collect();
+        Self {
+            display_to_sound: rows.keys().map(|&id| (id, id)).collect(),
+            rows,
+        }
+    }
+
     /// The greeting for a display id; `None` for a display without an `NPCSoundID`, as beasts and
     /// most non-character models are.
     pub fn for_display(&self, display_id: u32) -> Option<&NpcGreeting> {

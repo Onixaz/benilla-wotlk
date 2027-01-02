@@ -212,7 +212,7 @@ fn plate_click_step(
         return;
     };
     // The greeting fires on the select, plate or body, before the target is set.
-    greeting.write(crate::sound::NpcGreetingRequest { npc: entity });
+    greeting.write(crate::sound::NpcGreetingRequest::Select(entity));
     scan::commit(
         &mut selection,
         &mut seam,
@@ -309,7 +309,7 @@ fn world_click_step(
         (Some(entity), Some(guid)) => {
             // The greeter runs before the target is set, so on the left-click select only; every
             // click fires it, so a re-click steps the variation.
-            greeting.write(crate::sound::NpcGreetingRequest { npc: entity });
+            greeting.write(crate::sound::NpcGreetingRequest::Select(entity));
             // The cursor's Attack classification is the reference's new-target validation.
             let target_store = stores.get(entity).ok();
             scan::commit(
@@ -1886,7 +1886,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
                     dispatch
                         .feedback
                         .greeting
-                        .write(crate::sound::NpcGreetingRequest { npc: entity });
+                        .write(crate::sound::NpcGreetingRequest::Select(entity));
                 }
             } else {
                 // StartAttack's own select, past its gates and before the swing: the click's
@@ -1947,7 +1947,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
             dispatch
                 .feedback
                 .greeting
-                .write(crate::sound::NpcGreetingRequest { npc: entity });
+                .write(crate::sound::NpcGreetingRequest::Select(entity));
         }
     }
 }
