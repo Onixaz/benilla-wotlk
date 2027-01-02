@@ -117,11 +117,12 @@ fn debugstack_leaves_12340s_upvalue_calls_unnamed() {
     assert!(method.ends_with(" in function `probe'"), "{method:?}");
 }
 
-/// Benilla runs script handlers, slash commands and secure chunks through its own `xpcall`
-/// wrapper, which 12340 has none of: 12340's `lua_pcall` calls the handler (`0x81a176`) or the
-/// chunk (`0x8192cd`) straight from C. So `debugstack` inside one the host fires ends at the
-/// handler's or chunk's own frame, with neither the wrapper's `xpcall` nor the lost thunk's tail
-/// call. A handler called from C has no name.
+/// Benilla runs script handlers, secure chunks, `OnUpdate` and the world frame's unit lookup
+/// through its own `xpcall` wrappers, which 12340 has none of: 12340's `lua_pcall` calls the
+/// handler (`0x81a176`), the chunk (`0x8192cd`) or the lookup (`0x4fa1e5`) straight from C. So
+/// `debugstack` inside one the host fires ends at the handler's or chunk's own frame, with
+/// neither the wrapper's `xpcall` nor the lost thunk's tail call. A handler called from C has no
+/// name, and one that tail-calls on keeps that one tail call.
 #[test]
 fn debugstack_ends_at_the_handler_as_in_12340() {
     let mut s = script();
@@ -129,15 +130,16 @@ fn debugstack_ends_at_the_handler_as_in_12340() {
     s.run_chunk_named(
         b"F = CreateFrame('Frame') F:RegisterEvent('SYNC_ERR_PROBE') \
           F:SetScript('OnEvent', function(self, event) EVENT_STACK = debugstack(1) end) \
-          SLASH_STACKPROBE1 = '/stackprobe' \
-          SlashCmdList['STACKPROBE'] = function(msg) SLASH_STACK = debugstack(1) end \
+          G = CreateFrame('Frame') G:RegisterEvent('SYNC_TAIL_PROBE') \
+          G:SetScript('OnEvent', function(self, event) return TAIL_AGAIN(self, event) end) \
+          function TAIL_AGAIN(self, event) AGAIN_STACK = debugstack(1) end \
           function UPDATE_PROBE(self, elapsed) UPDATE_STACK = debugstack(1) end \
           function SecureButton_GetModifiedUnit(frame, button) FOCUS_STACK = debugstack(1) end",
         "@Probe.lua",
     )
     .unwrap();
     s.fire_event("SYNC_ERR_PROBE", vec![]);
-    assert!(s.run_slash_command("stackprobe", "x"));
+    s.fire_event("SYNC_TAIL_PROBE", vec![]);
     s.execute_secure("SECURE_STACK = debugstack(1)");
     // `OnUpdate`'s fire and the world frame's unit lookup, called as the host calls them.
     let probe: mlua::Function = s.lua.globals().get("UPDATE_PROBE").unwrap();
@@ -150,10 +152,32 @@ fn debugstack_ends_at_the_handler_as_in_12340() {
     let stack = |global: &str| -> String { s.eval(&format!("return {global}")).unwrap() };
     let handler = "Probe.lua:1: in function <Probe.lua:1>\n";
     assert_eq!(stack("EVENT_STACK"), handler);
-    assert_eq!(stack("SLASH_STACK"), handler);
+    assert_eq!(
+        stack("AGAIN_STACK"),
+        "Probe.lua:1: in function <Probe.lua:1>\n(tail call): ?\n"
+    );
     assert_eq!(stack("UPDATE_STACK"), handler);
     assert_eq!(stack("FOCUS_STACK"), handler);
     assert_eq!(stack("SECURE_STACK"), "[string \"?\"]:1: in main chunk\n");
+}
+
+/// A slash command the host dispatches itself runs its handler through the same wrapper, which
+/// `debugstack` leaves out. This is Benilla's own dispatch, with no 12340 counterpart: 12340
+/// dispatches `SlashCmdList` in Lua, from the chat edit box, so its stack goes on into that code.
+#[test]
+fn debugstack_in_a_host_dispatched_slash_command_hides_the_wrapper() {
+    let mut s = script();
+    s.run_chunk_named(
+        b"SLASH_STACKPROBE1 = '/stackprobe' \
+          SlashCmdList['STACKPROBE'] = function(msg) SLASH_STACK = debugstack(1) end",
+        "@Probe.lua",
+    )
+    .unwrap();
+    assert!(s.run_slash_command("stackprobe", "x"));
+    assert_eq!(
+        s.eval::<String>("return SLASH_STACK").unwrap(),
+        "Probe.lua:1: in function <Probe.lua:1>\n"
+    );
 }
 
 /// A chunk run with no arguments (`RunScript`, a secure chunk) is called by the wrapper's
@@ -176,8 +200,11 @@ fn debugstack_keeps_a_chunks_own_tail_call_as_in_12340() {
 #[test]
 fn debugstack_keeps_a_c_handlers_frame_as_in_12340() {
     let s = script();
-    s.run_chunk_named(b"function C_PROBE() C_STACK = debugstack(1) end", "@CProbe.lua")
-        .unwrap();
+    s.run_chunk_named(
+        b"function C_PROBE() C_STACK = debugstack(1) end",
+        "@CProbe.lua",
+    )
+    .unwrap();
     let pcall: mlua::Function = s.lua.globals().get("pcall").unwrap();
     let probe: mlua::Function = s.lua.globals().get("C_PROBE").unwrap();
     let expected = "CProbe.lua:1: in function <CProbe.lua:1>\n[C]: ?\n";
