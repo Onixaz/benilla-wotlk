@@ -1157,15 +1157,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SpellStopCasting() stops the first of a running auto-repeat (`CMSG_CANCEL_AUTO_REPEAT_SPELL`)
-    // or an in-flight cast (`CMSG_CANCEL_CAST`) and answers 1, else nil. A channel answers nil: the
-    // channel canceler is never reached, and the in-flight id is 0 mid-channel. The nil matters:
-    // the ESC chain (`UIParent.lua:1489`) reaches the game menu only through it.
+    // SpellStopCasting() (`0x809ea0`) stops one thing and answers 1: the auto-ranged combat mode,
+    // else an in-flight cast (`CMSG_CANCEL_CAST`), else a running auto-repeat
+    // (`CMSG_CANCEL_AUTO_REPEAT_SPELL`). Nil with none, and on a charmed player. A channel answers
+    // nil: the channel canceler is never reached, and the in-flight id is 0 mid-channel. The nil
+    // matters: the ESC chain (`UIParent.lua:1489`) reaches the game menu only through it.
     g.set(
         "SpellStopCasting",
         lua.create_function(|lua, ()| {
-            if super::live::read_live(|l| l.has_stoppable_cast()).unwrap_or(false) {
-                super::calls::make(lua, ScriptCall::SpellStopCasting);
+            if let Some(step) = super::live::read_live(|l| l.stop_casting_step()).flatten() {
+                super::calls::make(lua, ScriptCall::SpellStopCasting(step));
                 Ok(Value::Integer(1))
             } else {
                 Ok(Value::Nil)

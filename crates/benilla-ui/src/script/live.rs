@@ -1779,9 +1779,9 @@ pub trait LiveState {
         None
     }
 
-    /// `SpellStopCasting`'s test at the call: the auto-repeating spell is set, else a cast is in flight (`0x7fe130`, `0x805f30`); never a channel.
-    fn has_stoppable_cast(&self) -> bool {
-        false
+    /// What `SpellStopCasting` stops at the call (`0x809ea0`): nothing on a charmed player, else the auto-ranged mode, else a cast in flight, else the auto-repeat; never a channel.
+    fn stop_casting_step(&self) -> Option<super::StopStep> {
+        None
     }
 
     /// The totem table's live slot `slot` (0-based) at the call (`0xbd0b00`), `None` for an empty one.
@@ -3216,7 +3216,7 @@ pub(crate) struct TestView {
     /// The units' held casts and channels, by `(guid, channel)`.
     pub unit_casts: std::collections::HashMap<(u64, bool), super::UnitCast>,
     /// `SpellStopCasting`'s test.
-    pub stoppable_cast: bool,
+    pub stop_step: Option<super::StopStep>,
     /// The totem table's slots, which the destroy clears, and each empty slot's tool flag.
     pub totems: std::cell::RefCell<[Option<super::TotemView>; super::MAX_TOTEM_SLOTS]>,
     pub totem_tools: [bool; super::MAX_TOTEM_SLOTS],
@@ -3847,8 +3847,8 @@ impl LiveState for TestView {
         self.unit_casts.get(&(guid, channel)).cloned()
     }
 
-    fn has_stoppable_cast(&self) -> bool {
-        self.stoppable_cast
+    fn stop_casting_step(&self) -> Option<super::StopStep> {
+        self.stop_step
     }
 
     fn spell_targeting(&self) -> super::SpellTargetingLive {
