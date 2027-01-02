@@ -4,8 +4,7 @@
 //!
 //! - word 0: commit at once with mask 0 and no guid, never the selection; the server fills the
 //!   target from the spell's implicit targeting.
-//! - `Attributes & 0x200`: the candidate is the equipped main hand, bound as an item with no
-//!   cursor; an empty hand refuses with "Your weapon hand is empty".
+//! - `Attributes & 0x200`: the candidate is the worn hand of the pick (`0x80c990`), bound as an item with no cursor; an empty slot 15 refuses.
 //! - otherwise the selection meets the target bind's gates ([`bind_gates`]), then each bit is
 //!   cleared by its relation check; then the player behind `autoSelfCast` does the same. Only a
 //!   fully cleared word commits, as a unit guid.
@@ -19,12 +18,14 @@
 
 use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_formats::SpellDisplay;
+use benilla_protocol::messages::ObjectType;
 use benilla_ui::script::CastAt;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::bind_gates::{bind_gates, unit_alive};
 use super::group_relation::{GroupInputs, GroupRoster};
+use crate::net::Objects;
 use crate::target::{can_assist, can_attack, Factions, Selection};
 use crate::units::creature_type::CreatureTypeSources;
 use crate::units::names::NameCache;
@@ -41,6 +42,19 @@ const TF_UNIT_ASSIST: u32 = 0x0100;
 const TF_CORPSE_ENEMY: u32 = 0x0200;
 pub(super) const TF_EXPLICIT_GATE: u32 = 0x0400;
 const TF_CORPSE_ALLY: u32 = 0x8000;
+/// `UNIT_FIELD_FLAGS & 0x100`, which the plain unit word refuses (`0x80bf9f`, hover `0x803c91`).
+const UNIT_FLAG_IMMUNE_TO_PC: u32 = 0x0000_0100;
+/// `AttributesEx3` and `AttributesEx5` bits, either of which lets the plain unit word take such a
+/// unit (`0x80bfae`, `0x80bfba`; hover `0x803ca1`, `0x803cad`).
+const ATTR_EX3_UNIT_IGNORES_IMMUNE: u32 = 0x1000_0000;
+const ATTR_EX5_UNIT_IGNORES_IMMUNE: u32 = 0x0020_0000;
+
+/// Whether the plain unit word of `def` takes a unit immune to players (`0x80bfae`, `0x80bfba`).
+pub(super) fn takes_immune_unit(def: &SpellDisplay) -> bool {
+    def.attributes_ex3 & ATTR_EX3_UNIT_IGNORES_IMMUNE != 0
+        || def.attributes_ex5 & ATTR_EX5_UNIT_IGNORES_IMMUNE != 0
+}
+
 /// The corpse words, `0x8600`: the target bind's dead-unit gate lets a dead unit through for any of
 /// them.
 pub(super) const CORPSE_WORD_BITS: u32 = TF_CORPSE_ENEMY | TF_EXPLICIT_GATE | TF_CORPSE_ALLY;
@@ -58,9 +72,13 @@ const UNIT_BITS: u32 = TF_UNIT
 pub(crate) const ERR_NO_TARGET: u8 = 0x09;
 pub(crate) const ERR_INVALID_TARGET: u8 = 0x0A;
 
-/// `SPELL_FAILED_MAINHAND_EMPTY`, "Your weapon hand is empty": the reference's own refusal for an
-/// imbue with an empty main hand.
+/// `SPELL_FAILED_MAINHAND_EMPTY`, "Your weapon hand is empty": the reference's own refusal when slot 15 holds no item (`0x80d771`-`0x80d7a2`).
 pub(crate) const ERR_MAINHAND_EMPTY: u8 = 0x2d;
+
+/// `SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY` (54), the effect the equipped-item pick walks (`0x80c993`).
+const SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY: u32 = 54;
+/// Temporary enchant slot the pick reads (`0x80ca1c`, `0x80ca65`).
+const TEMP_ENCHANT_SLOT: u8 = 1;
 
 /// The dest-location bit, the ground-cast wire mask (the location bind).
 const TF_DEST_LOCATION: u32 = 0x0040;
@@ -91,9 +109,8 @@ pub(crate) enum CastWireTarget {
     Unit(u64),
     /// The target bind's corpse arm (`0x80c1e5`-`0x80c27f`): a corpse bit and its guid.
     Corpse(u64, benilla_protocol::messages::CorpseTarget),
-    /// Mask `TARGET_FLAG_ITEM` (0x10) and this item guid, sent on the press: only the main-hand
-    /// imbue binds an item from the cast itself; every other item target comes from a click.
-    Item(u64),
+    /// Mask `TARGET_FLAG_ITEM` (0x10) and this item guid, sent on the press: `picked` tells a hand the `Attributes & 0x200` pick chose (`0x80c990`) from the slot-15 fallback (`0x80cae2`), which never asks the trade window.
+    Item { guid: u64, picked: bool },
     /// No send yet: enter the targeting cursor with this flag word (reference: word != 0 is the
     /// targeting check). Each click seam tests the word with its own mask, so one word can serve
     /// several: Opening and Pick Lock take a bag item or a world GameObject.
@@ -103,16 +120,167 @@ pub(crate) enum CastWireTarget {
     Refused(u8),
 }
 
-/// Where the target resolve takes its candidate guid. The main hand is taken instead of the
-/// selection, never before it; `caster` is the separate `autoSelfCast` fallback.
+/// Where the target resolve takes its candidate guid: an `Attributes & 0x200` spell picks from the equipped hands instead of the selection, never before it, and `caster` is the separate `autoSelfCast` fallback.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CastCandidates {
     /// The current selection; benilla never passes an explicit guid.
     pub(crate) selection: Option<u64>,
     pub(crate) caster: Option<u64>,
-    /// The equipped main hand's item guid (`[player+0x1d3c][15]`), only when it resolves to a
-    /// streamed item object.
-    pub(crate) main_hand_item: Option<u64>,
+    /// The player's equipped hands and slot-15 fallback read live at the press; `None` for a caster that is not a player (a pet's cast keeps no candidate).
+    pub(crate) hands: Option<EquippedHands>,
+}
+
+/// One equipped hand as the `Attributes & 0x200` pick reads it (`0x80c9a9`-`0x80ca44`): a streamed item only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PickHand {
+    pub(crate) guid: u64,
+    /// `Item.dbc` class (`0x707220`), 0 when the row is absent.
+    pub(crate) class: u32,
+    /// `Item.dbc` subclass (`0x707250`), 0 when the row is absent.
+    pub(crate) subclass: u32,
+    /// Enchant slot 1's id (`0x518b30`), 0 when none or a petition item (`0x518b36`).
+    pub(crate) enchant: u32,
+    /// Enchant slot 1's duration field as the server last sent it (`0x5e82b0`), compared signed.
+    pub(crate) duration: i32,
+}
+
+/// The two equipped hands and the slot-15 fallback the `Attributes & 0x200` pick reads at a press (`0x80c990`-`0x80cb40`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EquippedHands {
+    /// Slot 15's streamed item (`0x80c9a9`).
+    pub(crate) main: Option<PickHand>,
+    /// Slot 16's streamed item (`0x80c9b4`).
+    pub(crate) off: Option<PickHand>,
+    /// Slot 15's raw guid, streamed or not (`0x80cae2`-`0x80cb40`).
+    pub(crate) slot15: Option<u64>,
+}
+
+impl EquippedHands {
+    /// Whether `guid` is slot 15's item with a streamed object, the one a fallback can bind (`0x80cb54`).
+    fn streamed(&self, guid: u64) -> bool {
+        self.main.is_some_and(|h| h.guid == guid)
+    }
+}
+
+/// What the equipped-item pick yielded: a chosen hand, the slot-15 fallback, or no slot-15 guid (`0x80d771`-`0x80d7a2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EquippedPick {
+    Picked(u64),
+    Fallback(u64),
+    Empty,
+}
+
+/// Read the equipped hands live from the caster store at a press (`0x80c95a`-`0x80ca44`), `None` for a caster that is not a player.
+pub(crate) fn equipped_hands(
+    store: Option<&ObjectStore>,
+    objects: &Objects<'_, '_>,
+    items: &crate::items::Items,
+    item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
+) -> Option<EquippedHands> {
+    let store = store?;
+    // 0x80c960 the pick runs for a player caster only.
+    (store.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player)).then(|| {
+        let hand = |slot: u8| -> Option<PickHand> {
+            // 0x80c9a9/0x80c9b4 the bag read: a slot's streamed item object only.
+            let guid = store.0.player_inv_slot(slot).filter(|&g| g != 0)?;
+            let fields = objects.object(guid)?;
+            let entry = fields.object_entry();
+            let row = item_dbc.and_then(|m| entry.and_then(|e| m.get(&e)));
+            let (class, subclass) =
+                row.map_or((0, 0), |r| (u32::from(r.class), u32::from(r.subclass)));
+            let petition = entry
+                .and_then(|e| items.template_cached(e))
+                .is_some_and(|t| t.flags & benilla_protocol::messages::ITEM_FLAG_PETITION != 0);
+            let (enchant, duration) = if petition {
+                (0, 0)
+            } else {
+                (
+                    fields
+                        .item_enchant(TEMP_ENCHANT_SLOT)
+                        .map_or(0, |id| id as u32),
+                    fields.item_enchant_duration(TEMP_ENCHANT_SLOT) as i32,
+                )
+            };
+            Some(PickHand {
+                guid,
+                class,
+                subclass,
+                enchant,
+                duration,
+            })
+        };
+        EquippedHands {
+            main: hand(15),
+            off: hand(16),
+            slot15: store.0.player_inv_slot(15).filter(|&g| g != 0),
+        }
+    })
+}
+
+/// The equipped-item pick (`0x80c990`-`0x80cadc`): for each effect 54 in order, slots 15 and 16 are filtered by the spell's class and subclass mask and one hand is chosen; after all three effects slot 15's raw guid is the fallback (`0x80cae2`-`0x80cb40`).
+pub(crate) fn pick_equipped_item(def: &SpellDisplay, hands: &EquippedHands) -> EquippedPick {
+    let keeps = |hand: PickHand| {
+        // 0x80c9c3 mask 0 drops neither hand; otherwise the class and subclass bit must match.
+        def.equipped_item_subclass_mask == 0
+            || (def.equipped_item_class as u32 == hand.class
+                && def.equipped_item_subclass_mask & 1u32.wrapping_shl(hand.subclass) != 0)
+    };
+    for i in 0..3 {
+        // 0x80c993 only an effect 54 slot is walked.
+        if def.effects[i] != SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY {
+            continue;
+        }
+        let main = hands.main.filter(|h| keeps(*h));
+        let off = hands.off.filter(|h| keeps(*h));
+        let chosen = match (main, off) {
+            // 0x80ca18/0x80ca97 both hands absent: next effect.
+            (None, None) => None,
+            // 0x80ca48 off absent: main, whatever its enchant.
+            (Some(m), None) => Some(m),
+            // 0x80ca97 main absent, off present: off, whatever its enchant.
+            (None, Some(o)) => Some(o),
+            (Some(m), Some(o)) => {
+                if m.enchant == 0 {
+                    // 0x80ca4c main bare: main.
+                    Some(m)
+                } else if o.enchant == 0 {
+                    // 0x80ca54 off bare: off.
+                    Some(o)
+                } else {
+                    let misc = def.effect_misc_value[i] as u32;
+                    if m.enchant == misc {
+                        // 0x80ca5d main carries this enchant.
+                        if o.enchant == misc {
+                            // 0x80ca65-0x80ca87 both carry it: main unless its duration is greater (signed).
+                            if m.duration > o.duration {
+                                Some(o)
+                            } else {
+                                Some(m)
+                            }
+                        } else {
+                            // 0x80ca63 only main carries it.
+                            Some(m)
+                        }
+                    } else if o.enchant == misc {
+                        // 0x80ca91 only off carries it.
+                        Some(o)
+                    } else {
+                        // 0x80ca93 neither carries it: next effect.
+                        None
+                    }
+                }
+            }
+        };
+        // 0x80ca9b a chosen hand ends the walk; the popup is asked of it in the send.
+        if let Some(hand) = chosen {
+            return EquippedPick::Picked(hand.guid);
+        }
+    }
+    // 0x80cae2-0x80cb40 no pick: slot 15's raw guid, else no item for the caller's refusal.
+    match hands.slot15 {
+        Some(guid) => EquippedPick::Fallback(guid),
+        None => EquippedPick::Empty,
+    }
 }
 
 /// What the binder's gates and relation checks read: the selected unit's store and the player's.
@@ -178,9 +346,6 @@ pub(crate) struct CastContext<'a> {
     pub(crate) rel: TargetRelations<'a>,
     /// The local range gate's inputs (the range check).
     pub(crate) range: RangeInputs,
-    /// The main hand's item guid off the player descriptor (`PLAYER_FIELD_INV_SLOT_HEAD + 2*15`);
-    /// the send path checks that it names a streamed item.
-    pub(crate) main_hand_item: Option<u64>,
     /// The caster's movement flags (the client's `[unit+0x7cc]`), read by the requirement
     /// validator's moving gate.
     pub(crate) self_move_flags: MoveFlags,
@@ -273,7 +438,7 @@ pub(crate) struct CastTargeting<'w, 's> {
     /// The creature-type gate's template cache and form table; a harness without them resolves
     /// no type.
     names: Option<Res<'w, NameCache>>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     self_transform: Query<'w, 's, &'static Transform, With<SelfPlayer>>,
     transforms: Query<'w, 's, &'static Transform>,
     /// `Option`: the body exists only in world, and the cast-result handler must fetch this param
@@ -284,7 +449,7 @@ pub(crate) struct CastTargeting<'w, 's> {
     range_units: super::RangeUnits<'w, 's>,
     /// The player's and the pet's combo banks; a harness without them holds none.
     combo: Option<Res<'w, super::ComboPoints>>,
-    difficulty: crate::windows::party::SpellDifficulty<'w>,
+    difficulty: crate::frames::party::SpellDifficulty<'w>,
 }
 
 impl CastTargeting<'_, '_> {
@@ -335,12 +500,6 @@ impl CastTargeting<'_, '_> {
                 caster: self.range_units.caster(),
                 target: selected.and_then(|e| self.range_units.unit(e)),
             },
-            main_hand_item: self
-                .self_store
-                .iter()
-                .next()
-                .and_then(|s| s.0.player_inv_slot(EQUIPMENT_SLOT_MAINHAND))
-                .filter(|&g| g != 0),
             self_move_flags: self
                 .player
                 .as_deref()
@@ -419,7 +578,7 @@ impl CastTargeting<'_, '_> {
 
     /// The [`CastContext`] of a cast with the pet as caster (the spell-cast entry `0x80cce0` called
     /// with the pet), aimed at `target` or else the selection: the caster's store, position, reach
-    /// and auras are the pet's, and it has no main hand and no own movement flags. With
+    /// and auras are the pet's, and it has no own movement flags. With
     /// `owner_casts` (`AttributesEx6 & 0x40000`, `0x80cd3e`) the owner, the player, is the unit the
     /// ladder reads.
     pub(crate) fn pet_context(
@@ -450,7 +609,6 @@ impl CastTargeting<'_, '_> {
         if let Some(unit) = entity.and_then(|e| self.range_units.unit(e)) {
             ctx.range.caster = unit;
         }
-        ctx.main_hand_item = None;
         ctx.self_move_flags = entity
             .and_then(|e| self.range_units.move_flags(e))
             .unwrap_or(MoveFlags::empty());
@@ -473,9 +631,9 @@ impl CastTargeting<'_, '_> {
     /// `vm` answering the focus and a name.
     pub(crate) fn aim(
         &self,
-        tokens: &crate::windows::unit::UnitTokens,
+        tokens: &crate::frames::unit::UnitTokens,
         at: &CastAt,
-        vm: crate::windows::unit::VmUnits<'_>,
+        vm: crate::frames::unit::VmUnits<'_>,
     ) -> Aim {
         match at {
             CastAt::Selection => Aim::Selection,
@@ -506,9 +664,6 @@ impl Aim {
         }
     }
 }
-
-/// `EQUIPMENT_SLOT_MAINHAND` (offset `0x78 == 15 * 8`).
-const EQUIPMENT_SLOT_MAINHAND: u8 = 15;
 
 /// The `autoSelfCast` CVar, on by default as 12340 registers it (`0x51dbee`, default `"1"`).
 #[derive(bevy::prelude::Resource)]
@@ -630,7 +785,7 @@ impl Default for SecureAbilityToggle {
 /// `autoSelfCast`'s, `autoDismount`'s, `autoDismountFlying`'s, `autoStand`'s, `autoUnshift`'s and
 /// `secureAbilityToggle`'s change callbacks: flags.
 pub(crate) fn on_cvar(
-    ev: On<crate::host::cvars::CvarChanged>,
+    ev: On<crate::runtime::cvars::CvarChanged>,
     mut auto: ResMut<AutoSelfCast>,
     mut dismount: ResMut<AutoDismount>,
     mut posture: ResMut<AutoPosture>,
@@ -680,12 +835,22 @@ pub(crate) fn cast_target_mask(def: &SpellDisplay) -> u32 {
 /// NPC itself) PvP-enabled. This keeps friendly ambient NPCs and critters unbindable. The enemy bit
 /// asks the attack check. The party bit needs the party test and then the assist check: the player,
 /// a member of his party, or a unit that answers to one. The raid bit needs the raid test and the
-/// assist check: the same, with the raid roster counting as well as the party slots. The corpse
-/// check is assistable with health 0 here.
-fn clear_satisfied_bits(word: u32, is_self: bool, rel: &TargetRelations) -> u32 {
+/// assist check: the same, with the raid roster counting as well as the party slots. The plain unit
+/// bit refuses a unit immune to players. A corpse bit takes only the dead: the ally one a player or
+/// a unit with a pet number that passes the assist check (`0x80c00a`-`0x80c03a`), the enemy one a
+/// player that fails it (`0x80c06f`-`0x80c096`).
+fn clear_satisfied_bits(
+    def: Option<&SpellDisplay>,
+    word: u32,
+    is_self: bool,
+    rel: &TargetRelations,
+) -> u32 {
     let mut word = word;
     let assist = rel.assistable(is_self);
-    let dead = rel.target_store.is_some_and(|s| !unit_alive(&s.0));
+    let fields = rel.target_store.map(|s| &s.0);
+    let dead = fields.is_some_and(|f| !unit_alive(f));
+    let player = fields.is_some_and(|f| f.object_type() == Some(ObjectType::Player));
+    let has_pet_number = fields.is_some_and(|f| f.unit_pet_number() != 0);
     if word & TF_UNIT_PARTY != 0 && assist && rel.in_party(is_self) {
         word &= !TF_UNIT_PARTY;
     }
@@ -698,26 +863,37 @@ fn clear_satisfied_bits(word: u32, is_self: bool, rel: &TargetRelations) -> u32 
     if word & TF_UNIT_ENEMY != 0 && rel.attackable(is_self) {
         word &= !TF_UNIT_ENEMY;
     }
-    // Bit 1 has no relation check: any unit binds. A dead unit's bind clears bit 10; the gate
-    // refuses a living unit under that word before it gets here.
-    if word & TF_UNIT != 0 {
+    // Bit 1 has no relation check. A dead unit's bind clears bit 10; the gate refuses a living
+    // unit under that word before it gets here.
+    let immune = fields.is_some_and(|f| f.unit_flags() & UNIT_FLAG_IMMUNE_TO_PC != 0)
+        && !def.is_some_and(takes_immune_unit);
+    if word & TF_UNIT != 0 && !immune {
         word &= !TF_UNIT;
+        // A dead unit bound by the plain word leaves no corpse word (`0x80bfed`).
+        if dead {
+            word &= !CORPSE_WORD_BITS;
+        }
     }
     if word & TF_EXPLICIT_GATE != 0 && dead {
         word &= !TF_EXPLICIT_GATE;
     }
-    if word & TF_CORPSE_ALLY != 0 && assist && dead {
+    if word & TF_CORPSE_ALLY != 0 && dead && (player || has_pet_number) && assist {
         word &= !TF_CORPSE_ALLY;
     }
-    if word & TF_CORPSE_ENEMY != 0 && !is_self && dead {
+    if word & TF_CORPSE_ENEMY != 0 && dead && player && !assist {
         word &= !TF_CORPSE_ENEMY;
     }
     word
 }
 
 /// Whether the unit arm's relation checks clear the whole standing word for this unit.
-fn unit_word_binds(word: u32, is_self: bool, rel: &TargetRelations) -> bool {
-    word & UNIT_BITS != 0 && clear_satisfied_bits(word, is_self, rel) == 0
+fn unit_word_binds(
+    def: Option<&SpellDisplay>,
+    word: u32,
+    is_self: bool,
+    rel: &TargetRelations,
+) -> bool {
+    word & UNIT_BITS != 0 && clear_satisfied_bits(def, word, is_self, rel) == 0
 }
 
 /// Whether the target bind's unit branch binds this unit under the standing word: the gates
@@ -730,7 +906,8 @@ pub(super) fn unit_binds(
     is_self: bool,
     rel: &TargetRelations,
 ) -> bool {
-    def.is_none_or(|def| bind_gates(def, word, is_self, rel)) && unit_word_binds(word, is_self, rel)
+    def.is_none_or(|def| bind_gates(def, word, is_self, rel))
+        && unit_word_binds(def, word, is_self, rel)
 }
 
 /// The wire target for casting `def`. An unknown spell sends the selection as is, or no target
@@ -758,21 +935,29 @@ pub(crate) fn resolve_cast_target(
         // DEST bit carries it (shipped arm-16 rows already have it in `Targets`).
         return CastWireTarget::Targeting(word | TF_DEST_LOCATION);
     }
-    // `Attributes & 0x200` takes the main hand as the candidate. This must precede the non-unit
-    // cursor defer below: an item candidate clears bit 4.
-    if def.targets_main_hand_item() {
-        match cand.main_hand_item {
-            // The target bind's item arm clears bits 4 and 14 and the cleared word commits at once.
-            Some(item) if word & ITEM_ARM_BITS != 0 && word & !ITEM_ARM_BITS == 0 => {
-                return CastWireTarget::Item(item)
-            }
-            // Empty hand: not a cursor. The cast tail re-tests the attribute, clears the word and
-            // raises 0x2d, jumping over the cursor arm.
-            None => return CastWireTarget::Refused(ERR_MAINHAND_EMPTY),
-            // A residual the item arm cannot clear waits at the cursor in the reference; no
-            // shipped row has one (all 22 carry `Targets == 0x10`).
-            Some(_) => {}
+    // `Attributes & 0x200` takes a worn hand; before the cursor defer below, as an item candidate clears bit 4.
+    if def.targets_equipped_item() {
+        let (item, picked) = match cand.hands {
+            Some(hands) => match pick_equipped_item(def, &hands) {
+                EquippedPick::Picked(guid) => (Some(guid), true),
+                // No object for slot 15 binds nothing (`0x80cb54`-`0x80cb74`), and the tail raises the item cursor (`0x80d78b`-`0x80d7a6`).
+                EquippedPick::Fallback(guid) if !hands.streamed(guid) => {
+                    return CastWireTarget::Targeting(word)
+                }
+                EquippedPick::Fallback(guid) => (Some(guid), false),
+                EquippedPick::Empty => (None, false),
+            },
+            None => (None, false),
+        };
+        // Empty slot 15: the refusal, never the cursor (`0x80d771`-`0x80d7a2`).
+        let Some(item) = item else {
+            return CastWireTarget::Refused(ERR_MAINHAND_EMPTY);
+        };
+        // The target bind's item arm clears bits 4 and 14 and the cleared word commits at once.
+        if word & ITEM_ARM_BITS != 0 && word & !ITEM_ARM_BITS == 0 {
+            return CastWireTarget::Item { guid: item, picked };
         }
+        // A bit the item arm cannot clear waits at the cursor; no shipped effect-54 row has one beside `0x10`.
     }
     // A non-unit bit enters the cursor with the whole word. The reference only reaches the cursor
     // after the unit walk fails, so deferring first matches it only because no unit candidate
@@ -841,12 +1026,12 @@ pub(crate) fn resolve_cast_target(
 mod tests {
     use super::*;
 
-    /// Selection and caster candidates, with an empty main hand.
+    /// Selection and caster candidates, with no equipped hands.
     fn cands(selection: Option<u64>, caster: Option<u64>) -> CastCandidates {
         CastCandidates {
             selection,
             caster,
-            main_hand_item: None,
+            hands: None,
         }
     }
 
@@ -945,7 +1130,7 @@ mod tests {
         );
         let intellect = spell(0, 21);
         assert!(
-            !unit_word_binds(TF_UNIT_ASSIST, false, &rel),
+            !unit_word_binds(None, TF_UNIT_ASSIST, false, &rel),
             "the cursor's unit binder must reject the same neutral unit as the initial cast arm"
         );
         assert_eq!(
@@ -1010,11 +1195,11 @@ mod tests {
         };
 
         assert!(
-            !unit_word_binds(TF_UNIT_ASSIST, false, &rel(&quiet)),
+            !unit_word_binds(None, TF_UNIT_ASSIST, false, &rel(&quiet)),
             "a friendly ambient NPC is not assistable"
         );
         assert!(
-            unit_word_binds(TF_UNIT_ASSIST, false, &rel(&pvp)),
+            unit_word_binds(None, TF_UNIT_ASSIST, false, &rel(&pvp)),
             "the same friendly NPC becomes assistable with UNIT_FLAG_PVP"
         );
     }
@@ -1122,28 +1307,45 @@ mod tests {
         assert_eq!(opening & (TF_GAMEOBJECT | TF_LOCKED), opening);
     }
 
-    /// Rockbiter Weapon 8017 (`Targets 0x10`, `Attributes 0x50200`, implicit 0) binds the main
-    /// hand whatever the selection; an empty hand refuses; the same word without the attribute
-    /// raises the item cursor.
+    fn hand(guid: u64, enchant: u32, duration: i32) -> PickHand {
+        PickHand {
+            guid,
+            class: 2,
+            subclass: 0,
+            enchant,
+            duration,
+        }
+    }
+
+    /// Rockbiter Weapon 8017 binds the picked hand whatever the selection, an empty slot 15 refuses, and without the attribute the item cursor comes up.
     #[test]
-    fn the_imbue_attribute_binds_the_main_hand_without_a_cursor() {
+    fn the_imbue_attribute_binds_the_picked_hand_without_a_cursor() {
         let rockbiter = SpellDisplay {
             targets: 0x10,
             attributes: 0x0005_0200,
             effects: [benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, 0, 0],
+            effect_misc_value: [42, 0, 0],
             ..Default::default()
         };
-        assert!(rockbiter.targets_main_hand_item());
+        assert!(rockbiter.targets_equipped_item());
         const WEAPON: u64 = 0xdead_beef;
+        const OTHER: u64 = 0xfeed_face;
         let armed = CastCandidates {
             selection: Some(42),
             caster: Some(1),
-            main_hand_item: Some(WEAPON),
+            hands: Some(EquippedHands {
+                main: Some(hand(WEAPON, 0, 0)),
+                off: Some(hand(OTHER, 0, 0)),
+                slot15: Some(WEAPON),
+            }),
         };
         assert_eq!(
             resolve_cast_target(Some(&rockbiter), &armed, true, &rel_none()),
-            CastWireTarget::Item(WEAPON),
-            "the imbue binds the equipped weapon on the press"
+            CastWireTarget::Item {
+                guid: WEAPON,
+                picked: true,
+            },
+            "the imbue binds the hand the pick chose on the press"
         );
         assert_eq!(
             resolve_cast_target(
@@ -1155,10 +1357,57 @@ mod tests {
                 false,
                 &rel_none()
             ),
-            CastWireTarget::Item(WEAPON),
+            CastWireTarget::Item {
+                guid: WEAPON,
+                picked: true,
+            },
             "neither the selection nor autoSelfCast has anything to do with it"
         );
+        // Both hands enchanted with another id: the loop yields nothing and slot 15 is the fallback.
+        let both_other = CastCandidates {
+            hands: Some(EquippedHands {
+                main: Some(hand(WEAPON, 7, 100)),
+                off: Some(hand(OTHER, 8, 100)),
+                slot15: Some(WEAPON),
+            }),
+            ..armed
+        };
+        assert_eq!(
+            resolve_cast_target(Some(&rockbiter), &both_other, true, &rel_none()),
+            CastWireTarget::Item {
+                guid: WEAPON,
+                picked: false,
+            },
+            "the fallback is slot 15's raw guid, marked not picked"
+        );
+        // A slot-15 guid with no streamed object raises the item cursor (`0x80d78b`-`0x80d7a6`).
+        let unseen_fallback = CastCandidates {
+            hands: Some(EquippedHands {
+                main: None,
+                off: None,
+                slot15: Some(WEAPON),
+            }),
+            ..armed
+        };
+        assert_eq!(
+            resolve_cast_target(Some(&rockbiter), &unseen_fallback, true, &rel_none()),
+            CastWireTarget::Targeting(0x10),
+            "an unstreamed slot-15 fallback waits at the item cursor"
+        );
         // Unarmed: the cast tail's second test of the bit refuses, skipping the cursor arm.
+        assert_eq!(
+            resolve_cast_target(
+                Some(&rockbiter),
+                &CastCandidates {
+                    hands: Some(EquippedHands::default()),
+                    ..cands(Some(42), Some(1))
+                },
+                true,
+                &rel_none()
+            ),
+            CastWireTarget::Refused(ERR_MAINHAND_EMPTY),
+            "no item in slot 15 — \"Your weapon hand is empty\", never the item cursor"
+        );
         assert_eq!(
             resolve_cast_target(
                 Some(&rockbiter),
@@ -1167,7 +1416,7 @@ mod tests {
                 &rel_none()
             ),
             CastWireTarget::Refused(ERR_MAINHAND_EMPTY),
-            "no main hand — \"Your weapon hand is empty\", never the item cursor"
+            "a caster with no equipped-hand candidate refuses too"
         );
         // A stone, poison, oil or enchant: the same word without the attribute.
         let stone = SpellDisplay {
@@ -1176,11 +1425,171 @@ mod tests {
             effects: [benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY, 0, 0],
             ..Default::default()
         };
-        assert!(!stone.targets_main_hand_item());
+        assert!(!stone.targets_equipped_item());
         assert_eq!(
             resolve_cast_target(Some(&stone), &armed, true, &rel_none()),
             CastWireTarget::Targeting(TF_ITEM),
             "without the attribute the cursor comes up even with a weapon equipped"
+        );
+    }
+
+    /// The pick's mask, bare and matching enchants, signed duration compare, effect order and fallback (`0x80c990`-`0x80cadc`).
+    #[test]
+    fn the_pick_walks_each_effect_54_and_keeps_slot_15_for_the_fallback() {
+        const M: u64 = 15;
+        const O: u64 = 16;
+        let def = |effects: [u32; 3], misc: [i32; 3], mask: u32| SpellDisplay {
+            targets: 0x10,
+            attributes: 0x0005_0200,
+            effects,
+            effect_misc_value: misc,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: mask,
+            ..Default::default()
+        };
+        let temp = benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY;
+        let hands = |m: Option<PickHand>, o: Option<PickHand>| EquippedHands {
+            main: m,
+            off: o,
+            slot15: m.map(|h| h.guid),
+        };
+        let d = def([temp, 0, 0], [0, 0, 0], 0);
+        assert_eq!(
+            pick_equipped_item(&d, &hands(Some(hand(M, 0, 0)), Some(hand(O, 0, 0)))),
+            EquippedPick::Picked(M),
+            "both enchantments bare: main"
+        );
+        assert_eq!(
+            pick_equipped_item(&d, &hands(Some(hand(M, 5, 0)), Some(hand(O, 0, 0)))),
+            EquippedPick::Picked(O),
+            "main enchanted, off bare: off"
+        );
+        assert_eq!(
+            pick_equipped_item(&d, &hands(Some(hand(M, 5, 10)), Some(hand(O, 6, 20)))),
+            EquippedPick::Fallback(M),
+            "both another enchant: slot 15 by the fallback"
+        );
+        // The duration compare is signed against this effect's misc value.
+        let d5 = def([temp, 0, 0], [5, 0, 0], 0);
+        for (main_dur, off_dur, want) in [(20, 10, O), (10, 10, M), (10, 20, M)] {
+            assert_eq!(
+                pick_equipped_item(
+                    &d5,
+                    &hands(Some(hand(M, 5, main_dur)), Some(hand(O, 5, off_dur)))
+                ),
+                EquippedPick::Picked(want),
+                "durations main {main_dur}, off {off_dur}"
+            );
+        }
+        assert_eq!(
+            pick_equipped_item(&d5, &hands(Some(hand(M, 5, 0)), Some(hand(O, 6, 0)))),
+            EquippedPick::Picked(M),
+            "this enchant on main alone"
+        );
+        assert_eq!(
+            pick_equipped_item(&d5, &hands(Some(hand(M, 6, 0)), Some(hand(O, 5, 0)))),
+            EquippedPick::Picked(O),
+            "this enchant on off alone"
+        );
+        // The mask drops by class and subclass bit, mask 0 drops none; the main is enchanted, so a kept bare off hand wins.
+        let filtered = def([temp, 0, 0], [5, 0, 0], 1 << 0);
+        for (class, subclass) in [(4u32, 6u32), (4, 0), (2, 15)] {
+            let off_hand = PickHand {
+                class,
+                subclass,
+                ..hand(O, 0, 0)
+            };
+            assert_eq!(
+                pick_equipped_item(&filtered, &hands(Some(hand(M, 5, 0)), Some(off_hand))),
+                EquippedPick::Picked(M),
+                "an off hand the mask drops (class {class}, subclass {subclass}) leaves the enchanted main"
+            );
+        }
+        let mask_zero = SpellDisplay {
+            equipped_item_class: 4,
+            ..def([temp, 0, 0], [0, 0, 0], 0)
+        };
+        assert_eq!(
+            pick_equipped_item(&mask_zero, &hands(Some(hand(M, 0, 0)), Some(hand(O, 0, 0)))),
+            EquippedPick::Picked(M),
+            "mask 0 drops nothing, whatever the class"
+        );
+        // Effect 54 in the second slot reads that slot's misc value and passes over the first.
+        let second = def([1, temp, 0], [6, 5, 0], 0);
+        assert_eq!(
+            pick_equipped_item(&second, &hands(Some(hand(M, 6, 0)), Some(hand(O, 5, 0)))),
+            EquippedPick::Picked(O),
+            "the second slot's misc value selects the off hand; the first slot is no effect 54"
+        );
+        let two = def([temp, temp, 0], [99, 5, 0], 0);
+        assert_eq!(
+            pick_equipped_item(&two, &hands(Some(hand(M, 6, 0)), Some(hand(O, 5, 0)))),
+            EquippedPick::Picked(O),
+            "the first 54 matches neither hand; the second matches off"
+        );
+        // Empty main with a fitting off hand picks the off hand; both empty is Empty.
+        assert_eq!(
+            pick_equipped_item(&d, &hands(None, Some(hand(O, 0, 0)))),
+            EquippedPick::Picked(O),
+            "a fitting off hand with an empty main is picked"
+        );
+        assert_eq!(
+            pick_equipped_item(&d, &hands(None, None)),
+            EquippedPick::Empty
+        );
+        // Slot 15's raw guid is the fallback even with no streamed object behind it.
+        assert_eq!(
+            pick_equipped_item(
+                &d,
+                &EquippedHands {
+                    main: None,
+                    off: None,
+                    slot15: Some(M),
+                }
+            ),
+            EquippedPick::Fallback(M)
+        );
+    }
+
+    /// Only a player caster has hands (`0x80c966`); slot 15's raw guid is read with no streamed item (`0x80cae2`-`0x80cb40`).
+    #[test]
+    fn a_non_player_caster_has_no_equipped_hands() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = bevy::prelude::World::new();
+        world.init_resource::<GuidIndex>();
+        world.init_resource::<crate::items::Items>();
+        let store = |type_bits| {
+            Box::leak(Box::new(ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, type_bits),
+                    (benilla_protocol::field::player_inv_slot_field(15), 1),
+                ]),
+            ))) as &'static ObjectStore
+        };
+        let unit = store(0x09);
+        let player = store(0x19);
+        let (unit_hands, player_hands) = world
+            .run_system_once(
+                move |objects: Objects, items: bevy::prelude::Res<crate::items::Items>| {
+                    (
+                        equipped_hands(Some(unit), &objects, &items, None),
+                        equipped_hands(Some(player), &objects, &items, None),
+                    )
+                },
+            )
+            .expect("the objects system runs");
+        assert!(
+            unit_hands.is_none(),
+            "a caster that is not a player takes no hand of ours"
+        );
+        assert_eq!(
+            player_hands,
+            Some(EquippedHands {
+                main: None,
+                off: None,
+                slot15: Some(1),
+            }),
+            "a player's raw slot-15 guid is read even with no streamed item"
         );
     }
 
@@ -1203,11 +1612,11 @@ mod tests {
         };
         for is_self in [false, true] {
             assert!(
-                unit_word_binds(0x402, is_self, &rel(&corpse)),
+                unit_word_binds(None, 0x402, is_self, &rel(&corpse)),
                 "a corpse, self {is_self}"
             );
             assert!(
-                !unit_word_binds(0x402, is_self, &rel(&live)),
+                !unit_word_binds(None, 0x402, is_self, &rel(&live)),
                 "a living unit keeps the bit, self {is_self}"
             );
         }
@@ -1285,7 +1694,7 @@ mod tests {
             .0
             .extend([(OWNER, owner), (PET, pet)]);
         let answers = |world: &mut World, mask: u32| {
-            let spells = crate::windows::action::Spells {
+            let spells = crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(
                     [(
                         2620u32,
@@ -1299,7 +1708,7 @@ mod tests {
                     .into_iter()
                     .collect(),
                 ),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             };
             world
                 .run_system_once(move |targeting: CastTargeting| {
@@ -1362,9 +1771,9 @@ pub(crate) struct RangeFactsView<'w, 's> {
     factions: Option<Res<'w, Factions>>,
     reputations: Option<Res<'w, Reputations>>,
     /// The group the party and raid tables read at the call.
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
     names: Option<Res<'w, NameCache>>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     self_transform: Query<'w, 's, &'static Transform, (With<SelfPlayer>, With<ObjectStore>)>,
     transforms: Query<'w, 's, &'static Transform, With<ObjectStore>>,
     range_units: super::RangeUnits<'w, 's>,

@@ -9,9 +9,9 @@
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
+use crate::frames::gossip::GossipState;
 use crate::game_world::poi_marker::PoiMarker;
 use crate::player::Player;
-use crate::windows::gossip::GossipState;
 use benilla_session::net::{ClientCommand, Guid, NetEntity, ObjectStore, SelfPlayer};
 
 /// A Stormwind City Guard's spawn (vmangos `creature` guid 79664, entry 68, map 0); the guard is

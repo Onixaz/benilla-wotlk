@@ -297,6 +297,13 @@ pub fn init_effect_pipeline(mut commands: Commands, asset_server: Res<AssetServe
     });
 }
 
+impl EffectDraw {
+    /// Whether this draw writes depth; every draw of the lane tests it.
+    pub fn writes_depth(&self) -> bool {
+        blend_state(self.blend).1
+    }
+}
+
 /// A blend's pipeline state: the colour target's blend, depth write, and its shader defs.
 fn blend_state(blend: EffectBlend) -> (Option<BlendState>, bool, &'static [&'static str]) {
     match blend {
@@ -396,8 +403,6 @@ pub struct EffectPipelineKey {
     raster_slope_bits: u32,
     /// The fragment multiplies by the scene's light (`EFFECT_LIT`).
     lit: bool,
-    /// Depth compare `Always`; see [`super::buffer::EffectDrawSpec::no_depth_test`].
-    no_depth_test: bool,
     /// GPU-expanded particles (`EFFECT_PARTICLES`): corners from the storage group, no vertices.
     particles: bool,
     /// A ground map laid over the terrain (`EFFECT_GROUND_MAP`).
@@ -453,8 +458,8 @@ impl SpecializedRenderPipeline for EffectPipeline {
         }
         // `$WOW_PARTICLE_NODEPTH`: depth compare `Always`, to tell occluded from never drawn.
         static PARTICLE_NODEPTH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let depth_compare = if key.no_depth_test
-            || *PARTICLE_NODEPTH.get_or_init(|| std::env::var_os("WOW_PARTICLE_NODEPTH").is_some())
+        let depth_compare = if *PARTICLE_NODEPTH
+            .get_or_init(|| std::env::var_os("WOW_PARTICLE_NODEPTH").is_some())
         {
             CompareFunction::Always
         } else {
@@ -620,7 +625,6 @@ fn queue_effects(
                 raster_bias: draw.raster_bias,
                 raster_slope_bits: draw.raster_slope.to_bits(),
                 lit: draw.lit,
-                no_depth_test: draw.no_depth_test,
                 particles: draw.topology == EffectTopology::Particles,
                 ground_map: draw.topology == EffectTopology::GroundMap,
                 streaks: draw.topology == EffectTopology::Streaks,
@@ -1154,8 +1158,43 @@ fn effect_trace() -> bool {
 #[cfg(test)]
 mod tests {
     use bevy::math::{Mat3, Mat4, Vec3, Vec4};
+    use bevy::render::render_resource::{
+        BindGroupLayoutDescriptor, CompareFunction, SpecializedRenderPipeline,
+    };
 
-    use crate::particles::buffer::EffectFog;
+    use super::{EffectPipeline, EffectPipelineKey};
+    use crate::particles::buffer::{EffectBlend, EffectFog};
+
+    /// The lane has no draw that skips the depth test; the weapon swing trail's state tests depth
+    /// and does not write it (`0x7e4e5e`-`0x7e4e67`).
+    #[test]
+    fn an_alpha_draw_tests_depth_and_does_not_write_it() {
+        let layout = || BindGroupLayoutDescriptor::new("test", &[]);
+        let pipeline = EffectPipeline {
+            view_layout: layout(),
+            image_layout: layout(),
+            particle_layout: layout(),
+            map_layout: layout(),
+            shader: Default::default(),
+        };
+        let state = pipeline
+            .specialize(EffectPipelineKey {
+                samples: 1,
+                hdr: false,
+                blend: EffectBlend::Alpha,
+                raster_bias: 0,
+                raster_slope_bits: 0,
+                lit: false,
+                particles: false,
+                ground_map: false,
+                streaks: false,
+            })
+            .depth_stencil
+            .expect("a depth state");
+        // Reverse-Z: greater or equal is 12340's less or equal.
+        assert_eq!(state.depth_compare, CompareFunction::GreaterEqual);
+        assert!(!state.depth_write_enabled);
+    }
 
     /// One constant-bias unit at a `Depth32Float` depth: `2^(e−23)`, the step at its exponent.
     fn bias_unit(depth: f32) -> f32 {

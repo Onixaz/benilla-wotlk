@@ -10,13 +10,14 @@ use bevy::prelude::*;
 use super::{Player, SETTLE_TIMEOUT};
 use benilla_world::terrain_stream::{ViewFocus, WorldLoadProgress};
 use benilla_world::view::Viewer;
+use benilla_world::world_map::CurrentMap;
 
 /// Tells the world where the avatar's body is ([`Viewer`]), with the focus's position and gate.
 pub(super) fn publish_viewer(
     mut viewer: ResMut<Viewer>,
     player: Option<Res<Player>>,
     rig: Option<Res<super::CameraControl>>,
-    screen: Option<Res<crate::glue::loading_screen::LoadingScreen>>,
+    screen: Option<Res<crate::ui_host::loading_screen::LoadingScreen>>,
     store: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
     effect: Option<Res<crate::player::death::screen_effect::ActiveScreenEffect>>,
 ) {
@@ -109,9 +110,10 @@ pub(super) fn release_post_snap_hold(
     mut player: ResMut<Player>,
     progress: Option<Res<WorldLoadProgress>>,
     time: Res<Time>,
-    clock: crate::host::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
     mut last_counters: Local<Option<[usize; 6]>>,
     net_cmds: Option<Res<benilla_session::net::NetCommands>>,
+    current_map: Option<Res<CurrentMap>>,
 ) {
     let Some(p) = progress else { return };
     // Residency counts only for the tile under the body. On a mismatch (the teleport's snap frame,
@@ -122,8 +124,12 @@ pub(super) fn release_post_snap_hold(
         t == (tx as i32, ty as i32)
     });
     // Residency means this map's own tile (a WMO-only map's one building) is spawned, which a
-    // swap reaches only after draining every tile of the map we left.
-    if p.focus_resident && p.total > 0 && focus_matches {
+    // swap reaches only after draining every tile of the map we left. A spot that wants nothing
+    // has no tile to wait for once the streamer is on our map: 12340 acks as its load returns
+    // (`0x403c3f`, `0x403cd0`), whatever is under the player.
+    let nothing_here =
+        p.nothing_wanted_on.is_some() && p.nothing_wanted_on == current_map.map(|m| m.0);
+    if p.focus_resident && (p.total > 0 || nothing_here) && focus_matches {
         player.world_stale = false;
     }
     // Any counter moving is the destination still arriving; tracked every frame, so the first
@@ -472,6 +478,53 @@ mod tests {
             !settling(&mut app),
             "the stall budget never started counting"
         );
+    }
+
+    /// The streamer's frame after a port: `wanted` tiles, none in yet, or none wanted at all.
+    fn ported(wanted: usize, nothing_on: Option<u32>) -> impl Fn(&mut WorldLoadProgress) {
+        move |p| {
+            p.total = wanted;
+            p.nothing_wanted_on = nothing_on;
+            p.focus_resident = wanted == 0;
+            p.scene_ready = wanted == 0;
+        }
+    }
+
+    /// A port to a spot with no tile in the window: nothing will ever be resident there.
+    #[test]
+    fn a_destination_that_wants_nothing_releases_and_acks() {
+        let mut app = app();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        app.insert_resource(benilla_session::net::NetCommands(tx))
+            .insert_resource(CurrentMap(632));
+        {
+            let mut player = app.world_mut().resource_mut::<Player>();
+            player.world_stale = true;
+            player.owes_worldport_ack = true;
+        }
+        step(&mut app, 0.1, ported(0, Some(632)));
+        assert!(!settling(&mut app), "held on ground that never comes");
+        assert!(!app.world().resource::<Player>().world_stale);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(benilla_session::net::ClientCommand::WorldportAck)
+        ));
+        let p = app.world().resource::<WorldLoadProgress>();
+        assert!(p.is_ready() && p.presentable(), "the loading screen stays");
+    }
+
+    /// Tiles on their way, and an empty window the streamer published about the map we left, hold.
+    #[test]
+    fn a_destination_still_to_come_holds() {
+        for (wanted, nothing_on) in [(9, None), (0, None), (0, Some(0))] {
+            let mut app = app();
+            app.insert_resource(CurrentMap(632));
+            app.world_mut().resource_mut::<Player>().world_stale = true;
+            for _ in 0..(2.0 * SETTLE_TIMEOUT) as usize {
+                step(&mut app, 1.0, ported(wanted, nothing_on));
+                assert!(settling(&mut app), "{wanted} wanted, {nothing_on:?}");
+            }
+        }
     }
 
     #[test]

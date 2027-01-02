@@ -692,7 +692,7 @@ fn on_expected_spam_records(
 /// The two switches' change callback, as the reference's callbacks mirror the new value, read as an
 /// integer, into a global.
 pub(crate) fn on_cvar(
-    ev: On<crate::host::cvars::CvarChanged>,
+    ev: On<crate::runtime::cvars::CvarChanged>,
     mut switches: ResMut<TextFilterSwitches>,
 ) {
     match ev.key().as_str() {

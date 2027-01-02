@@ -147,11 +147,77 @@ const SNOW_SETTLE_LIFE: f32 = 0.25;
 /// A falling flake fades in over its first second, the vertex program's `clamp01(t − f1)`.
 const SNOW_FADE_IN: f32 = 1.0;
 
+/// The drop textures of a rain or snow row that names none (`0x783b90`).
+pub(super) const RAIN_TEXTURE: &str = r"textures\Weather\RainDrop01.blp";
+pub(super) const SNOW_TEXTURE: &str = r"textures\Weather\SnowFlake01.blp";
+
+/// The texture a pool's drops are drawn with.
+struct DropTexture {
+    path: String,
+    image: Handle<Image>,
+}
+
+impl DropTexture {
+    fn load(kind: WeatherKind, path: &str, asset_server: &AssetServer) -> Self {
+        let url = benilla_assets::texture_url(path, (true, true));
+        let image = match kind {
+            // The flake keeps its 7 mips, drawn 4.5× to 64× minified.
+            WeatherKind::Snow => asset_server.load_with_settings(url, |s: &mut Blp| {
+                s.variant = benilla_assets::BlpVariant::PointSprite;
+            }),
+            // Streaks keep their mips.
+            _ => asset_server.load(url),
+        };
+        Self {
+            path: path.to_owned(),
+            image,
+        }
+    }
+}
+
+/// A new drop texture rebuilds the effect (`0x784727`, `0x78d2e7`): the old drops fall out with
+/// the old one first, or go at once on an instant update. Whether the pool may emit.
+fn follow_texture(
+    pool: &mut Pool,
+    drawn: &str,
+    wanted: &str,
+    instant: bool,
+    now: f32,
+) -> TextureStep {
+    if drawn.eq_ignore_ascii_case(wanted) {
+        return TextureStep::Emit;
+    }
+    if instant {
+        *pool = Pool::default();
+    } else {
+        pool.cut(now);
+    }
+    if pool.is_empty() {
+        TextureStep::Swap
+    } else {
+        TextureStep::Drain
+    }
+}
+
+/// What [`follow_texture`] asks of the frame.
+#[derive(Debug, PartialEq, Eq)]
+enum TextureStep {
+    Emit,
+    /// No new drops while the old ones fall.
+    Drain,
+    /// The pool is empty: take the new texture and emit.
+    Swap,
+}
+
+type Blp = benilla_assets::BlpLoaderSettings;
+
 /// The precipitation state: the per-kind pools, the mist and the shared RNG.
 #[derive(Resource)]
 pub(super) struct Precip {
     rain: Pool,
     snow: Pool,
+    rain_texture: DropTexture,
+    snow_texture: DropTexture,
     mist: Mist,
     rng: u32,
 }
@@ -174,12 +240,25 @@ impl Precip {
         self.mist = Mist::default();
     }
 
+    /// Whether a rain or snow drop, splash or record is left.
+    pub(super) fn holds_drops(&self) -> bool {
+        !self.rain.is_empty() || !self.snow.is_empty()
+    }
+
     /// Both pools with every layer live, and one mist node.
     #[cfg(test)]
     pub(super) fn falling_for_test() -> Self {
         Self {
             rain: Pool::falling_for_test(),
             snow: Pool::falling_for_test(),
+            rain_texture: DropTexture {
+                path: RAIN_TEXTURE.into(),
+                image: Handle::default(),
+            },
+            snow_texture: DropTexture {
+                path: SNOW_TEXTURE.into(),
+                image: Handle::default(),
+            },
             mist: Mist::falling_for_test(),
             rng: 1,
         }
@@ -221,12 +300,11 @@ fn rand01(rng: &mut u32) -> f32 {
 /// Ground-layer capacity: the reference's patter packet holds 0x1800 (`Packet<Patter,Rain>`).
 const GROUND_CAP: usize = 0x1800;
 
-/// The four precip textures; the stream withholds their draws until they load.
+/// The fixed precip textures; the drops' own follow the weather ([`DropTexture`]). The stream
+/// withholds a draw until its texture loads.
 #[derive(Resource)]
 struct PrecipAssets {
-    streak: Handle<Image>,
     splash: Handle<Image>,
-    flake: Handle<Image>,
     mist: Handle<Image>,
 }
 
@@ -240,25 +318,20 @@ fn setup_precip(
     if existing.is_some() || cam.single().is_err() {
         return;
     }
-    // Streaks keep their mips; the splash and mist cut-outs load mip 0 only, as their thin arms
-    // collapse under the chain; the flake keeps its 7 mips, drawn 4.5× to 64× minified.
-    let effect = |s: &mut benilla_assets::BlpLoaderSettings| {
+    // The splash and mist cut-outs load mip 0 only, as their thin arms collapse under the chain.
+    let effect = |s: &mut Blp| {
         s.variant = benilla_assets::BlpVariant::Effect;
     };
-    let point_sprite = |s: &mut benilla_assets::BlpLoaderSettings| {
-        s.variant = benilla_assets::BlpVariant::PointSprite;
-    };
     commands.insert_resource(PrecipAssets {
-        streak: asset_server.load("mpq://textures/weather/raindrop01.blp"),
         splash: asset_server
             .load_with_settings("mpq://textures/weather/raindropsplash01.blp", effect),
-        flake: asset_server
-            .load_with_settings("mpq://textures/weather/snowflake01.blp", point_sprite),
         mist: asset_server.load_with_settings("mpq://textures/weather/snowmist01.blp", effect),
     });
     commands.insert_resource(Precip {
         rain: Pool::default(),
         snow: Pool::default(),
+        rain_texture: DropTexture::load(WeatherKind::Rain, RAIN_TEXTURE, &asset_server),
+        snow_texture: DropTexture::load(WeatherKind::Snow, SNOW_TEXTURE, &asset_server),
         mist: Mist::default(),
         rng: 0x9E37_79B9,
     });
@@ -277,6 +350,7 @@ fn simulate_precip(
     mut wind: ResMut<WeatherWind>,
     mut heights: ResMut<HeightCache>,
     mut precip: Option<ResMut<Precip>>,
+    asset_server: Res<AssetServer>,
     mut last_cut: Local<u32>,
     // Frames since the previous census line.
     mut census_frames: Local<u32>,
@@ -308,9 +382,10 @@ fn simulate_precip(
     let Precip {
         rain,
         snow,
+        rain_texture,
+        snow_texture,
         mist,
         rng,
-        ..
     } = precip;
 
     // A wire type change (fine included) stops emission and cuts the pipeline.
@@ -321,30 +396,33 @@ fn simulate_precip(
         mist.cut();
     }
 
-    run_kind(
-        rain,
-        WeatherKind::Rain,
-        &weather,
-        &wind,
-        &mut heights,
-        world,
-        rng,
-        now,
-        dt,
-        cam_pos,
-    );
-    run_kind(
-        snow,
-        WeatherKind::Snow,
-        &weather,
-        &wind,
-        &mut heights,
-        world,
-        rng,
-        now,
-        dt,
-        cam_pos,
-    );
+    for (kind, pool, texture) in [
+        (WeatherKind::Rain, &mut *rain, rain_texture),
+        (WeatherKind::Snow, &mut *snow, snow_texture),
+    ] {
+        // Only the current kind's pool has a texture to follow; the other one drains in its own.
+        let step = if weather.effect_kind == kind {
+            follow_texture(pool, &texture.path, &weather.texture, weather.instant, now)
+        } else {
+            TextureStep::Emit
+        };
+        if step == TextureStep::Swap {
+            *texture = DropTexture::load(kind, &weather.texture, &asset_server);
+        }
+        run_kind(
+            pool,
+            kind,
+            step != TextureStep::Drain,
+            &weather,
+            &wind,
+            &mut heights,
+            world,
+            rng,
+            now,
+            dt,
+            cam_pos,
+        );
+    }
 
     // The 1 Hz state log, while there is weather or anything left in the pools.
     *census_frames += 1;
@@ -444,7 +522,6 @@ fn push_precip(
         raster_slope: 0.0,
         // Absolute verts suit centimetre-scale geometry; the flakes override this.
         cam_relative: false,
-        no_depth_test: false,
         main_entity: Entity::PLACEHOLDER,
         light: None,
         clip: None,
@@ -456,7 +533,11 @@ fn push_precip(
     };
     quads.commit_streaks(
         streaks(&precip.rain.drops),
-        spec(&assets.streak, EffectBlend::Mod2x, EffectFog::Rain),
+        spec(
+            &precip.rain_texture.image,
+            EffectBlend::Mod2x,
+            EffectFog::Rain,
+        ),
     );
     let start = quads.begin();
     push_patters(&mut quads.verts, &precip.rain.patters, cam_right, cam_up);
@@ -477,7 +558,11 @@ fn push_precip(
             EffectDrawSpec {
                 // `push_flakes` wrote camera-relative offsets: its millimetre quads need them.
                 cam_relative: true,
-                ..spec(&assets.flake, EffectBlend::Alpha, EffectFog::Off)
+                ..spec(
+                    &precip.snow_texture.image,
+                    EffectBlend::Alpha,
+                    EffectFog::Off,
+                )
             },
         );
     }
@@ -517,4 +602,35 @@ pub(super) fn register(app: &mut App) {
             PostUpdate,
             push_precip.in_set(crate::schedule::WorldWork::Render),
         );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_drop_texture_waits_for_the_old_drops_to_fall() {
+        let red = r"textures\Weather\RainDropRed01.blp";
+        let mut pool = Pool::falling_for_test();
+        let step = follow_texture(&mut pool, RAIN_TEXTURE, red, false, 0.0);
+        assert_eq!(step, TextureStep::Drain);
+        assert!(!pool.drops.is_empty(), "the old drops fall out");
+        pool.drops.clear();
+        pool.patters.clear();
+        // The replaying packet still holds a record.
+        let step = follow_texture(&mut pool, RAIN_TEXTURE, red, false, 0.0);
+        assert_eq!(step, TextureStep::Drain);
+        let mut empty = Pool::default();
+        let step = follow_texture(&mut empty, RAIN_TEXTURE, red, false, 0.0);
+        assert_eq!(step, TextureStep::Swap);
+        // An instant update destroys the old drops at once.
+        let mut pool = Pool::falling_for_test();
+        let step = follow_texture(&mut pool, RAIN_TEXTURE, red, true, 0.0);
+        assert_eq!(step, TextureStep::Swap);
+        assert!(pool.is_empty());
+        // The same file in another case is the same texture.
+        let lower = RAIN_TEXTURE.to_ascii_lowercase();
+        let step = follow_texture(&mut pool, RAIN_TEXTURE, &lower, false, 0.0);
+        assert_eq!(step, TextureStep::Emit);
+    }
 }

@@ -172,9 +172,9 @@ pub struct LitEmitters(Vec<Entity>);
 #[component(storage = "SparseSet")]
 pub struct ParticleLight(pub [f32; 3]);
 
-/// The ambient word alone (`GroundShade::ambient`, ramping toward `cap96(MOCV)`), for a draw whose
-/// vertex format has no normal and so evaluates only `Σ ambient × colour`: the weapon trail, lit by
-/// its wearer's node. Absent while that is the scene's own ambient.
+/// The ambient word alone (`GroundShade::ambient`, ramping toward `cap96(MOCV)`), for a draw that
+/// takes a model's light without its diffuse: the bowstring colours itself with it (`0x7ea9b0`).
+/// Absent while that is the scene's own ambient.
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
 #[component(storage = "SparseSet")]
 pub struct NodeAmbient(pub [f32; 3]);
@@ -450,7 +450,7 @@ fn floor_light(mocv: [u8; 3], share: u8, out: &Outdoors) -> FloorLight {
     }
 }
 
-/// The words a node commits from a slot, as the parts' probe, the emitters and the trail take them.
+/// The words a node commits from a slot, as the parts' probe, the emitters and the string take them.
 #[derive(Clone, Copy, PartialEq)]
 struct NodeWords {
     ambient: [f32; 3],
@@ -512,7 +512,7 @@ impl NodeWords {
     }
 
     /// The ambient word alone, for normal-less draws.
-    fn trail(&self) -> NodeAmbient {
+    fn ambient_word(&self) -> NodeAmbient {
         NodeAmbient(self.ambient)
     }
 }
@@ -539,7 +539,7 @@ pub struct BakeState {
     /// The floor's diffuse word, before the node intensity, and its axis.
     word: Vec3,
     to_light: Vec3,
-    /// What the probe, the emitters and the trail hold.
+    /// What the probe, the emitters and the string hold.
     folded: NodeWords,
 }
 
@@ -579,7 +579,7 @@ fn unit_factor(
 /// doorway's outdoors, or by the character ambient.
 ///
 /// The parts of a body on the scene's light take its node's words from their tags. Its emitters and
-/// trail have none, so they get them here (one draw callback commits for all, `0x7c19c9`, `0x7c19d8`).
+/// normal-less draws have none, so they get them here (one draw callback commits for all, `0x7c19c9`, `0x7c19d8`).
 #[allow(clippy::type_complexity)]
 pub(crate) fn fold_node_light(
     mut commands: Commands,
@@ -607,23 +607,23 @@ pub(crate) fn fold_node_light(
 ) {
     let character_ambient = character_ambient.as_deref().copied().unwrap_or_default();
     let out = Outdoors::of(&lighting);
-    for (anchor, node, particle, trail, unit) in &mut on_scenes_light {
+    for (anchor, node, particle, ambient, unit) in &mut on_scenes_light {
         let words = NodeWords::scene(
             &out,
             node.intensity(),
             unit_factor(unit, &character_ambient),
         );
-        match (words, particle, trail) {
+        match (words, particle, ambient) {
             // In place: the sun turns every frame, for every unit under a character ambient.
-            (Some(w), Some(mut particle), Some(mut trail)) => {
+            (Some(w), Some(mut particle), Some(mut ambient)) => {
                 particle.set_if_neq(w.particle());
-                trail.set_if_neq(w.trail());
+                ambient.set_if_neq(w.ambient_word());
             }
             // `try_insert`: a same-frame despawn may already be queued.
             (Some(w), ..) => {
                 commands
                     .entity(anchor)
-                    .try_insert((w.particle(), w.trail()));
+                    .try_insert((w.particle(), w.ambient_word()));
             }
             (None, None, None) => {}
             (None, ..) => {
@@ -634,7 +634,7 @@ pub(crate) fn fold_node_light(
             }
         }
     }
-    for (node, slot, mut bake, mut particle, mut trail, unit) in &mut anchors {
+    for (node, slot, mut bake, mut particle, mut ambient, unit) in &mut anchors {
         let words = NodeWords {
             outside: bake.outside,
             ..NodeWords::of(
@@ -651,7 +651,7 @@ pub(crate) fn fold_node_light(
         bake.folded = words;
         probes.update_owned(slot.0, words.rows());
         *particle = words.particle();
-        *trail = words.trail();
+        *ambient = words.ambient_word();
     }
 }
 
@@ -1328,12 +1328,12 @@ fn light_from_slot(
             folded: words,
         },
         words.particle(),
-        words.trail(),
+        words.ambient_word(),
     ));
     Some(slot)
 }
 
-/// Takes an anchor's slot, which its hook frees; [`fold_node_light`] hands the emitters and the trail
+/// Takes an anchor's slot, which its hook frees; [`fold_node_light`] hands the emitters and the string
 /// over. On a despawned anchor the hook already ran, and the removes just must not panic.
 fn unseat_probe_slot(commands: &mut Commands, anchor: Entity) {
     commands

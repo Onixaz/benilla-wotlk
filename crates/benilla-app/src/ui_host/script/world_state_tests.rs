@@ -1,5 +1,5 @@
 //! The always-up world-state readout, stock `WorldStateFrame.lua`, fed as the client feeds it:
-//! rows pushed, then `UPDATE_WORLD_STATES`. Which rows exist is [`crate::windows::world_state`]'s.
+//! rows pushed, then `UPDATE_WORLD_STATES`. Which rows exist is [`crate::frames::world_state`]'s.
 
 use benilla_ui::script::{QuadContent, ScriptValue, UiScript, WorldStateUiView};
 
@@ -324,7 +324,7 @@ fn the_3_3_5a_readout_draws_a_battleground_row() {
     benilla_formats::wow_data_or_skip!();
     let mut s = UiScript::new().unwrap();
     s.set_screen_size(1024.0, 768.0);
-    s.register_cvars(crate::host::cvars::registered_pairs());
+    s.register_cvars(crate::runtime::cvars::registered_pairs());
     let mut errors = Vec::new();
     for entry in super::test_ui::production_order(&[&[
         r"Interface\FrameXML\GlobalStrings.lua",

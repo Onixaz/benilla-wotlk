@@ -919,10 +919,13 @@ fn install_extras(lua: &Lua) -> mlua::Result<()> {
     // difftime(t2[, t1]): both through the runtime's float-to-integer call into 32-bit times
     // (`0x8178b8`, `0x8178c7`), so NaN and anything past the 32-bit range are -2147483648; the
     // runtime's `difftime` (`0x88e87c`) answers 0 when either time is negative, else the 32-bit
-    // difference.
+    // difference. `t1` is read first (`0x8178b3`, then `0x8178c2`), so when both are bad the
+    // error names argument 2: `t2` comes in untyped, and is read after `t1`'s typed read.
     g.set(
         "difftime",
-        lua.create_function(|_, (t2, t1): (f64, Option<f64>)| {
+        lua.create_function(|lua, (t2, t1): (Value, Option<f64>)| {
+            use mlua::FromLua;
+            let t2 = f64::from_lua_arg(t2, 1, None, lua)?;
             let (t2, t1) = (
                 super::binding_abi::ftol(t2),
                 super::binding_abi::ftol(t1.unwrap_or(0.0)),

@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use benilla_assets::{LockRecover, WorldAssets};
 
 use super::{resolved, select, AnimDriver, Wielded, ITEM_CLASS_WEAPON};
-use crate::host::chr_classes::ChrClassTable;
+use crate::runtime::chr_classes::ChrClassTable;
 use benilla_session::net::ObjectStore;
 
 /// A unit's visual sheath state per arm while a draw/stow ceremony plays: each weapon moves at its
@@ -588,6 +588,7 @@ mod tests {
             ranged_sheath: 1,
             ranged_inv: 0x0f,     // INVTYPE_RANGED, the left arm
             materials: [1, 6, 2], // metal sword, plate shield, wood bow (real 5875 values)
+            sound_override: [None; 2],
             disarmed: false,
             disarm_offhand: false,
             disarm_ranged: false,

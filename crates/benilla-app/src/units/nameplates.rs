@@ -164,6 +164,27 @@ fn applies_images(
     })
 }
 
+/// Each spell row's three applied-aura types, which the image walk reads for aura 279
+/// (`0x72a087`-`0x72a0a9`); `None` for a spell with no row, or with no spell table.
+pub(crate) fn effect_auras(
+    spells: Option<&crate::frames::action::Spells>,
+) -> impl Fn(u32) -> Option<[u32; 3]> + Copy + '_ {
+    move |id| {
+        spells
+            .and_then(|s| s.catalog.get(id))
+            .map(|d| d.effect_apply_aura)
+    }
+}
+
+/// A guid's `T` in view off a system's query, through the object manager `index`: what the unit
+/// name and the by-guid name read of an object in view (`0x4d4db0`).
+pub(crate) fn held_by_guid<'a, 'w, 's, 'd, T: Component>(
+    index: Option<&'a benilla_session::net::GuidIndex>,
+    query: &'a Query<'w, 's, &'d T>,
+) -> impl Fn(u64) -> Option<&'a T> + Copy + use<'a, 'w, 's, 'd, T> {
+    move |guid| index?.0.get(&guid).and_then(|&e| query.get(e).ok())
+}
+
 /// What the unit name (`0x72a000`) reads for a unit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum UnitName<'a> {
@@ -207,6 +228,33 @@ pub(crate) fn resolve_unit_name<'s, 'a>(
     go_templates: Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
     net: &benilla_session::net::NetCommands,
 ) -> UnitName<'a> {
+    resolve_unit_name_with(
+        guid,
+        follow,
+        unit_store,
+        unit_auras,
+        effect_auras,
+        names,
+        || go_templates,
+        net,
+    )
+}
+
+/// [`resolve_unit_name`] with the gameobject cache read only by the leg that names an
+/// out-of-view caster by guid (`0x72a18a` -> `0x74d750`). Marked inline: before the split, each
+/// caller inlined its unit and aura lookups into this body.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn resolve_unit_name_with<'s, 'a>(
+    guid: u64,
+    follow: bool,
+    unit_store: impl Fn(u64) -> Option<&'s benilla_session::net::ObjectStore>,
+    unit_auras: impl Fn(u64) -> Option<&'s crate::units::unit_auras::UnitAuras>,
+    effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
+    names: &'a crate::units::names::NameCache,
+    go_templates: impl FnOnce() -> Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
+    net: &benilla_session::net::NetCommands,
+) -> UnitName<'a> {
     if follow {
         if let Some(caster) = unit_auras(guid).and_then(|a| first_image_caster(a, effect_auras)) {
             return follow_caster(caster, unit_store, names, go_templates, net);
@@ -216,7 +264,9 @@ pub(crate) fn resolve_unit_name<'s, 'a>(
 }
 
 /// The first of [`image_casters`], walked without collecting: the caster `0x72a000`'s follow
-/// reads (`0x72a043`-`0x72a0cc`).
+/// reads (`0x72a043`-`0x72a0cc`). Marked inline: each caller's own walk was inlined before they
+/// shared this one.
+#[inline]
 fn first_image_caster(
     auras: &crate::units::unit_auras::UnitAuras,
     effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
@@ -233,12 +283,12 @@ fn follow_caster<'s, 'a>(
     caster: u64,
     unit_store: impl Fn(u64) -> Option<&'s benilla_session::net::ObjectStore>,
     names: &'a crate::units::names::NameCache,
-    go_templates: Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
+    go_templates: impl FnOnce() -> Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
     net: &benilla_session::net::NetCommands,
 ) -> UnitName<'a> {
     match unit_store(caster).filter(|s| s.is_unit()) {
         Some(store) => UnitName::Own(names.resolve_unit(caster, Some(store), net)),
-        None => UnitName::ByGuid(OwnerName::by_guid(caster, names, go_templates, net)),
+        None => UnitName::ByGuid(OwnerName::by_guid(caster, names, go_templates(), net)),
     }
 }
 
@@ -254,33 +304,54 @@ pub(crate) fn named_by_unit_walk(guid: u64) -> bool {
 /// the name cache.
 pub(crate) fn world_unit_name(world: &World, guid: u64, follow: bool) -> UnitName<'_> {
     let index = world.get_resource::<benilla_session::net::GuidIndex>();
-    let spells = world.get_resource::<crate::windows::action::Spells>();
+    world_unit_name_by(world, guid, follow, |g| {
+        index.and_then(|i| i.0.get(&g)).copied()
+    })
+}
+
+/// [`world_unit_name`] of a unit its caller has already found in view: `unit` is `guid`'s object,
+/// and any other guid (an image's caster) is looked up through the object manager only when the
+/// walk reads it.
+pub(crate) fn world_unit_name_of(
+    world: &World,
+    unit: Entity,
+    guid: u64,
+    follow: bool,
+) -> UnitName<'_> {
+    world_unit_name_by(world, guid, follow, |g| {
+        if g == guid {
+            Some(unit)
+        } else {
+            world
+                .get_resource::<benilla_session::net::GuidIndex>()
+                .and_then(|i| i.0.get(&g))
+                .copied()
+        }
+    })
+}
+
+/// [`world_unit_name`] over `entity`, each guid's object in view.
+fn world_unit_name_by(
+    world: &World,
+    guid: u64,
+    follow: bool,
+    entity: impl Fn(u64) -> Option<Entity> + Copy,
+) -> UnitName<'_> {
+    let spells = world.get_resource::<crate::frames::action::Spells>();
     let Some((names, net)) = world
         .get_resource::<crate::units::names::NameCache>()
         .zip(world.get_resource::<benilla_session::net::NetCommands>())
     else {
         return UnitName::Own(None);
     };
-    resolve_unit_name(
+    resolve_unit_name_with(
         guid,
         follow,
-        |g| {
-            index
-                .and_then(|i| i.0.get(&g))
-                .and_then(|&e| world.get::<benilla_session::net::ObjectStore>(e))
-        },
-        |g| {
-            index
-                .and_then(|i| i.0.get(&g))
-                .and_then(|&e| world.get::<crate::units::unit_auras::UnitAuras>(e))
-        },
-        |id| {
-            spells
-                .and_then(|s| s.catalog.get(id))
-                .map(|d| d.effect_apply_aura)
-        },
+        |g| entity(g).and_then(|e| world.get::<benilla_session::net::ObjectStore>(e)),
+        |g| entity(g).and_then(|e| world.get::<crate::units::unit_auras::UnitAuras>(e)),
+        effect_auras(spells),
         names,
-        world.get_resource::<crate::game_world::go_templates::GameObjectTemplates>(),
+        || world.get_resource::<crate::game_world::go_templates::GameObjectTemplates>(),
         net,
     )
 }
@@ -288,19 +359,34 @@ pub(crate) fn world_unit_name(world: &World, guid: u64, follow: bool) -> UnitNam
 /// [`world_unit_name`]'s text, with the texts for a name it lacks off the world's VM; "" for
 /// those with no VM.
 pub(crate) fn world_unit_text(world: &World, guid: u64, follow: bool) -> String {
-    let script = world.get_non_send_resource::<benilla_ui::script::UiScript>();
-    world_unit_name(world, guid, follow).text(
-        || {
-            script
-                .map(benilla_ui::script::UiScript::unknown_being)
-                .unwrap_or_default()
-        },
-        || {
-            script
-                .map(benilla_ui::script::UiScript::unknown_object)
-                .unwrap_or_default()
-        },
-    )
+    match world.get_non_send_resource::<benilla_ui::script::UiScript>() {
+        Some(script) => world_unit_text_in(world, script, guid, follow),
+        None => world_unit_name(world, guid, follow).text(String::new, String::new),
+    }
+}
+
+/// [`world_unit_name`]'s text, with the texts for a name it lacks off `script`, the VM a Lua call
+/// runs in: the unit name's for a unit it cannot name (`0x72a24d`-`0x72a267`), the by-guid
+/// name's for an out-of-view caster it cannot name (`0x74d8ef`-`0x74d90b`).
+pub(crate) fn world_unit_text_in(
+    world: &World,
+    script: &benilla_ui::script::UiScript,
+    guid: u64,
+    follow: bool,
+) -> String {
+    world_unit_name(world, guid, follow).text(|| script.unknown_being(), || script.unknown_object())
+}
+
+/// [`world_unit_text_in`] of a unit its caller has already found in view ([`world_unit_name_of`]).
+pub(crate) fn world_unit_text_of(
+    world: &World,
+    script: &benilla_ui::script::UiScript,
+    unit: Entity,
+    guid: u64,
+    follow: bool,
+) -> String {
+    world_unit_name_of(world, unit, guid, follow)
+        .text(|| script.unknown_being(), || script.unknown_object())
 }
 
 /// Each named unit's [`image_casters`], re-walked only when its aura packets or the spell table
@@ -386,7 +472,7 @@ pub(crate) fn unit_owner_line<'s, 'n>(
     unit: &'s ObjectStore,
     held: impl Fn(u64) -> Option<&'s ObjectStore>,
     held_auras: impl Fn(u64) -> Option<&'s crate::units::unit_auras::UnitAuras>,
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
     summons: Option<&crate::spell::SummonSlots>,
     names: &'n NameCache,
     go_templates: Option<&'n crate::game_world::go_templates::GameObjectTemplates>,
@@ -408,11 +494,7 @@ pub(crate) fn unit_owner_line<'s, 'n>(
             line.owner,
             &held,
             &held_auras,
-            |spell| {
-                spells
-                    .and_then(|s| s.catalog.get(spell))
-                    .map(|d| d.effect_apply_aura)
-            },
+            effect_auras(spells),
             names,
             go_templates,
             net,
@@ -553,7 +635,7 @@ fn plate_name<'s, 'a>(
             UnitName::Own(names.resolve_unit(line_guid, line_store, net)),
             Some(line_guid),
         ),
-        Some(caster) => match follow_caster(caster, held, names, go_templates, net) {
+        Some(caster) => match follow_caster(caster, held, names, || go_templates, net) {
             own @ UnitName::Own(_) => (own, Some(caster)),
             by_guid @ UnitName::ByGuid(_) => (by_guid, None),
         },
@@ -642,7 +724,7 @@ fn unit_subname<'a>(
     if store.is_some_and(|s| s.0.unit_pet_number() != 0) {
         return None;
     }
-    crate::windows::unit::record_entry(guid, store)
+    crate::frames::unit::record_entry(guid, store)
         .and_then(|e| names.creature_subname(e))
         .filter(|s| !s.trim().is_empty())
 }
@@ -1071,7 +1153,7 @@ pub(crate) fn drive_nameplates(
     >,
     self_store: Query<(&Guid, &ObjectStore), With<SelfPlayer>>,
     // The optimistic AFK mirror, the own player's `<AFK>` override.
-    mirror: Res<crate::windows::chat::AfkMirror>,
+    mirror: Res<crate::frames::chat::AfkMirror>,
     // The show-gate inputs, one tuple param for Bevy's 16-param ceiling.
     gates: (
         Res<Selection>,
@@ -1080,29 +1162,29 @@ pub(crate) fn drive_nameplates(
         Res<crate::units::vplates::VPlates>,
         Res<crate::units::chat_bubble::BubblesActive>,
         // The group roster: the reaction's party rung and the highlight's party colours.
-        Res<crate::windows::party::GroupState>,
+        Res<crate::frames::party::GroupState>,
         // The friend list: the highlight's friend colour.
-        Res<crate::windows::social::SocialState>,
+        Res<crate::frames::social::SocialState>,
         // The active battlefield's arena test, which drops the highlight's PvP flag.
-        crate::windows::arena::ArenaInstance,
+        crate::frames::arena::ArenaInstance,
         // The UnitName* CVar mask.
         Res<NameConfig>,
         // The title rows and the VM the build reads its strings off.
-        crate::windows::honor::NameStrings,
+        crate::frames::honor::NameStrings,
         // A controller guid to its unit, for the player-controlled arm.
         Res<benilla_session::net::GuidIndex>,
         // The seats units ride, for the driver leg.
         Query<&crate::units::vehicle::Passenger>,
         // The auras and their spells' effect auras, for the aura-279 line source.
         Query<&crate::units::unit_auras::UnitAuras>,
-        Option<Res<crate::windows::action::Spells>>,
+        Option<Res<crate::frames::action::Spells>>,
         Local<ImageCasters>,
         // `SummonProperties.dbc`, the owner line's titles.
         Option<Res<crate::spell::SummonSlots>>,
     ),
     names: Res<NameCache>,
     // The guild cache, the a5 line's text; a miss sends `CMSG_GUILD_QUERY`.
-    guilds: Res<crate::windows::guild::GuildCache>,
+    guilds: Res<crate::frames::guild::GuildCache>,
     net_commands: Res<NetCommands>,
     factions: Option<Res<Factions>>,
     reputations: Res<Reputations>,
@@ -1295,14 +1377,9 @@ pub(crate) fn drive_nameplates(
             continue;
         }
         // Whose lines these are: the unit's own, or its aura-279 caster's when that is in view.
-        let effect_auras = |id: u32| {
-            spells
-                .as_deref()
-                .and_then(|s| s.catalog.get(id))
-                .map(|d| d.effect_apply_aura)
-        };
+        let effects = effect_auras(spells.as_deref());
         let casters: &[u64] = match auras.get(entity) {
-            Ok(a) => cached_casters(&mut image_cache, entity, a, spells.is_some(), effect_auras),
+            Ok(a) => cached_casters(&mut image_cache, entity, a, spells.is_some(), effects),
             Err(_) => &[],
         };
         let own_first = casters.first().copied();
@@ -1316,7 +1393,7 @@ pub(crate) fn drive_nameplates(
         let follow = name_follow(own_first, line.map(|u| u.0), |unit| {
             let a = auras.get(unit).ok()?;
             image_cache.1.insert(unit);
-            cached_casters(&mut image_cache, unit, a, spells.is_some(), effect_auras)
+            cached_casters(&mut image_cache, unit, a, spells.is_some(), effects)
                 .first()
                 .copied()
         });
@@ -1361,7 +1438,7 @@ pub(crate) fn drive_nameplates(
         let bracketed = match line_net.kind {
             EntityKind::Unit => unit_subname(&names, line_guid, line_store),
             EntityKind::Player if name_cfg.has(name_bit::PLAYER_GUILD) => line_store
-                .and_then(|s| crate::windows::guild::unit_guild_name(&s.0, &guilds, &net_commands)),
+                .and_then(|s| crate::frames::guild::unit_guild_name(&s.0, &guilds, &net_commands)),
             _ => None,
         };
         // A unit's owner line under the subname (`0x72d8af`).
@@ -1598,7 +1675,7 @@ pub(crate) struct NameplatesPlugin;
 struct NameAnchorTrace(bool);
 
 /// The rows' change callback (`0x7e60e0`): a `UnitName*` row sets or clears its bit.
-pub(crate) fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut names: ResMut<NameConfig>) {
+pub(crate) fn on_cvar(ev: On<crate::runtime::cvars::CvarChanged>, mut names: ResMut<NameConfig>) {
     let key = ev.key();
     let Some(&(_, bit)) = NAME_CVARS.iter().find(|(name, _)| *name == key.as_str()) else {
         return;
@@ -2127,6 +2204,104 @@ mod tests {
         assert!(!own.matches(by_guid(Some("Mirror Image"), None)));
     }
 
+    /// The unit name's walk (`0x72a087`-`0x72a0cc`): the first aura in slot order with an applied
+    /// aura-279 effect names its caster; an unapplied effect bit, another aura or a spell with no
+    /// record does not, and a spell with no record walks on.
+    #[test]
+    fn the_unit_names_caster_is_the_first_applied_279_in_slot_order() {
+        use crate::units::unit_auras::UnitAuras;
+        let effects = |id: u32| match id {
+            100 => Some([0, AURA_INITIALIZE_IMAGES, 0]),
+            101 => Some([AURA_INITIALIZE_IMAGES, 0, 0]),
+            200 => Some([AURA_INITIALIZE_IMAGES - 1, 0, 0]),
+            _ => None,
+        };
+        assert_eq!(
+            first_image_caster(&UnitAuras::of(7, &[(0, 100, 0x1)]), effects),
+            None
+        );
+        assert_eq!(
+            first_image_caster(&UnitAuras::of(7, &[(0, 200, 0x1)]), effects),
+            None
+        );
+        assert_eq!(
+            first_image_caster(&UnitAuras::of(9, &[(4, 100, 0x2)]), effects),
+            Some(9)
+        );
+        let ordered = UnitAuras::of_casters(&[(5, 101, 0x50), (2, 101, 0x20), (1, 300, 0x10)]);
+        assert_eq!(first_image_caster(&ordered, effects), Some(0x20));
+    }
+
+    /// The unit name off the world looks each unit up by guid (`0x4d4db0`, mask `0x08`): with
+    /// follow on (`0x72a00d`) an image in view is named as its applied aura-279 caster in view
+    /// (`0x72a16c`, follow off there: no realm), with follow off by its own name; an unnamed
+    /// unit reads the unit name's text (`0x72a267`).
+    #[test]
+    fn the_world_unit_name_follows_an_image_to_its_caster_by_guid() {
+        use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        const IMAGE_SPELL: u32 = 58836;
+        const IMAGE: u64 = 0x32;
+        const MAGE: u64 = 0x34;
+        const NAMELESS: u64 = 0x35;
+        let mut world = World::new();
+        world.init_resource::<benilla_session::net::GuidIndex>();
+        let mut names = crate::units::names::NameCache::default();
+        names.insert_player(MAGE, "Khadgar".into(), None);
+        names.set_player_realm(MAGE, "Dalaran".into());
+        names.insert_player(IMAGE, "Image".into(), None);
+        world.insert_resource(names);
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        world.insert_resource(benilla_session::net::NetCommands(tx));
+        world.insert_resource(crate::frames::action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [(
+                    IMAGE_SPELL,
+                    benilla_formats::SpellDisplay {
+                        effect_apply_aura: [AURA_INITIALIZE_IMAGES, 0, 0],
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            ..crate::frames::action::Spells::empty_for_tests()
+        });
+        let player = || {
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                FIELD_OBJECT_TYPE,
+                0x19,
+            )]))
+        };
+        let mage = world.spawn(player()).id();
+        let image = world
+            .spawn((
+                player(),
+                crate::units::unit_auras::UnitAuras::of(MAGE, &[(0, IMAGE_SPELL, 0x1)]),
+            ))
+            .id();
+        let nameless = world.spawn(player()).id();
+        {
+            let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
+            index.0.insert(MAGE, mage);
+            index.0.insert(IMAGE, image);
+            index.0.insert(NAMELESS, nameless);
+        }
+        let vm = benilla_ui::script::UiScript::new().expect("VM");
+        vm.run("UNKNOWNOBJECT = ''").unwrap();
+        assert_eq!(world_unit_text_in(&world, &vm, IMAGE, true), "Khadgar");
+        assert_eq!(world_unit_text_in(&world, &vm, IMAGE, false), "Image");
+        assert_eq!(world_unit_text_in(&world, &vm, MAGE, true), "Khadgar");
+        assert_eq!(
+            world_unit_text_in(&world, &vm, NAMELESS, true),
+            "Unknown Being"
+        );
+        // The found-unit form names the same.
+        assert_eq!(
+            world_unit_text_of(&world, &vm, image, IMAGE, true),
+            "Khadgar"
+        );
+    }
+
     /// The plate's caster cache walks a unit's auras again only when its aura packets or the
     /// spell table move, and [`first_image_caster`] reads the walk's first without collecting.
     #[test]
@@ -2149,6 +2324,70 @@ mod tests {
         );
         // The spell table moved: walked again.
         assert!(cached_casters(&mut cache, unit, &auras, false, |_| None).is_empty());
+    }
+
+    /// The plate build's caster read (`0x72a087`-`0x72a0a9`) takes each spell row's three
+    /// applied-aura types off the spell table: a row whose applied effect is aura 279 names its
+    /// caster, an unapplied one or another aura does not, a spell with no row walks on, and with
+    /// no spell table no plate follows.
+    #[test]
+    fn the_plates_caster_read_takes_the_spell_tables_applied_auras() {
+        use crate::units::unit_auras::UnitAuras;
+        const IMAGES: u32 = 58836;
+        const IMAGES_IN_1: u32 = 58837;
+        const OTHER: u32 = 100;
+        const NO_ROW: u32 = 7;
+        fn walk(
+            auras: &UnitAuras,
+            loaded: bool,
+            effects: impl Fn(u32) -> Option<[u32; 3]>,
+        ) -> Vec<u64> {
+            let mut cache = ImageCasters::default();
+            let unit = Entity::from_raw_u32(7).unwrap();
+            cached_casters(&mut cache, unit, auras, loaded, effects).to_vec()
+        }
+        let display = |effect_apply_aura| benilla_formats::SpellDisplay {
+            effect_apply_aura,
+            ..Default::default()
+        };
+        let spells = crate::frames::action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [
+                    (IMAGES, display([AURA_INITIALIZE_IMAGES, 0, 0])),
+                    (IMAGES_IN_1, display([0, AURA_INITIALIZE_IMAGES, 0])),
+                    (OTHER, display([AURA_INITIALIZE_IMAGES - 1, 0, 0])),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            ..crate::frames::action::Spells::empty_for_tests()
+        };
+        let effects = effect_auras(Some(&spells));
+        assert_eq!(effects(IMAGES_IN_1), Some([0, AURA_INITIALIZE_IMAGES, 0]));
+        assert_eq!(effects(OTHER), Some([AURA_INITIALIZE_IMAGES - 1, 0, 0]));
+        assert_eq!(effects(NO_ROW), None);
+        assert_eq!(effect_auras(None)(IMAGES), None);
+        // Effect 0 applied (flags 1) on each: a spell with no row and another aura walk on.
+        let applied =
+            UnitAuras::of_casters(&[(0, NO_ROW, 0x10), (1, OTHER, 0x11), (2, IMAGES, 0x20)]);
+        assert_eq!(walk(&applied, true, effects), [0x20]);
+        // The 279 in effect 1 counts only with effect 1 applied (flag 0x2).
+        assert!(walk(
+            &UnitAuras::of(0x21, &[(0, IMAGES_IN_1, 0x1)]),
+            true,
+            effects
+        )
+        .is_empty());
+        assert_eq!(
+            walk(
+                &UnitAuras::of(0x21, &[(0, IMAGES_IN_1, 0x2)]),
+                true,
+                effects
+            ),
+            [0x21]
+        );
+        // No spell table: no plate follows.
+        assert!(walk(&applied, false, effect_auras(None)).is_empty());
     }
 
     /// The held side under VM `session`, with one row.

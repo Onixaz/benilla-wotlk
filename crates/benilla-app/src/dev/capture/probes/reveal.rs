@@ -46,7 +46,7 @@ fn drive_reveal_audit(
     mut audit: ResMut<RevealAudit>,
     progress: Res<WorldLoadProgress>,
     gx: Option<Res<StaticGxHandle>>,
-    screen: Res<crate::glue::loading_screen::LoadingScreen>,
+    screen: Res<crate::ui_host::loading_screen::LoadingScreen>,
     player: Option<Res<crate::player::Player>>,
     census: WorldCensus,
     cam: Query<&GlobalTransform, With<benilla_world::view::WorldCamera>>,

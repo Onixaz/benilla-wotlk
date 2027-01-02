@@ -1334,7 +1334,6 @@ pub(super) fn simulate_particles(
                     raster_bias: 0,
                     raster_slope: 0.0,
                     cam_relative: false,
-                    no_depth_test: false,
                     main_entity: entity,
                     light: light_override.map(|l| l.0.clone()),
                     // A UI model tile's pane cell (`set_clip`); `None` in the world.
@@ -1361,7 +1360,6 @@ pub(super) fn simulate_particles(
                         raster_bias: 0,
                         raster_slope: 0.0,
                         cam_relative: false,
-                        no_depth_test: false,
                         main_entity: entity,
                         light: light_override.map(|l| l.0.clone()),
                         // The parent's cell and clip.

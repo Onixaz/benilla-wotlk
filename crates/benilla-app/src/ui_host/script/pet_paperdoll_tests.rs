@@ -111,7 +111,7 @@ fn open_pet_page(s: &mut UiScript) {
 }
 
 fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    crate::host::local_state::test_env::ENV_LOCK
+    crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

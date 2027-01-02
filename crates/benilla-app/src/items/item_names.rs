@@ -23,7 +23,7 @@ pub(crate) struct ItemNames {
 }
 
 /// `itemnamecache.wdb`.
-impl crate::host::wdb::Persisted for ItemNames {
+impl crate::runtime::wdb::Persisted for ItemNames {
     fn drop_persisted(&mut self) {
         self.names.clear();
     }
@@ -72,7 +72,7 @@ fn on_item_name(
 }
 
 pub(crate) fn register(app: &mut App) {
-    crate::host::query_cache::register::<ItemNames>(app);
+    crate::runtime::query_cache::register::<ItemNames>(app);
     app.init_resource::<ItemNames>()
         .net_handler(SessionEventKind::ItemName, on_item_name);
 }

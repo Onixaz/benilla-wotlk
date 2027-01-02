@@ -11,6 +11,9 @@ use benilla_ui::script::{
     UnitBase, UnitCast, UnitGuids, WorldMapPlayer, WorldMapPoiView, WorldMapPoint,
 };
 
+/// The client's Lua functions, for a test's world no plugin seated them in.
+pub(crate) const CLIENT_API: super::safe_world::LuaApi = crate::frames::lua_api::API;
+
 /// The death answers a test sets.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct DeathUiState {
@@ -79,7 +82,7 @@ struct SpellAnswers {
     /// The units' held casts and channels, by `(guid, channel)`.
     unit_casts: std::collections::HashMap<(u64, bool), UnitCast>,
     /// `SpellStopCasting`'s test.
-    stoppable: bool,
+    stoppable: Option<benilla_ui::script::StopStep>,
 }
 
 /// The world map's live answers a test sets, as the map's verbs read them at the call.
@@ -465,7 +468,7 @@ pub(crate) trait SpellAnswersExt {
     fn set_spell_targeting(&mut self, active: bool);
     /// A unit's held cast, or with `channel` its channel; `None` clears it.
     fn set_unit_cast(&mut self, guid: u64, channel: bool, cast: Option<UnitCast>);
-    /// `SpellStopCasting`'s test: an auto-repeat or an in-flight cast to stop.
+    /// `SpellStopCasting`'s test: an in-flight cast to stop.
     fn set_casting(&mut self, casting: bool);
 }
 
@@ -485,7 +488,8 @@ impl SpellAnswersExt for UiScript {
     }
 
     fn set_casting(&mut self, casting: bool) {
-        SPELL.with(|s| s.borrow_mut().stoppable = casting);
+        let step = casting.then_some(benilla_ui::script::StopStep::Cast);
+        SPELL.with(|s| s.borrow_mut().stoppable = step);
     }
 
     fn set_spell_targeting(&mut self, active: bool) {
@@ -922,7 +926,7 @@ impl LiveState for View {
         SPELL.with(|s| s.borrow().unit_casts.get(&(guid, channel)).cloned())
     }
 
-    fn has_stoppable_cast(&self) -> bool {
+    fn stop_casting_step(&self) -> Option<benilla_ui::script::StopStep> {
         SPELL.with(|s| s.borrow().stoppable)
     }
 

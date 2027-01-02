@@ -592,7 +592,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetTextColor",
         lua.create_function(|lua, (this, mut rest): (Table, MultiValue)| {
             let elem = take_element(&mut rest);
-            let c = rgba(lua, &rest)?;
+            let c = rgba(lua, &rest);
             edit_font(lua, &this, elem, |ef| {
                 ef.color = Some(c);
                 ef.explicit.color = true;
@@ -617,7 +617,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetShadowColor",
         lua.create_function(|lua, (this, mut rest): (Table, MultiValue)| {
             let elem = take_element(&mut rest);
-            let c = rgba(lua, &rest)?;
+            let c = rgba(lua, &rest);
             edit_font(lua, &this, elem, |ef| {
                 let offset = ef.shadow.map_or([0.0, 0.0], |s| s.offset);
                 ef.shadow = Some(FontShadow { offset, color: c });
@@ -811,17 +811,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// `(r, g, b [, a])` after the element argument, as the shared colour setters take it: r, g and b
-/// required, alpha 1 unless a number.
-fn rgba(lua: &Lua, rest: &MultiValue) -> mlua::Result<[f32; 4]> {
-    let r = f32::from_lua(nth_arg(rest, 0), lua)?;
-    let g = f32::from_lua(nth_arg(rest, 1), lua)?;
-    let b = f32::from_lua(nth_arg(rest, 2), lua)?;
-    let a = match nth_arg(rest, 3) {
-        v @ (Value::Number(_) | Value::Integer(_)) => f32::from_lua(v, lua)?,
-        _ => 1.0,
-    };
-    Ok([r, g, b, a])
+/// `(r, g, b [, a])` after the element argument, which the binding removes (`0x9748f0`) before the
+/// frames' colour read (`0x4a3c50`, `0x4a3d40`: `0x960420` from argument 2): r, g and b a bare
+/// `lua_tonumber`, so nil reads 0 and nothing raises, each clamped; alpha 1 unless a number.
+fn rgba(lua: &Lua, rest: &MultiValue) -> [f32; 4] {
+    crate::script::binding_abi::colour_rgba(
+        lua,
+        &nth_arg(rest, 0),
+        &nth_arg(rest, 1),
+        &nth_arg(rest, 2),
+        &nth_arg(rest, 3),
+    )
 }
 
 /// The per-frame [`SimpleHtmlState`] store `Model` holds.

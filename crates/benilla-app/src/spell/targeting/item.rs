@@ -8,6 +8,9 @@ use benilla_session::net::SelfPlayer;
 
 use super::TargetingWants;
 
+/// Item class Trade Goods, the class of the vellums (`0x52118a`).
+const ITEM_CLASS_TRADE_GOODS: u32 = 7;
+
 /// The item guid a confirm popup stands over, written by both confirm exits. The reference never
 /// clears it, since the target bind re-tests the word before binding; here every reader goes
 /// through [`SpellTargeting::pending_for`], so a stale guid is inert.
@@ -76,7 +79,8 @@ pub(crate) enum ItemBind {
 ///
 /// 1. The equip gate: with a nonzero `EquippedItemSubClassMask` the class must match and the
 ///    subclass bit be set; with a nonzero `EquippedItemInventoryTypeMask` the InventoryType bit
-///    must be set. A miss is [`ItemBind::Refuse`], "Invalid target", no packet.
+///    must be set. A miss is [`ItemBind::Refuse`], "Invalid target", no packet. The vellum the
+///    effect's `EffectMiscValueB` names passes both.
 /// 2. The bind confirm: the new enchant's row binds, the item is not
 ///    [`ClickedItem::already_bound`], the confirmed flag is clear and the InventoryType is nonzero.
 /// 3. The replace confirm: the slot is PERM for 53 and TEMP for 54, and both it and the new
@@ -95,7 +99,12 @@ pub(crate) fn item_bind_verdict(
     if !perm && def.effects[0] != benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY {
         return ItemBind::Bind;
     }
-    if def.equipped_item_subclass_mask != 0 {
+    // A nonzero `EffectMiscValueB` is the subclass of the class 7 item, a vellum, that passes both
+    // gates below (`0x52117d`-`0x5211b2`, `ItemSubClass.dbc` through `0x681090`).
+    let vellum = def.effect_misc_value_b[0] != 0
+        && item.class == ITEM_CLASS_TRADE_GOODS
+        && i64::from(item.subclass) == i64::from(def.effect_misc_value_b[0]);
+    if !vellum && def.equipped_item_subclass_mask != 0 {
         let class_ok = i64::from(item.class) == i64::from(def.equipped_item_class);
         let sub_ok =
             item.subclass < 32 && def.equipped_item_subclass_mask & (1u32 << item.subclass) != 0;
@@ -103,7 +112,8 @@ pub(crate) fn item_bind_verdict(
             return ItemBind::Refuse(crate::spell::cast_target::ERR_INVALID_TARGET);
         }
     }
-    if def.equipped_item_inventory_type_mask != 0
+    if !vellum
+        && def.equipped_item_inventory_type_mask != 0
         && !(item.inventory_type < 32
             && def.equipped_item_inventory_type_mask & (1u32 << item.inventory_type) != 0)
     {
@@ -188,7 +198,7 @@ fn pick_guid(
     let guid = self_q
         .iter()
         .next()
-        .and_then(|store| crate::windows::items::slot_guid(&store.0, bag, slot0, &objects));
+        .and_then(|store| crate::frames::items::slot_guid(&store.0, bag, slot0, &objects));
     if guid.is_none() {
         debug!("ui_action: item pick on an empty slot (bag {bag} slot {slot}) — mode kept");
     }
@@ -199,13 +209,13 @@ fn pick_guid(
 fn item_leg(
     In(leg): In<PickLeg>,
     mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
-    refunds: Option<NonSend<crate::windows::socket::RefundRecords>>,
+    refunds: Option<NonSend<crate::frames::socket::RefundRecords>>,
     self_q: Query<&benilla_session::net::ObjectStore, With<SelfPlayer>>,
     enchants: Option<Res<crate::items::Enchants>>,
     mut parked: ResMut<EnchantConfirmItem>,
     windows: (
         Res<benilla_session::net::PlayedClock>,
-        Option<Res<crate::windows::trade::TradeSession>>,
+        Option<Res<crate::frames::trade::TradeSession>>,
     ),
     mut ladder: crate::spell::CastLadder,
 ) {
@@ -313,9 +323,10 @@ fn item_leg(
                         .as_deref()
                         .is_some_and(|r| r.open(item_guid, played_now)),
                     bound_tradeable: fields.is_some_and(|f| {
-                        crate::windows::socket::bound_tradeable(
+                        crate::frames::socket::bound_tradeable(
                             f,
                             self_q.iter().next().and_then(|s| s.0.object_guid()),
+                            entry.and_then(|e| ladder.items.template_cached(e)),
                             cat,
                             played_now,
                         )
@@ -336,7 +347,7 @@ fn item_leg(
                             spell_id,
                             commit,
                             None,
-                            crate::windows::action::CastFail::local(spell_id, reason),
+                            crate::frames::action::CastFail::local(spell_id, reason),
                         );
                     }
                     ItemBind::ConfirmBind => {
@@ -647,5 +658,76 @@ mod tests {
             item_bind_verdict(&bracer_only, &enchanted, binder, false),
             ItemBind::Refuse(crate::spell::cast_target::ERR_INVALID_TARGET)
         );
+    }
+
+    /// `EffectMiscValueB` names the vellum's subclass (`0x52117d`-`0x5211b2`).
+    #[test]
+    fn an_enchant_takes_the_vellum_its_effect_names() {
+        use benilla_formats::SpellDisplay;
+        // The shapes of 7418 (a bracer enchant) and a weapon enchant.
+        let armor = SpellDisplay {
+            effects: [benilla_formats::SPELL_EFFECT_ENCHANT_ITEM, 0, 0],
+            effect_misc_value_b: [14, 0, 0],
+            equipped_item_class: 4,
+            equipped_item_subclass_mask: 0x1f,
+            equipped_item_inventory_type_mask: 1 << 9,
+            ..Default::default()
+        };
+        let weapon = SpellDisplay {
+            effects: armor.effects,
+            effect_misc_value_b: [15, 0, 0],
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 0xa5f3,
+            ..Default::default()
+        };
+        let verdict = |def: &SpellDisplay, class, subclass| {
+            let item = ClickedItem {
+                class,
+                subclass,
+                ..Default::default()
+            };
+            item_bind_verdict(def, &item, None, false)
+        };
+        let refused = ItemBind::Refuse(crate::spell::cast_target::ERR_INVALID_TARGET);
+        assert_eq!(verdict(&armor, 7, 14), ItemBind::Bind, "Armor Vellum");
+        assert_eq!(verdict(&weapon, 7, 15), ItemBind::Bind, "Weapon Vellum");
+        assert_eq!(verdict(&armor, 7, 15), refused, "the other kind");
+        assert_eq!(verdict(&weapon, 7, 14), refused, "the other kind");
+        // An unrelated trade good (cloth).
+        assert_eq!(verdict(&armor, 7, 5), refused);
+        assert_eq!(verdict(&weapon, 7, 5), refused);
+        // The subclass alone is not a vellum: the class is tested too (`0x5211ae`).
+        assert_eq!(verdict(&armor, 0, 14), refused);
+    }
+
+    #[test]
+    fn the_shipped_bracer_enchant_takes_the_shipped_armor_vellum() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let spells = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        let items = benilla_formats::load_item_dbc(&mut chain).expect("Item.dbc");
+        // Enchant Bracer - Minor Health.
+        let def = spells.get(7418).expect("spell 7418");
+        let verdict = |entry: u32| {
+            let row = &items[&entry];
+            let item = ClickedItem {
+                class: row.class.into(),
+                subclass: row.subclass.into(),
+                inventory_type: row.inventory_type.into(),
+                ..Default::default()
+            };
+            item_bind_verdict(def, &item, None, false)
+        };
+        // The three Armor Vellums, then the three Weapon Vellums.
+        for entry in [37602, 38682, 43145] {
+            assert_eq!(verdict(entry), ItemBind::Bind, "item {entry}");
+        }
+        for entry in [39349, 39350, 43146] {
+            assert_eq!(
+                verdict(entry),
+                ItemBind::Refuse(crate::spell::cast_target::ERR_INVALID_TARGET),
+                "item {entry}"
+            );
+        }
     }
 }

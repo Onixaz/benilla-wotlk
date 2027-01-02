@@ -163,8 +163,8 @@ impl RigSpec {
                 format!(
                     "{} {} {}",
                     if g == 1 { "female" } else { "male" },
-                    crate::windows::unit::race_names(r).map_or("?", |(d, _)| d),
-                    crate::windows::unit::class_names(c).map_or("?", |(d, _)| d),
+                    crate::runtime::locale_names::race_names(r).map_or("?", |(d, _)| d),
+                    crate::runtime::locale_names::class_names(c).map_or("?", |(d, _)| d),
                 )
             });
         let mut extras = Vec::new();
@@ -251,7 +251,7 @@ fn drive_rig(
                 .get_resource::<crate::units::entities::CharCreate>()
                 .and_then(|c| c.0.race_file(race).map(str::to_owned)),
             world
-                .get_resource::<crate::host::chr_classes::ChrClassTable>()
+                .get_resource::<crate::runtime::chr_classes::ChrClassTable>()
                 .and_then(|c| c.0.file(u32::from(class)).map(str::to_owned)),
         )
     });
@@ -293,7 +293,8 @@ fn rig_step(
                 return; // the stock select screen is not up and idle yet
             };
             let names = super::glue_press::roster(s);
-            let Some(want) = rig_char_name(&rig.spec).or_else(crate::run_mode::fast_path_character)
+            let Some(want) =
+                rig_char_name(&rig.spec).or_else(crate::runtime::run_mode::fast_path_character)
             else {
                 error!("rig: no body asked for and no WOW_CHAR — nothing rigged");
                 rig.phase = RigPhase::Done;
@@ -378,7 +379,7 @@ fn rig_step(
                 return;
             };
             let names = super::glue_press::roster(s);
-            match crate::run_mode::rig_suffix()
+            match crate::runtime::run_mode::rig_suffix()
                 .and_then(|word| evictable(&names, rig_char_name(&rig.spec).as_deref(), &word))
             {
                 Some((row, name)) => {
@@ -537,7 +538,7 @@ fn parse_point(at: &str) -> Option<(i32, f32, f32, f32, Option<f32>)> {
 
 fn rig_char_name(spec: &RigSpec) -> Option<String> {
     let (race, class, gender) = spec.body?;
-    let word = crate::run_mode::rig_suffix()?;
+    let word = crate::runtime::run_mode::rig_suffix()?;
     let name = format!(
         "{}{}{word}{}",
         race_code(race)?,

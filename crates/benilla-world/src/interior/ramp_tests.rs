@@ -161,7 +161,7 @@ fn frame(app: &mut App, dt: Duration) {
     app.update();
 }
 
-/// The words a body's probe, emitters and trail hold, which must be one set.
+/// The words a body's probe, emitters and string hold, which must be one set.
 fn held(app: &App, body: Entity) -> NodeWords {
     let world = app.world();
     let slot = world.get::<PropProbeSlot>(body).expect("lit from a slot").0;
@@ -178,8 +178,8 @@ fn held(app: &App, body: Entity) -> NodeWords {
     );
     assert_eq!(
         *world.get::<NodeAmbient>(body).unwrap(),
-        folded.trail(),
-        "the trail"
+        folded.ambient_word(),
+        "the string"
     );
     folded
 }
@@ -322,10 +322,10 @@ fn a_mount_takes_its_riders_words() {
 }
 
 /// The draw commits one light for all a node lights (`0x7c19c9`, `0x7c19d8`): outdoors too a unit's
-/// emitters and weapon trail take the character ambient, and what stands in a shadow gives its
+/// emitters and bowstring take the character ambient, and what stands in a shadow gives its
 /// emitters the dimmed sun. Where that is the scene's own light they take the scene's.
 #[test]
-fn emitters_and_trails_take_the_nodes_light_outdoors() {
+fn emitters_and_strings_take_the_nodes_light_outdoors() {
     for (unit, shadow) in [(true, false), (false, false), (true, true), (false, true)] {
         let what = format!("unit {unit}, shadow {shadow}");
         let mut app = world_with_room(None);
@@ -340,14 +340,14 @@ fn emitters_and_trails_take_the_nodes_light_outdoors() {
         let k = if unit { 1.25 } else { 1.0 };
         let world = app.world();
         let light = world.get::<ParticleLight>(body).map(|l| l.0);
-        let trail = world.get::<NodeAmbient>(body).map(|a| a.0);
+        let string = world.get::<NodeAmbient>(body).map(|a| a.0);
         if !unit && !shadow {
-            assert_eq!((light, trail), (None, None), "{what}");
+            assert_eq!((light, string), (None, None), "{what}");
             continue;
         }
         // The sun stands straight above.
         for (c, (sky, day)) in [(0.2, 0.8), (0.7, 0.6), (0.2, 0.4)].into_iter().enumerate() {
-            assert_near(trail.unwrap()[c], sky * k, &what);
+            assert_near(string.unwrap()[c], sky * k, &what);
             assert_near(light.unwrap()[c], sky * k + day * sun, &what);
         }
 

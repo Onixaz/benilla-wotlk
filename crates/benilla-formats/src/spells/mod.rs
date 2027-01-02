@@ -255,9 +255,8 @@ const ATTR_EX3_NO_CASTING_BAR_TEXT: u32 = 0x4;
 const ATTR_EX_CHANNEL_BAR_OWN_NAME: u32 = 0x2000_0000;
 /// `SPELL_ATTR_RANGED`: the spell uses the ranged slot.
 const ATTR_RANGED: u32 = 0x2;
-/// `Attributes` bit 9: target the equipped main hand. vmangos leaves it unnamed
-/// (`SPELL_ATTR_UNK9`): the server only sees the resolved item guid.
-const ATTR_TARGET_MAIN_HAND_ITEM: u32 = 0x200;
+/// `Attributes` bit 9: the cast picks a worn weapon itself (`0x80c95a`); vmangos leaves it unnamed (`SPELL_ATTR_UNK9`).
+const ATTR_TARGETS_EQUIPPED_ITEM: u32 = 0x200;
 /// `SPELL_ATTR_EX2_AUTO_REPEAT`: Auto Shot and wand Shoot.
 const ATTR_EX2_AUTO_REPEAT: u32 = 0x20;
 /// `SPELL_ATTR_EX2_ALLOW_DEAD_TARGET` (vmangos `SpellDefines.h:868`): the bind's dead-unit gate

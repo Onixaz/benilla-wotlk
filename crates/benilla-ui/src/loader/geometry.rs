@@ -37,11 +37,17 @@ impl Loader<'_> {
                     .push(format!("{dbg}: Unknown frame strata: {strata}"));
             }
         }
-        if let Some(level) = el.attr("frameLevel") {
-            if let Ok(n) = level.parse::<i64>() {
+        // `frameLevel` (`0x4935b4`): above 0 sets the level; 0 or below, " 3" and "x" among them,
+        // warns and sets nothing (`0x4935be`, text `0x9ebb28`).
+        if let (Some(n), Some(level)) = (super::int_attr(el, "frameLevel"), el.attr("frameLevel")) {
+            if n <= 0 {
+                self.report
+                    .warnings
+                    .push(format!("{dbg}: Unknown frame level: {level}"));
+            } else {
                 match crate::script::taint::gate(self.lua(), wrapper) {
                     Ok(true) => {
-                        let lvl = n.clamp(0, i64::from(u16::MAX)) as u16;
+                        let lvl = n.min(i64::from(u16::MAX)) as u16;
                         self.model().arena.set_frame_level(h, lvl, true);
                     }
                     Ok(false) => {}
@@ -103,8 +109,9 @@ impl Loader<'_> {
                 );
             }
         }
-        if let Some(id) = el.attr("id") {
-            if let Ok(n) = id.parse::<i64>() {
+        // `id` (`0x49039e`): a negative one is skipped (`0x4903a5`).
+        if let Some(n) = super::int_attr(el, "id") {
+            if n >= 0 {
                 match crate::script::taint::gate(self.lua(), wrapper) {
                     Ok(true) => {
                         if let Some(f) = self.model().arena.frame_mut(h) {

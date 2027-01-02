@@ -311,7 +311,7 @@ pub(crate) fn level_watch(world: &mut World, guid: u64) {
     };
     let (Some(reputations), Some(group), Some(names)) = (
         world.get_resource::<Reputations>(),
-        world.get_resource::<crate::windows::party::GroupState>(),
+        world.get_resource::<crate::frames::party::GroupState>(),
         world.get_resource::<NameCache>(),
     ) else {
         return;
@@ -369,7 +369,7 @@ pub(crate) fn colour_watch(world: &mut World, guid: u64) {
     };
     let (Some(reputations), Some(group), Some(mode)) = (
         world.get_resource::<Reputations>(),
-        world.get_resource::<crate::windows::party::GroupState>(),
+        world.get_resource::<crate::frames::party::GroupState>(),
         world.get_resource::<VPlateMode>(),
     ) else {
         return;
@@ -473,7 +473,7 @@ pub(crate) fn text_px(h: f32, basis: f32) -> f32 {
 /// Re-read the two CVars whenever the registry moved; read rather than observed, so the silent
 /// per-character drop at logout (`0x767350`) turns them off too.
 pub(crate) fn read_plate_cvars(
-    cvars: Option<Res<crate::host::cvars::Cvars>>,
+    cvars: Option<Res<crate::runtime::cvars::Cvars>>,
     mut mode: ResMut<VPlateMode>,
 ) {
     let Some(cvars) = cvars.filter(DetectChanges::is_changed) else {
@@ -555,9 +555,9 @@ pub(crate) struct PlateWorld<'w, 's> {
 /// and the spell rows. The bars themselves are the widget layer's, each kept on its plate.
 #[derive(SystemParam)]
 pub(crate) struct PlateCasts<'w> {
-    units: Option<Res<'w, crate::windows::cast::UnitCasts>>,
-    schools: Option<Res<'w, crate::windows::cast::InterruptSchools>>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    units: Option<Res<'w, crate::frames::cast::UnitCasts>>,
+    schools: Option<Res<'w, crate::frames::cast::InterruptSchools>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
 }
 
 impl PlateCasts<'_> {
@@ -597,10 +597,10 @@ pub(crate) struct PlateDrive<'w, 's> {
     ),
     // Claim bucket 0, the plates', rebuilt every frame; combat text owns bucket 1.
     bucket: Local<'s, crate::ui_host::smart_rect::SmartBucket>,
-    group: Res<'w, crate::windows::party::GroupState>,
+    group: Res<'w, crate::frames::party::GroupState>,
     casts: PlateCasts<'w>,
     // The held threat lists, for the flash; absent in a run without the threat plugin.
-    threat: Option<Res<'w, crate::windows::threat::Threat>>,
+    threat: Option<Res<'w, crate::frames::threat::Threat>>,
     // Last frame's view-projection matrix (`0x4fa5f0` sets `[worldFrame+0xb10] & 0x2`, which
     // `0x4f8ea0` reads at `0x4f909e` -> `0x715380`) and each held plate's stored screen position
     // and depth (`[plate+0x2e0..0x2e8]`, `0x725792`-`0x725827`).
@@ -652,7 +652,7 @@ pub(crate) fn drive_vplates(
     // `0x52d410`, `0x52d6e0` for party changes) call `0x71f8f0` -> `0x98ee30`; arm the colours
     // flag when `Reputations` or `GroupState` changed this frame.
     let reaction_sources_changed = world.is_resource_changed::<Reputations>()
-        || world.is_resource_changed::<crate::windows::party::GroupState>();
+        || world.is_resource_changed::<crate::frames::party::GroupState>();
     if let Some(script) = script.as_mut() {
         script.set_nameplate_overlap(allow_overlap);
         if last_class_colours.is_some_and(|was| was != class_colours) || reaction_sources_changed {
@@ -863,7 +863,7 @@ fn gate_plates(
             is_player,
         );
         let member_or_pet =
-            crate::windows::focus::group_member_or_pet(&group, Some(self_guid.0), guid.0, |m| {
+            crate::frames::focus::group_member_or_pet(&group, Some(self_guid.0), guid.0, |m| {
                 if m == self_guid.0 {
                     self_store.map(|s| &s.0)
                 } else {
@@ -1287,24 +1287,24 @@ mod tests {
         world.insert_resource(NetCommands(tx));
         world.init_resource::<NameCache>();
         world.init_resource::<Reputations>();
-        world.init_resource::<crate::windows::party::GroupState>();
-        world.init_resource::<crate::windows::guild::GuildCache>();
-        let mut casts = crate::windows::cast::UnitCasts::default();
+        world.init_resource::<crate::frames::party::GroupState>();
+        world.init_resource::<crate::frames::guild::GuildCache>();
+        let mut casts = crate::frames::cast::UnitCasts::default();
         casts.run_for_test(NEW, 133, 1);
         world.insert_resource(casts);
-        world.insert_resource(crate::windows::action::Spells {
+        world.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [(133, benilla_formats::SpellDisplay::default())]
                     .into_iter()
                     .collect(),
             ),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         world.insert_resource(Selection {
             guid: Some(NEW),
             ..Default::default()
         });
-        crate::windows::unit::target_set_tail(&mut world);
+        crate::frames::unit::target_set_tail(&mut world);
         let script = world.non_send_resource::<UiScript>().share();
         assert_eq!(
             script
@@ -1315,7 +1315,7 @@ mod tests {
         // The clear (`0x524c30` -> `0x5241b0`) stops the target's plate ahead of its event.
         script.run("Seen = {}").unwrap();
         *world.resource_mut::<Selection>() = Selection::default();
-        crate::windows::unit::target_set_tail(&mut world);
+        crate::frames::unit::target_set_tail(&mut world);
         let script = world.non_send_resource::<UiScript>();
         assert_eq!(
             script
@@ -1379,20 +1379,19 @@ mod tests {
         assert_eq!(text_px(NAME_H, 10_000.0), 32.0, "atlas-cell cap, raw law");
     }
 
-    /// An app with the registry, the apply of the calls made where no `World` was lent, the
-    /// engine writes' flush and a bare VM, which the first update's lend seeds.
+    /// An app with the registry, the apply of the calls made where no `World` was lent
+    /// and a bare VM, which the first update's lend seeds.
     fn cvar_app() -> App {
         let mut app = App::new();
         app.add_systems(
             Update,
             (
-                crate::ui_host::script_calls::apply_recorded_calls,
-                crate::host::cvars::fire_cvar_changes,
+                crate::frames::lua_api::calls::apply_recorded_calls,
                 read_plate_cvars,
             )
                 .chain(),
         )
-        .init_resource::<crate::host::cvars::Cvars>()
+        .init_resource::<crate::runtime::cvars::Cvars>()
         .init_resource::<VPlateMode>()
         .insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
         app.update();
@@ -1405,7 +1404,7 @@ mod tests {
     }
 
     fn cvars(app: &App) -> (Option<bool>, Option<bool>) {
-        let c = app.world().resource::<crate::host::cvars::Cvars>();
+        let c = app.world().resource::<crate::runtime::cvars::Cvars>();
         (
             c.flag("nameplateShowEnemies"),
             c.flag("nameplateShowFriends"),
@@ -1434,7 +1433,7 @@ mod tests {
         );
         assert_eq!(mode(&app), (false, true), "each CVar its own category");
         run(&mut app, "SetCVar('nameplateShowEnemies', 1)");
-        crate::host::cvars::drop_character_cvars(app.world_mut());
+        crate::runtime::cvars::drop_character_cvars(app.world_mut());
         app.update();
         assert_eq!(
             mode(&app),

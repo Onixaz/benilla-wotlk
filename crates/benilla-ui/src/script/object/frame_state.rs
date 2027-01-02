@@ -1,6 +1,6 @@
 //! Frame methods: visibility, hierarchy, strata, level, scale, alpha, backdrop and input flags.
 
-use crate::script::binding_abi::NumArg;
+use crate::script::binding_abi::{number_of, NumArg};
 use mlua::{Lua, MultiValue, Table, Value};
 
 use crate::script::region_map::{set_shared, Side};
@@ -429,14 +429,34 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             ))
         })?,
     )?;
+    // SetScale (`0x49f820`): a number (`lua_isnumber`) above 0, else it raises and the scale stays.
     m.set(
         "SetScale",
-        lua.create_function(|lua, (this, scale): (Table, f32)| {
+        lua.create_function(|lua, (this, scale): (Table, NumArg)| {
             if !crate::script::taint::gate(lua, &this)? {
                 return Ok(());
             }
             let h = frame_handle_of(lua, &this)?;
-            crate::script::model_mut_of(lua).set_frame_scale(h, scale);
+            let scale = number_of(lua, scale)?;
+            let name = || {
+                let model = crate::script::model_mut_of(lua);
+                let name = model.arena.frame(h).and_then(|f| f.name.clone());
+                name.unwrap_or_else(|| "<unnamed>".to_string())
+            };
+            let Some(scale) = scale else {
+                let usage = format!("Usage: {}:SetScale(scale)", name());
+                return Err(mlua::Error::runtime(usage));
+            };
+            // NaN raises too: the unordered compare takes the error branch (`0x49f89b`).
+            if scale.is_nan() || scale <= 0.0 {
+                let refused = format!("{}:SetScale(): Scale must be > 0", name());
+                return Err(mlua::Error::runtime(refused));
+            }
+            // The scale set leaves a 0, here a double that rounds to it (`0x48f580`).
+            let scale = scale as f32;
+            if scale != 0.0 {
+                crate::script::model_mut_of(lua).set_frame_scale(h, scale);
+            }
             Ok(())
         })?,
     )?;
@@ -1123,19 +1143,20 @@ fn regions_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
     Ok(out)
 }
 
-/// One backdrop colour channel as `SetBackdropColor` and `SetBackdropBorderColor` convert it: r, g,
-/// b through a bare `lua_tonumber` (nil is 0), alpha gated by `lua_isnumber` with 1.0 staged;
-/// clamped to 0..1 with NaN at 1, then stored as a byte, rounded half up (`×255 + 0.5`, `__ftol`).
+/// One backdrop colour channel as `SetBackdropColor` and `SetBackdropBorderColor` convert it
+/// (`0x4a1abf`, `0x4a1c0f`): the colour read `0x960420` (r, g and b
+/// [`colour_channel`](crate::script::binding_abi::colour_channel), alpha
+/// [`colour_alpha`](crate::script::binding_abi::colour_alpha) with 1.0 staged), then stored as a byte
+/// ([`colour_byte`](crate::script::binding_abi::colour_byte)).
 fn backdrop_channel(lua: &Lua, v: Option<Value>, gated: bool) -> f32 {
-    let x = if gated {
-        v.and_then(|v| lua.coerce_number(v).ok().flatten())
-            .unwrap_or(1.0)
+    use crate::script::binding_abi::{colour_alpha, colour_byte, colour_channel};
+    let v = v.unwrap_or(Value::Nil);
+    let c = if gated {
+        colour_alpha(lua, &v).unwrap_or(1.0)
     } else {
-        crate::script::binding_abi::coerced_number(lua, v)
+        colour_channel(lua, &v)
     };
-    let clamped = if x.is_nan() { 1.0 } else { x.clamp(0.0, 1.0) };
-    let byte = (clamped * 255.0 + 0.5) as u8;
-    f32::from(byte) / 255.0
+    f32::from(colour_byte(c)) / 255.0
 }
 
 /// A backdrop colour setter's four channels; a missing argument and an explicit nil read alike.

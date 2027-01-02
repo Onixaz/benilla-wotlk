@@ -176,17 +176,17 @@ impl NameWaits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NameWait {
     /// One of the chat module's (`0x503c80`, `0x503fb0`, `0x6cb990`, `0x4ffe30`).
-    Chat(crate::windows::chat::NameWait),
+    Chat(crate::frames::chat::NameWait),
     /// The guild bank log's count-down (`0x5a47d0`).
-    GuildBank(crate::windows::guild_bank::Callback),
+    GuildBank(crate::frames::guild_bank::Callback),
     /// The item-text reader's, with the object it asked for (`0x58a4e1` -> `0x58a450`).
     ItemText(u64),
     /// An achievement tooltip's rebuild (`0x61de50`).
     Achievement(benilla_ui::widget::FrameHandle),
     /// One of the group's (`0x52c3c0`, `0x572d60`, `0x52bbc0`, `0x574d00`, `0x572d90`).
-    Party(crate::windows::party::NameWait),
+    Party(crate::frames::party::NameWait),
     /// One of the friend list's (`0x6b6760`, `0x6b68b0`, `0x6b69d0`).
-    Social(crate::windows::social::NameWait),
+    Social(crate::frames::social::NameWait),
     /// The raid browser list's count-down (`0x5528a0`).
     Lfg,
     /// The level grant offer's (`0x513f70`).
@@ -216,7 +216,7 @@ pub(crate) enum NameWait {
     /// A group loot roll line's, by line id (`0x6facd0`, `0x6fb9b0`).
     RollLine(u32),
     /// A mail read's (`0x56d460`, `0x56d4b0`).
-    Mail(crate::windows::mail::NameCallback),
+    Mail(crate::frames::mail::NameCallback),
     /// The petition window's signer count-down (`0x5cebf0`).
     Petition,
     /// A trade status line owed on the name, with its key (`0x703c60`).
@@ -504,8 +504,8 @@ impl NameCache {
         Some(benilla_ui::script::NameRecord {
             name,
             realm: self.player_realms.get(&guid).cloned().unwrap_or_default(),
-            class: traits.and_then(|t| crate::windows::unit::class_names(t.1)),
-            race: traits.and_then(|t| crate::windows::unit::race_names(t.0)),
+            class: traits.and_then(|t| crate::runtime::locale_names::class_names(t.1)),
+            race: traits.and_then(|t| crate::runtime::locale_names::race_names(t.0)),
             gender: traits.map_or(0, |t| t.2),
         })
     }
@@ -625,7 +625,7 @@ impl NameCache {
 }
 
 /// `creaturecache.wdb`: the templates; player and pet names never touch disk.
-impl crate::host::wdb::Persisted for NameCache {
+impl crate::runtime::wdb::Persisted for NameCache {
     fn drop_persisted(&mut self) {
         self.creatures.clear();
         self.generation = self.generation.wrapping_add(1);
@@ -826,53 +826,49 @@ fn name_callback(world: &mut World, key: NameKey, found: bool, wait: NameWait) {
         NameKey::Pet(_) | NameKey::Creature(_) => 0,
     };
     match wait {
-        NameWait::Chat(wait) => crate::windows::chat::name_callback(world, key, wait),
+        NameWait::Chat(wait) => crate::frames::chat::name_callback(world, key, wait),
         NameWait::GuildBank(callback) => {
-            crate::windows::guild_bank::record_callback(world, callback)
+            crate::frames::guild_bank::record_callback(world, callback)
         }
-        NameWait::ItemText(item) => crate::windows::item_text::name_callback(world, guid, item),
+        NameWait::ItemText(item) => crate::frames::item_text::name_callback(world, guid, item),
         NameWait::Achievement(tooltip) => {
-            crate::windows::achievement::name_callback(world, tooltip, found);
+            crate::frames::achievement::name_callback(world, tooltip, found);
         }
-        NameWait::Party(wait) => {
-            crate::windows::party::net::name_callback(world, guid, found, wait)
-        }
+        NameWait::Party(wait) => crate::frames::party::net::name_callback(world, guid, found, wait),
         NameWait::Social(wait) => {
-            crate::windows::social::net::name_callback(world, guid, found, wait)
+            crate::frames::social::net::name_callback(world, guid, found, wait)
         }
-        NameWait::Lfg => crate::windows::lfg::name_landed(world, guid),
-        NameWait::LevelGrant => crate::windows::notices::grant_callback(world, guid, found),
+        NameWait::Lfg => crate::frames::lfg::name_landed(world, guid),
+        NameWait::LevelGrant => crate::frames::notices::grant_callback(world, guid, found),
         NameWait::GrantRefusal(code) => {
-            crate::windows::notices::refusal_callback(world, guid, found, code);
+            crate::frames::notices::refusal_callback(world, guid, found, code);
         }
-        NameWait::PlayerInfo => {
-            crate::windows::unit::player::player_info_landed(world, guid, found)
-        }
-        NameWait::Corpse => crate::windows::tooltip::corpse_name_landed(world, found),
-        NameWait::GuildEventLog => crate::windows::guild::event_log_callback(world),
+        NameWait::PlayerInfo => crate::frames::unit::player::player_info_landed(world, guid, found),
+        NameWait::Corpse => crate::frames::tooltip::corpse_name_landed(world, found),
+        NameWait::GuildEventLog => crate::frames::guild::event_log_callback(world),
         NameWait::CombatLog(wait) => crate::spell::combat_log::record_landed(world, wait),
         NameWait::Resurrect => crate::player::death::resurrect_name_callback(world, guid, found),
-        NameWait::Auction(list) => crate::windows::auction::name_callback(world, list, found),
+        NameWait::Auction(list) => crate::frames::auction::name_callback(world, list, found),
         NameWait::BattlefieldPlayer { joined } => {
-            crate::windows::battlefield::player_name_callback(world, guid, joined);
+            crate::frames::battlefield::player_name_callback(world, guid, joined);
         }
         NameWait::BattlefieldPosition => {
-            crate::windows::battlefield_positions::name_callback(world);
+            crate::frames::battlefield_positions::name_callback(world);
         }
-        NameWait::BattlefieldScore => crate::windows::battlefield_score::name_callback(world, guid),
-        NameWait::MasterLoot => crate::windows::loot::candidate_name_callback(world, found),
+        NameWait::BattlefieldScore => crate::frames::battlefield_score::name_callback(world, guid),
+        NameWait::MasterLoot => crate::frames::loot::candidate_name_callback(world, found),
         NameWait::RollLine(line_id) => {
-            crate::windows::loot_roll::name_callback(world, line_id, found)
+            crate::frames::loot_roll::name_callback(world, line_id, found)
         }
-        NameWait::Mail(callback) => crate::windows::mail::name_callback(world, callback, found),
-        NameWait::Petition => crate::windows::petition::name_callback(world, guid),
-        NameWait::TradeLine(line) => crate::windows::trade::name_callback(world, guid, line, found),
-        NameWait::Summon => crate::windows::summon::name_callback(world, guid, found),
-        NameWait::Totem(unit_guid) => crate::windows::totem::name_callback(world, unit_guid, found),
+        NameWait::Mail(callback) => crate::frames::mail::name_callback(world, callback, found),
+        NameWait::Petition => crate::frames::petition::name_callback(world, guid),
+        NameWait::TradeLine(line) => crate::frames::trade::name_callback(world, guid, line, found),
+        NameWait::Summon => crate::frames::summon::name_callback(world, guid, found),
+        NameWait::Totem(unit_guid) => crate::frames::totem::name_callback(world, unit_guid, found),
         NameWait::Stable(callback) => {
-            crate::windows::stable::creature_callback(world, callback, found)
+            crate::frames::stable::creature_callback(world, callback, found)
         }
-        NameWait::QuestLog => crate::windows::quest_log::creature_record_landed(world, found),
+        NameWait::QuestLog => crate::frames::quest_log::creature_record_landed(world, found),
         NameWait::QuestTooltip(tooltip) => {
             if found {
                 crate::ui_host::script::live::with_live_world(world, |s| {
@@ -882,11 +878,11 @@ fn name_callback(world: &mut World, key: NameKey, found: bool, wait: NameWait) {
         }
         NameWait::Companion => {
             if let NameKey::Creature(entry) = key {
-                crate::windows::companion::creature_callback(world, entry, found);
+                crate::frames::companion::creature_callback(world, entry, found);
             }
         }
         NameWait::TradeSkillLink(id) => {
-            crate::windows::tradeskill::link_name_callback(world, id, found)
+            crate::frames::tradeskill::link_name_callback(world, id, found)
         }
     }
 }
@@ -945,8 +941,8 @@ pub(crate) mod net {
             // The record's list, every module's callbacks in link order, each told found (`0x680d03`-`0x680d2c`).
             ui.world(move |world| super::run_waits(world, key, true));
             // The held unit's own callback (`0x728ca0`), its tooltip leg, and the calendar's (`0x5b78d0`, `0x5f1b10`): their lookups link none here, so they run after the list.
-            ui.world(move |world| crate::windows::tooltip::unit_name_landed(world, guid));
-            ui.world(move |world| crate::windows::calendar::name_landed(world, guid));
+            ui.world(move |world| crate::frames::tooltip::unit_name_landed(world, guid));
+            ui.world(move |world| crate::frames::calendar::name_landed(world, guid));
         }
     }
 
@@ -965,9 +961,9 @@ pub(crate) mod net {
                 let key = super::NameKey::Player(guid);
                 ui.world(move |world| super::run_waits(world, key, named));
                 if named {
-                    ui.world(move |world| crate::windows::tooltip::unit_name_landed(world, guid));
+                    ui.world(move |world| crate::frames::tooltip::unit_name_landed(world, guid));
                 }
-                ui.world(move |world| crate::windows::calendar::name_landed(world, guid));
+                ui.world(move |world| crate::frames::calendar::name_landed(world, guid));
             }
         }
     }
@@ -1039,7 +1035,7 @@ pub(crate) mod net {
                 &mut names,
             );
             // The asking units' callback on the record (`0x72cde0`), its tooltip leg; a unit's lookup links none here, so it runs ahead of the list as before.
-            ui.world(move |world| crate::windows::tooltip::creature_landed(world, entry));
+            ui.world(move |world| crate::frames::tooltip::creature_landed(world, entry));
             // The record's list, the combat log's and the mail's callbacks in link order (`0x680d03`-`0x680d2c`).
             let key = super::NameKey::Creature(entry);
             ui.world(move |world| super::run_waits(world, key, found));

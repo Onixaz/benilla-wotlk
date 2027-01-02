@@ -403,7 +403,7 @@ fn debug_panel_ui(
                             if ui.button("dump WMO cull trace").clicked() {
                                 // Into the diagnostics folder; the world crate has no
                                 // `local_state`, and a hermetic run has no folder at all.
-                                match crate::host::local_state::diagnostics_dir() {
+                                match crate::runtime::local_state::diagnostics_dir() {
                                     Some(dir) => {
                                         cull_probe.dump_to = Some(dir.join("wmo-cull-trace.txt"));
                                     }
@@ -490,7 +490,7 @@ fn debug_panel_ui(
                                     ws.effect_kind,
                                     ws.effect_density,
                                     ws.sky_density,
-                                    benilla_world::weather::storm_blend(ws.sky_density),
+                                    benilla_world::weather::storm_blend(ws.storm_density),
                                 ));
                             }
                             // The `weatherDensity` CVar (Weather Intensity 0-3), scaling spawn gain

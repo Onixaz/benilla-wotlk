@@ -1,13 +1,27 @@
 //! The reference's transparent order for M2 batches. The model scene's animate (`0x821a20`) gives
-//! each transparent element two depths in view space and its transparent sort (`0x81ef30`) orders
-//! by sort depth farther first, then the priority plane, then the element depth farther first, then
-//! the material layer and the batch index:
+//! each transparent element two depths, each the squared straight-line distance of a point from
+//! the eye, and its transparent sort (`0x81ef30`) orders by sort depth farther first, then the
+//! priority plane, then the element depth farther first, then the material layer and the batch
+//! index:
 //!
-//! - Under global flag `0x10` the sort depth is the model's (its origin's squared
-//!   distance) and the element depth the section's sort centre's, so the plane decides inside the
-//!   model.
-//! - Otherwise both are the section's sort centre, pushed along the view ray by its sort radius
-//!   (toward the eye for batch flag `0x1`, away for `0x2`), negated behind the eye.
+//! - Under global flag `0x10` the sort depth is the model's (its origin's squared distance,
+//!   `0x82e37f`-`0x82e39d`) and the element depth the section's sort centre's
+//!   (`0x8220d8`-`0x822112`), so the plane decides inside the model.
+//! - Otherwise both are the section's sort centre's (`0x82231f`-`0x82232d`). Batch flag `0x1`
+//!   pushes it toward the eye by its sort radius, `0x2` away (`0x822120`-`0x822211`,
+//!   `0x822216`-`0x8222fa`); a pushed centre behind the eye negates its depth, so it draws after
+//!   everything in front. An unpushed one keeps its distance, behind the eye or not. In a scene
+//!   whose flag asks for it, a model with instance flag `0x40` gives its batches that write depth
+//!   and are not projected the model's sort depth instead (`0x821df6`-`0x821e15`,
+//!   `0x82232f`-`0x82234f`): not modelled here.
+//!
+//! The centre is the section's sort centre at rest; the reference carries it by the section's
+//! centre bone (the bone's matrix at `0x822311`).
+//!
+//! The depth is not the one along the view axis: two batches at one distance from the eye keep
+//! their order as the camera turns. The pass keeps the squared values for the order, and hands
+//! Bevy their root ([`phase_distance`]), so the draws keep a distance in yards beside the other
+//! lanes' view depths.
 //!
 //! An attached model's sort depth is its parent's (`0x82e371`-`0x82e39f`), so a unit, its mount, its
 //! items, their glows, the effects on it and its passengers ([`RanksUnder`]) rank together, their
@@ -19,8 +33,8 @@
 //!
 //! Bevy sorts `Transparent3d` by each draw's own bound centre, so after the queue this pass gives
 //! every M2 batch's and effect's item the distance its key ranks at: the model's or the batch's
-//! view depth, plus its rank inside the model in [`RANK_STEP`]s. Two lists of the reference draw
-//! before that one, so what is on them ranks a rung below it:
+//! distance from the eye, plus its rank inside the model in [`RANK_STEP`]s. Two lists of the
+//! reference draw before that one, so what is on them ranks a rung below it:
 //!
 //! - the eye's far side of the water plane (`0x4f916b`), at [`FAR_SIDE_BIAS`];
 //! - a layer over a solid base ([`BatchSort::over_solid`]), which at full alpha is in the opaque
@@ -318,8 +332,11 @@ struct Ranked {
     item: usize,
     list: List,
     group: u64,
+    /// The reference's sort depth: a squared distance from the eye, larger farther, negative for
+    /// a pushed centre behind it.
     sort_depth: f32,
     plane: i16,
+    /// The element depth, the same measure.
     depth: f32,
     /// The batch's model ([`M2BatchSort::model`]); an effect ranks after every batch it ties with.
     model: u64,
@@ -355,7 +372,7 @@ fn order_m2_transparent(
                         item: i,
                         list: List::of_effect(bias),
                         group,
-                        sort_depth: rangefinder.distance(&origin),
+                        sort_depth: origin.distance_squared(eye),
                         plane: s.plane,
                         depth: s.center.distance_squared(eye),
                         model: u64::MAX,
@@ -372,17 +389,12 @@ fn order_m2_transparent(
             let (group, origin) = seated.place(s.group, s.origin);
             let center = s.center_in(&view.world_from_view);
             let (sort_depth, depth) = if s.key.model_depth {
-                (rangefinder.distance(&origin), center.distance_squared(eye))
+                (origin.distance_squared(eye), center.distance_squared(eye))
             } else {
-                // The push runs along the eye ray through the centre.
-                let ray = (center - eye).normalize_or_zero();
-                let pushed = match s.key.push {
-                    1 => center - ray * s.radius,
-                    2 => center + ray * s.radius,
-                    _ => center,
-                };
-                let d = rangefinder.distance(&pushed);
-                (d, -d)
+                let d = pushed_depth(center, eye, s.radius, s.key.push, |p| {
+                    rangefinder.distance(&p) > 0.0
+                });
+                (d, d)
             };
             ranked.push(Ranked {
                 item: i,
@@ -419,7 +431,7 @@ fn assign(ranked: &mut [Ranked], mut set: impl FnMut(usize, f32)) {
         a.list
             .cmp(&b.list)
             .then(a.group.cmp(&b.group))
-            .then(a.sort_depth.total_cmp(&b.sort_depth))
+            .then(b.sort_depth.total_cmp(&a.sort_depth))
             .then(a.plane.cmp(&b.plane))
             .then(b.depth.total_cmp(&a.depth))
             .then(a.model.cmp(&b.model))
@@ -438,10 +450,57 @@ fn assign(ranked: &mut [Ranked], mut set: impl FnMut(usize, f32)) {
         rank = if same_run { rank + 1.0 } else { 0.0 };
         let distance = match r.list {
             List::Solid => SOLID_LAYERS + rank * RUNG_RANK_STEP,
-            List::Far => r.sort_depth + FAR_SIDE_BIAS + rank * RUNG_RANK_STEP,
-            List::Near => r.sort_depth + rank * RANK_STEP,
+            List::Far => phase_distance(r.sort_depth) + FAR_SIDE_BIAS + rank * RUNG_RANK_STEP,
+            List::Near => phase_distance(r.sort_depth) + rank * RANK_STEP,
         };
         set(r.item, distance);
+    }
+}
+
+/// The squared length a centre's offset from the eye must pass before the push normalises it.
+const NORMALISE_MIN_SQ: f32 = 2.384_185_8e-7;
+
+/// A section centre's depth when the batch is not under global flag `0x10`: its squared distance
+/// from `eye`, after batch flag `push` moved it along the eye ray by `radius` (`0x1` toward the
+/// eye, `0x2` away), negated when the pushed point is `behind` the eye. An unpushed centre is never
+/// negated (`0x8222fc`-`0x82232d` has no sign test).
+fn pushed_depth(
+    center: Vec3,
+    eye: Vec3,
+    radius: f32,
+    push: u8,
+    behind: impl Fn(Vec3) -> bool,
+) -> f32 {
+    let step = match push {
+        1 => -radius,
+        2 => radius,
+        _ => return center.distance_squared(eye),
+    };
+    // The ray is the centre's offset, normalised only past 2⁻²² (`0x822173`, `0x9ea27c`).
+    let offset = center - eye;
+    let sq = offset.length_squared();
+    let ray = if sq > NORMALISE_MIN_SQ {
+        offset / sq.sqrt()
+    } else {
+        offset
+    };
+    let pushed = center + ray * step;
+    let d = pushed.distance_squared(eye);
+    if behind(pushed) {
+        -d
+    } else {
+        d
+    }
+}
+
+/// A sort depth ([`Ranked::sort_depth`]) as a `Transparent3d` distance, which grows toward the
+/// eye: minus the distance in front of it, plus it behind. The root keeps the order the squares
+/// give, and puts the draws in yards beside the other lanes' view depths.
+fn phase_distance(sort_depth: f32) -> f32 {
+    if sort_depth >= 0.0 {
+        -sort_depth.sqrt()
+    } else {
+        (-sort_depth).sqrt()
     }
 }
 
@@ -552,19 +611,14 @@ mod tests {
         assert_eq!(groups.place(tank.to_bits(), own), (tank.to_bits(), own));
     }
 
-    fn item(
-        item: usize,
-        group: u64,
-        sort_depth: f32,
-        plane: i16,
-        depth: f32,
-        index: u16,
-    ) -> Ranked {
+    /// A batch whose sort depth gives the `Transparent3d` distance `at` (minus its yards from the
+    /// eye in front of it), the inverse of [`phase_distance`].
+    fn item(item: usize, group: u64, at: f32, plane: i16, depth: f32, index: u16) -> Ranked {
         Ranked {
             item,
             list: List::Near,
             group,
-            sort_depth,
+            sort_depth: if at <= 0.0 { at * at } else { -at * at },
             plane,
             depth,
             model: group,
@@ -962,7 +1016,6 @@ mod tests {
                 raster_bias: 0,
                 raster_slope: 0.0,
                 cam_relative: false,
-                no_depth_test: false,
                 main_entity: cloud,
                 light: None,
                 clip: None,
@@ -1121,5 +1174,268 @@ mod tests {
         }
         assert_eq!(list(false, 1.0, 1.0, false), (List::Near, List::Far));
         assert_eq!(list(false, 1.0, 1.0, true).0, List::Far);
+    }
+
+    /// The order pass over `batches` and `effects` in a view at `world_from_view`: each item's
+    /// distance, batches first, in the order given.
+    fn pass_distances(
+        world_from_view: GlobalTransform,
+        batches: Vec<ExtractedM2Sort>,
+        effects: Vec<EffectSort>,
+    ) -> Vec<f32> {
+        use crate::particles::buffer::{
+            EffectBlend, EffectDrawSpec, EffectFog, EffectLighting, EffectQuads, EffectVertex,
+        };
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::render::render_phase::{Draw, DrawError, PhaseItemExtraIndex, TrackedRenderPass};
+        use bevy::render::render_resource::CachedRenderPipelineId;
+        use bevy::render::view::{ColorGrading, RetainedViewEntity};
+
+        struct NoDraw;
+        impl Draw<Transparent3d> for NoDraw {
+            fn draw<'w>(
+                &mut self,
+                _: &'w World,
+                _: &mut TrackedRenderPass<'w>,
+                _: Entity,
+                _: &Transparent3d,
+            ) -> Result<(), DrawError> {
+                Ok(())
+            }
+        }
+
+        let mut world = World::new();
+        let camera = world.spawn_empty().id();
+        let functions = DrawFunctions::<Transparent3d>::default();
+        let mesh_fn = functions.write().add(NoDraw);
+        let effect_fn = functions.write().add_with::<DrawEffects, _>(NoDraw);
+        let parts: Vec<Entity> = batches.iter().map(|_| world.spawn_empty().id()).collect();
+        let clouds: Vec<Entity> = effects.iter().map(|_| world.spawn_empty().id()).collect();
+        world.insert_resource(M2Sorts(HashMap::from_iter(
+            parts.iter().map(|&e| MainEntity::from(e)).zip(batches),
+        )));
+        let mut quads = EffectQuads::default();
+        for (&cloud, sort) in clouds.iter().zip(effects) {
+            let start = quads.begin();
+            quads.verts.extend(
+                [EffectVertex {
+                    pos: [0.0; 3],
+                    uv: [0.0; 2],
+                    color: [1.0; 4],
+                }; 4],
+            );
+            quads.commit_quads(
+                start,
+                EffectDrawSpec {
+                    cam: camera,
+                    texture: AssetId::default(),
+                    blend: EffectBlend::Add,
+                    fog: EffectFog::Off,
+                    lighting: EffectLighting::None,
+                    anchor: sort.origin,
+                    bias: 0.0,
+                    sort: Some(sort),
+                    raster_bias: 0,
+                    raster_slope: 0.0,
+                    cam_relative: false,
+                    main_entity: cloud,
+                    light: None,
+                    clip: None,
+                },
+            );
+        }
+        world.insert_resource(EffectMeta::of_draws(quads.draws));
+        world.insert_resource(SeatedGroups::default());
+        let view = RetainedViewEntity::new(MainEntity::from(camera), None, 0);
+        world.spawn(ExtractedView {
+            retained_view_entity: view,
+            clip_from_view: Mat4::IDENTITY,
+            world_from_view,
+            clip_from_world: None,
+            hdr: false,
+            viewport: UVec4::ZERO,
+            color_grading: ColorGrading::default(),
+            invert_culling: false,
+        });
+        let mut phases = ViewSortedRenderPhases::<Transparent3d>::default();
+        phases.insert_or_clear(view);
+        let phase = phases.get_mut(&view).expect("just made");
+        let items = parts.iter().map(|&e| (e, mesh_fn, 0));
+        let draws = clouds
+            .iter()
+            .enumerate()
+            .map(|(i, &e)| (e, effect_fn, i as u32));
+        for (entity, draw_function, draw) in items.chain(draws) {
+            phase.add(Transparent3d {
+                distance: 0.0,
+                pipeline: CachedRenderPipelineId::INVALID,
+                entity: (Entity::PLACEHOLDER, MainEntity::from(entity)),
+                draw_function,
+                batch_range: draw..draw + 1,
+                extra_index: PhaseItemExtraIndex::None,
+                indexed: true,
+            });
+        }
+        world.insert_resource(phases);
+        world.insert_resource(functions);
+        world
+            .run_system_once(order_m2_transparent)
+            .expect("the pass runs");
+        let phases = world.resource::<ViewSortedRenderPhases<Transparent3d>>();
+        phases[&view].items.iter().map(|i| i.distance).collect()
+    }
+
+    /// One model's batch at `at`, its own group, its origin and centre both there.
+    fn lone_batch(
+        group: u64,
+        at: Vec3,
+        model_depth: bool,
+        push: u8,
+        radius: f32,
+    ) -> ExtractedM2Sort {
+        ExtractedM2Sort {
+            key: BatchSort {
+                model_depth,
+                push,
+                radius,
+                ..default()
+            },
+            group,
+            model: group,
+            origin: at,
+            center: at,
+            radius,
+            facing: None,
+            list: List::Near,
+        }
+    }
+
+    /// An eye at the origin looking `yaw` radians left of Bevy's -Z.
+    fn eye_turned(yaw: f32) -> GlobalTransform {
+        GlobalTransform::from(Transform::from_rotation(Quat::from_rotation_y(yaw)))
+    }
+
+    /// 12340 measures both depths as the squared distance from the eye (`0x82e37f`, `0x82231f`):
+    /// a batch near the edge of the view 10.6 yd away draws before one straight ahead at 9 yd,
+    /// though it is nearer along the view axis (7.5 yd), and the two keep that order as the
+    /// camera turns, where the view axis would put the one ahead first and swap them as the camera
+    /// turns toward the other.
+    #[test]
+    fn the_sort_depth_is_the_distance_from_the_eye_whichever_way_it_looks() {
+        let edge = Vec3::new(-7.5, 0.0, -7.5);
+        let ahead = Vec3::new(0.0, 0.0, -9.0);
+        for model_depth in [true, false] {
+            for yaw in [0.0, 0.2, 0.4, -0.3] {
+                let d = pass_distances(
+                    eye_turned(yaw),
+                    vec![
+                        lone_batch(1, edge, model_depth, 0, 1.0),
+                        lone_batch(2, ahead, model_depth, 0, 1.0),
+                    ],
+                    vec![],
+                );
+                assert!(d[0] < d[1], "{model_depth} {yaw}: {d:?}");
+                assert!((d[0] + edge.length()).abs() < 1e-3, "in yards: {d:?}");
+                assert!((d[1] + 9.0).abs() < 1e-3, "in yards: {d:?}");
+            }
+        }
+    }
+
+    /// A pushed centre behind the eye negates its depth and draws last (`0x8221f2`-`0x82220f`,
+    /// `0x8222e1`-`0x8222f8`); an unpushed centre (`0x8222fc`-`0x82232d`) and a model's origin
+    /// (`0x82e37f`) keep theirs, so behind the eye 5 yd away they draw before a batch 3 yd ahead.
+    #[test]
+    fn behind_the_eye_only_a_pushed_centre_draws_last() {
+        let behind = Vec3::new(0.0, 0.0, 5.0);
+        let ahead = Vec3::new(0.0, 0.0, -3.0);
+        for push in [1, 2] {
+            let d = pass_distances(
+                eye_turned(0.0),
+                vec![
+                    lone_batch(1, behind, false, push, 0.5),
+                    lone_batch(2, ahead, false, 0, 0.5),
+                ],
+                vec![],
+            );
+            assert!(d[1] < d[0], "pushed {push}: {d:?}");
+        }
+        for model_depth in [false, true] {
+            let d = pass_distances(
+                eye_turned(0.0),
+                vec![
+                    lone_batch(1, behind, model_depth, 0, 0.5),
+                    lone_batch(2, ahead, false, 0, 0.5),
+                ],
+                vec![],
+            );
+            assert!(d[0] < d[1], "{model_depth}: {d:?}");
+        }
+    }
+
+    /// A pushed centre that the push takes past the eye is behind it: pushed 1 yd toward an eye
+    /// 0.5 yd away, it draws after a batch 0.3 yd ahead.
+    #[test]
+    fn a_centre_pushed_past_the_eye_draws_last() {
+        let d = pass_distances(
+            eye_turned(0.0),
+            vec![
+                lone_batch(1, Vec3::new(0.0, 0.0, -0.5), false, 1, 1.0),
+                lone_batch(2, Vec3::new(0.0, 0.0, -0.3), false, 0, 1.0),
+            ],
+            vec![],
+        );
+        assert!(d[1] < d[0], "{d:?}");
+        assert!((d[0] - 0.5).abs() < 1e-4, "{d:?}");
+    }
+
+    /// A model's particles and ribbons sort at its origin's distance from the eye (`0x82198a`,
+    /// `0x822712`), unsigned: a cloud at the edge of the view 10.6 yd away draws before a batch
+    /// straight ahead at 9, and one behind the eye at 5 before a batch 3 yd ahead.
+    #[test]
+    fn an_effect_sorts_at_its_models_distance_from_the_eye() {
+        let cloud = |group, at: Vec3, kind| EffectSort {
+            group,
+            origin: at,
+            center: at,
+            plane: 0,
+            kind,
+        };
+        for kind in [EffectKind::Particles, EffectKind::Ribbon] {
+            for (at, ahead) in [
+                (Vec3::new(-7.5, 0.0, -7.5), Vec3::new(0.0, 0.0, -9.0)),
+                (Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, -3.0)),
+            ] {
+                let d = pass_distances(
+                    eye_turned(0.0),
+                    vec![lone_batch(2, ahead, false, 0, 1.0)],
+                    vec![cloud(1, at, kind)],
+                );
+                assert!(d[1] < d[0], "{kind:?} {at}: {d:?}");
+            }
+        }
+    }
+
+    /// The push's ray is the centre's offset from the eye, normalised only when its square passes
+    /// 2⁻²² (`0x822173`-`0x8221a3`): closer in, the raw offset moves the centre by the radius times
+    /// itself, not by the radius.
+    #[test]
+    fn a_centre_at_the_eye_is_pushed_by_its_raw_offset() {
+        let eye = Vec3::ZERO;
+        let offset = Vec3::new(1.0e-4, 0.0, 0.0);
+        let d = pushed_depth(eye + offset, eye, 1.0, 2, |_| false);
+        assert!((d - 4.0e-8).abs() < 1.0e-10, "{d}");
+        let far = Vec3::new(1.0e-3, 0.0, 0.0);
+        let d = pushed_depth(eye + far, eye, 1.0, 2, |_| false);
+        assert!((d - 1.002_001).abs() < 1.0e-4, "{d}");
+    }
+
+    /// The `Transparent3d` distance is the root of the sort depth: minus it in front of the eye,
+    /// plus it behind.
+    #[test]
+    fn a_sort_depth_reaches_bevy_in_yards() {
+        assert_eq!(phase_distance(400.0), -20.0);
+        assert_eq!(phase_distance(-25.0), 5.0);
+        assert_eq!(phase_distance(0.0), 0.0);
+        assert!(phase_distance(401.0) < phase_distance(400.0));
     }
 }

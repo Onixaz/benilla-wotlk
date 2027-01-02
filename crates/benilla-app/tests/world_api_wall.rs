@@ -71,10 +71,10 @@ const INSTRUMENT_ROOTS: &[&str] = &["art_scope", "debug_panel", "perf", "pipe_wa
 /// designed API, so what only they name is counted separately, outside the gate.
 const INSTRUMENT_CONSUMERS: &[&str] = &[
     "dev/capture",
-    "crash",
+    "runtime/crash",
     "dev/debug_panel",
-    "host/perf",
-    "host/pipe_warm",
+    "runtime/perf",
+    "runtime/pipe_warm",
 ];
 
 /// Is this file one of the app-side instruments?
@@ -131,7 +131,6 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("interact::WorldObject", "record"),
     ("interact::WorldPick", "record"),
     ("interact::cast_pick_ray", "record"),
-    ("interior::NodeAmbient", "record"),
     ("lighting::CharacterAmbient", "record"),
     ("lighting::LightBlob", "record"),
     ("lighting::LightOverrides", "record"),

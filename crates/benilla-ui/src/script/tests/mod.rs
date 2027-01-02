@@ -9,6 +9,7 @@ mod backdrop;
 mod bool_arguments;
 mod button;
 mod channel;
+mod colour_reads;
 pub(super) mod common;
 mod cooldown;
 mod create_frame_template;

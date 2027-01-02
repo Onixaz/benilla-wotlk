@@ -1045,39 +1045,49 @@ fn the_tooltip_gates_read_effect_and_mask() {
     assert!(!tradeskill_only.tooltip_omits_cast_line());
 }
 
-/// The weapon auto-pick family (`Attributes & 0x200`): for a player caster the cast binds an
-/// equipped weapon instead of arming the item cursor (`0x80c790`). On 12340 it is the weapon imbues
-/// and the fishing lures, each with `Targets == 0x10` and a temporary enchant (54), most gated on a
-/// weapon or a fishing pole, but for Windfury Weapon 32911, a 54-less creature row. Rockbiter's
-/// four ranks carry their enchant in effect slot 1.
+/// The `Attributes & 0x200` family (`0x80c95a`): weapon imbues and lures, each `Targets == 0x10` with effect 54 but creature row 32911.
 #[test]
-fn real_main_hand_autopick_family() {
+fn real_equipped_item_autopick_family() {
     let data = crate::wow_data_or_skip!();
     let mut chain = crate::open_chain(&data).expect("open chain");
     let cat = load_spell_catalog(&mut chain).expect("load Spell/SpellIcon");
 
     let mut names = std::collections::BTreeSet::<String>::new();
     let mut rows = 0usize;
-    for (id, d) in cat.iter().filter(|(_, d)| d.targets_main_hand_item()) {
+    let mut with_54 = 0usize;
+    let mut targets_54 = std::collections::BTreeSet::<u32>::new();
+    for (id, d) in cat.iter().filter(|(_, d)| d.targets_equipped_item()) {
         rows += 1;
         names.insert(d.name.clone());
         if id == 32911 {
             assert_eq!((d.targets, d.effects), (0, [6, 0, 0]));
-            continue;
-        }
-        assert_eq!(d.targets, 0x10, "spell {id} ({})", d.name);
-        let slot = d
-            .effects
-            .iter()
-            .position(|&e| e == crate::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY);
-        let expected = if [8017, 8018, 8019, 10399].contains(&id) {
-            1
         } else {
-            0
-        };
-        assert_eq!(slot, Some(expected), "spell {id} ({})", d.name);
+            assert_eq!(d.targets, 0x10, "spell {id} ({})", d.name);
+            let slot = d
+                .effects
+                .iter()
+                .position(|&e| e == crate::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY);
+            let expected = if [8017, 8018, 8019, 10399].contains(&id) {
+                1
+            } else {
+                0
+            };
+            assert_eq!(slot, Some(expected), "spell {id} ({})", d.name);
+        }
+        if d.effects
+            .contains(&crate::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY)
+        {
+            with_54 += 1;
+            targets_54.insert(d.targets);
+        }
     }
     assert_eq!(rows, 70, "the whole auto-pick family");
+    assert_eq!(with_54, 69, "all but Windfury Weapon 32911 carry effect 54");
+    assert_eq!(
+        targets_54.into_iter().collect::<Vec<_>>(),
+        [0x10],
+        "every effect-54 auto-pick row targets 0x10"
+    );
     assert_eq!(
         names.iter().map(String::as_str).collect::<Vec<_>>(),
         [
@@ -1114,7 +1124,7 @@ fn real_main_hand_autopick_family() {
     );
     // Windfury Totem is not in it: a totem summon with no target word at all.
     let wf_totem = cat.get(8512).expect("Windfury Totem");
-    assert!(!wf_totem.targets_main_hand_item());
+    assert!(!wf_totem.targets_equipped_item());
     assert_eq!(wf_totem.targets, 0, "a totem summon binds nothing");
 }
 
@@ -1253,9 +1263,9 @@ fn real_item_target_family_and_its_gate_columns() {
         .collect();
     elsewhere.sort_unstable();
     assert_eq!(elsewhere, [8017, 8018, 8019, 10399]);
-    assert!(elsewhere.iter().all(|&id| cat
-        .get(id)
-        .is_some_and(SpellDisplay::targets_main_hand_item)));
+    assert!(elsewhere
+        .iter()
+        .all(|&id| cat.get(id).is_some_and(SpellDisplay::targets_equipped_item)));
 }
 
 /// The cooldown history's wildcard (`GetSpellCooldown 0x807980`, `SpellCategory` flags `0x2`): on

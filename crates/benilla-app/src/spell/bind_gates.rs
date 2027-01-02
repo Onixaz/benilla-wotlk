@@ -12,6 +12,8 @@ use super::cast_target::{TargetRelations, CORPSE_WORD_BITS, TF_EXPLICIT_GATE};
 /// `UNIT_FIELD_FLAGS & 0x10000` (vmangos `UNIT_FLAG_NON_ATTACKABLE_2`, `UnitDefines.h:561`),
 /// tested.
 const UNIT_FLAG_NON_ATTACKABLE_2: u32 = 0x0001_0000;
+/// The `AttributesEx6` bit that lets a spell past that flag (`0x80bde6`, hover `0x803b6e`).
+const ATTR_EX6_IGNORES_FLAG: u32 = 0x0100_0000;
 
 /// The bind's alive test and the world pick's (`480713 setg`,
 /// [`super::targeting::PickFlags::admits`]): signed `UNIT_FIELD_HEALTH` above 0. An absent field
@@ -25,7 +27,7 @@ pub(super) fn unit_alive(fields: &ObjectFields) -> bool {
 /// to read, so the relation arms alone decide it. Refused when:
 ///
 /// - the unit is the caster and the spell has `AttributesEx & 0x80000`;
-/// - the unit has `UNIT_FIELD_FLAGS & 0x10000`;
+/// - the unit has `UNIT_FIELD_FLAGS & 0x10000` and the spell lacks `AttributesEx6 & 0x1000000`;
 /// - the spell's `TargetCreatureType` mask excludes the unit's creature type;
 /// - the unit is dead and neither `UNIT_DYNAMIC_FLAGS & 0x20`, a word in `0x8600` nor
 ///   `AttributesEx2 & 1` admits it;
@@ -43,7 +45,9 @@ pub(super) fn bind_gates(
         return true;
     };
     let fields = &store.0;
-    if fields.unit_flags() & UNIT_FLAG_NON_ATTACKABLE_2 != 0 {
+    if fields.unit_flags() & UNIT_FLAG_NON_ATTACKABLE_2 != 0
+        && def.attributes_ex6 & ATTR_EX6_IGNORES_FLAG == 0
+    {
         return false;
     }
     if !def.admits_creature_type(rel.types.of(store)) {
@@ -383,7 +387,7 @@ mod tests {
             let candidates = CastCandidates {
                 selection: Some(if selection_is_self { ME } else { THEM }),
                 caster: Some(ME),
-                main_hand_item: None,
+                hands: None,
             };
             resolve_cast_target(Some(def), &candidates, auto_self_cast, &rel)
         }
@@ -524,6 +528,137 @@ mod tests {
                 CastWireTarget::Targeting(WORD_ASSIST),
                 "neither the selection nor the fallback"
             );
+        }
+
+        /// A unit of `OBJECT_FIELD_TYPE` `0x19`, or `0x9` for a creature: faction template 1 is
+        /// ours, 2 the Orcs'.
+        fn typed(kind: u32, extra: &[(u16, u32)]) -> ObjectStore {
+            let mut fields = vec![(benilla_protocol::field::FIELD_OBJECT_TYPE, kind)];
+            fields.extend_from_slice(extra);
+            player(&fields)
+        }
+        const PLAYER: u32 = 0x19;
+        const CREATURE: u32 = 0x9;
+
+        /// The plain unit word refuses `UNIT_FIELD_FLAGS & 0x100` (`0x80bf9f`), unless
+        /// `AttributesEx3 & 0x10000000` or `AttributesEx5 & 0x200000`.
+        #[test]
+        fn the_plain_unit_word_refuses_a_unit_immune_to_players() {
+            let any_unit = || spell_at(0x2, 0);
+            let creature = |flags| typed(CREATURE, &[(FLAGS, flags)]);
+            let ask = |def: &SpellDisplay, flags| press(def, &creature(flags), false, false);
+            assert_eq!(ask(&any_unit(), 0), CastWireTarget::Unit(THEM));
+            assert_eq!(ask(&any_unit(), !0x0001_0100), CastWireTarget::Unit(THEM));
+            assert_eq!(ask(&any_unit(), 0x100), CastWireTarget::Targeting(0x2));
+            let ex3 = |attributes_ex3| SpellDisplay {
+                attributes_ex3,
+                ..any_unit()
+            };
+            let ex5 = |attributes_ex5| SpellDisplay {
+                attributes_ex5,
+                ..any_unit()
+            };
+            assert_eq!(ask(&ex3(0x1000_0000), 0x100), CastWireTarget::Unit(THEM));
+            assert_eq!(ask(&ex5(0x0020_0000), 0x100), CastWireTarget::Unit(THEM));
+            assert_eq!(
+                ask(&ex3(!0x1000_0000), 0x100),
+                CastWireTarget::Targeting(0x2)
+            );
+            assert_eq!(
+                ask(&ex5(!0x0020_0000), 0x100),
+                CastWireTarget::Targeting(0x2)
+            );
+        }
+
+        /// `AttributesEx6 & 0x1000000` lets a spell past `UNIT_FIELD_FLAGS & 0x10000` (`0x80bde6`).
+        #[test]
+        fn an_ex6_spell_binds_a_unit_flagged_0x10000() {
+            let flagged = player(&[(FLAGS, 0x0001_0008)]);
+            let ex6 = |attributes_ex6| SpellDisplay {
+                attributes_ex6,
+                ..heal()
+            };
+            assert_eq!(
+                press(&ex6(0x0100_0000), &flagged, false, false),
+                CastWireTarget::Unit(THEM)
+            );
+            assert_eq!(
+                press(&ex6(!0x0100_0000), &flagged, false, false),
+                CastWireTarget::Targeting(WORD_ASSIST)
+            );
+        }
+
+        /// The install's Resurrection (2006) binds a dead friend who is a player or has a pet
+        /// number (`0x80c00a`-`0x80c03a`): a dead friendly guard leaves the cursor up.
+        #[test]
+        fn resurrection_binds_no_dead_creature() {
+            let data = benilla_formats::wow_data_or_skip!();
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+            let res = catalog.get(2006).expect("Resurrection");
+            assert_eq!(cast_target_mask(res), WORD_CORPSE_ALLY);
+            const PET_NUMBER: u16 = benilla_protocol::field::FIELD_UNIT_PETNUMBER;
+            const BYTES_2: u16 = benilla_protocol::field::FIELD_UNIT_BYTES_2;
+            let ask = |unit: &ObjectStore| press(res, unit, false, true);
+            let up = CastWireTarget::Targeting(WORD_CORPSE_ALLY);
+            assert_eq!(
+                ask(&typed(PLAYER, &[(HEALTH, 0)])),
+                CastWireTarget::Unit(THEM)
+            );
+            // A guard: not player-controlled, its PvP byte set, so the assist check passes it.
+            let guard = |health, pet_number| {
+                typed(
+                    CREATURE,
+                    &[
+                        (HEALTH, health),
+                        (FLAGS, 0),
+                        (BYTES_2, 0x100),
+                        (PET_NUMBER, pet_number),
+                    ],
+                )
+            };
+            assert_eq!(
+                press(&heal(), &guard(100, 0), false, false),
+                CastWireTarget::Unit(THEM),
+                "the living guard is assistable"
+            );
+            assert_eq!(ask(&guard(0, 0)), up);
+            assert_eq!(ask(&guard(0, 7)), CastWireTarget::Unit(THEM));
+            assert_eq!(ask(&typed(PLAYER, &[(HEALTH, 0), (TEMPLATE, 2)])), up);
+            assert_eq!(ask(&typed(PLAYER, &[])), up, "a living player");
+        }
+
+        /// A word of both the plain unit and the ally corpse bit (Gan'jo's Resurrection, 51035,
+        /// `Targets 0x8002`) binds any dead unit: the plain bit's leg clears both (`0x80bfed`).
+        #[test]
+        fn the_plain_unit_word_clears_the_corpse_word_of_a_dead_unit() {
+            let revive = spell_at(0x8002, 0);
+            let ask = |template, health| {
+                let unit = typed(CREATURE, &[(TEMPLATE, template), (HEALTH, health)]);
+                press(&revive, &unit, false, false)
+            };
+            assert_eq!(ask(1, 0), CastWireTarget::Unit(THEM), "a dead friend");
+            assert_eq!(ask(2, 0), CastWireTarget::Unit(THEM), "a dead enemy");
+            assert!(
+                matches!(ask(1, 100), CastWireTarget::Targeting(_)),
+                "a living unit leaves the corpse word"
+            );
+        }
+
+        /// The enemy corpse word takes a dead player the caster cannot assist, and nothing else
+        /// (`0x80c06f`-`0x80c096`).
+        #[test]
+        fn the_enemy_corpse_word_binds_only_a_dead_enemy_player() {
+            let insignia = spell_at(0x200, 0);
+            let ask = |kind, template, health| {
+                let unit = typed(kind, &[(TEMPLATE, template), (HEALTH, health)]);
+                press(&insignia, &unit, false, false)
+            };
+            let up = CastWireTarget::Targeting(0x200);
+            assert_eq!(ask(PLAYER, 2, 0), CastWireTarget::Unit(THEM));
+            assert_eq!(ask(CREATURE, 2, 0), up);
+            assert_eq!(ask(PLAYER, 1, 0), up);
+            assert_eq!(ask(PLAYER, 2, 100), up);
         }
 
         /// The `0x400` word (Skinning, `Targets 0x402`): a living unit is refused, a dead one

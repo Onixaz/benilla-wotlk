@@ -234,8 +234,8 @@ pub use items::{
     open_item, set_ammo, split_item, swap_inv_item, swap_item, use_item, wrap_item,
     InventoryFailure, InventoryFailureTail, ItemDamage, ItemInfo, ItemSpellEntry, ItemUseSpell,
     UseItemTarget, BAG_PLAYER_INVENTORY, BANK_BAGS, BANK_SLOTS, ITEM_DYNFLAG_UNLOCKED,
-    ITEM_DYNFLAG_WRAPPED, ITEM_FLAG_LOOTABLE, ITEM_FLAG_WRAPPER, KEYRING_SLOTS, SLOT_BAG_FIRST,
-    SLOT_BANK_BAG_FIRST, SLOT_BANK_FIRST, SLOT_KEYRING_FIRST, SLOT_PACK_FIRST,
+    ITEM_DYNFLAG_WRAPPED, ITEM_FLAG_LOOTABLE, ITEM_FLAG_PETITION, ITEM_FLAG_WRAPPER, KEYRING_SLOTS,
+    SLOT_BAG_FIRST, SLOT_BANK_BAG_FIRST, SLOT_BANK_FIRST, SLOT_KEYRING_FIRST, SLOT_PACK_FIRST,
 };
 pub use lfg::{
     lfg_comment, lfg_join, lfg_proposal_result, lfr_search, LfgBootProposal, LfgCompletionReward,

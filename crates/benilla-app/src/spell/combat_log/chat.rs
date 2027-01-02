@@ -1,9 +1,9 @@
 //! The chat lines 3.3.5a still prints beside its combat log, queued for their names; the wording
-//! law is [`crate::windows::chat::combat`].
+//! law is [`crate::frames::chat::combat`].
 
+use crate::frames::chat::combat::{self, Fills, Named, PendingCombat};
+use crate::frames::chat::ChatSink as _;
 use crate::items::RecordWait;
-use crate::windows::chat::combat::{self, Fills, Named, PendingCombat};
-use crate::windows::chat::ChatSink as _;
 use benilla_ui::frames::chat::event::ChatEventKind;
 use benilla_ui::script::ScriptValue;
 
@@ -145,7 +145,7 @@ pub(crate) fn faction_change_line(
     delta: i32,
     generic: bool,
     bonus: f32,
-) -> Option<(PendingCombat, Option<crate::windows::unit::CombatText>)> {
+) -> Option<(PendingCombat, Option<crate::frames::unit::CombatText>)> {
     if delta == 0 {
         return None;
     }
@@ -166,7 +166,7 @@ pub(crate) fn faction_change_line(
             ..Fills::default()
         },
     );
-    let text = (!generic).then(|| crate::windows::unit::CombatText {
+    let text = (!generic).then(|| crate::frames::unit::CombatText {
         message_type: "FACTION",
         args: vec![
             ScriptValue::Str(name.to_string()),

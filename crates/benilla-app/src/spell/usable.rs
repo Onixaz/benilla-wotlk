@@ -22,15 +22,15 @@ use benilla_formats::{
     SPELL_EFFECT_TRADE_SKILL,
 };
 
+use crate::frames::battlefield::INSTANCE_TYPE_ARENA;
 use crate::items::Items;
 use crate::net::Objects;
 use crate::spell::Cooldowns;
 use crate::spell::{SpellModifiers, OP_COST};
 use crate::target::{can_assist, can_attack, Factions};
-use crate::windows::battlefield::INSTANCE_TYPE_ARENA;
 use benilla_session::net::{NetCommands, ObjectStore, Reputations};
 
-use crate::windows::action::{Spells, SpellsAt};
+use crate::frames::action::{Spells, SpellsAt};
 
 /// Leg 8's caster unit flag.
 use crate::player::UNIT_FLAG_IN_COMBAT;
@@ -212,7 +212,7 @@ pub(crate) struct UsableCtx<'a> {
     /// The power cost's live inputs (the totem branch's bar and catalog), borrowed once per walk.
     pub(crate) cost: PowerCostCtx<'a>,
     pub(crate) predicted: Predicted,
-    /// Every carried entry's count for the frame ([`crate::windows::items::carried_counts`]).
+    /// Every carried entry's count for the frame ([`crate::frames::items::carried_counts`]).
     pub(crate) carried: &'a std::collections::HashMap<u32, u32>,
     /// `TotemCategory.dbc`, for leg 3's tool categories (`0x80923a`); absent without the table.
     pub(crate) tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
@@ -839,7 +839,7 @@ pub(crate) struct WornItem {
 /// type 4) and holds the item's cached template: unless the template's flags carry `0x200000`, an
 /// item whose charges are negative, or whose cooldown or category cooldown is past 15 minutes
 /// (signed, `> 0xdbba0` ms), is refused. `worn` is the worn copy a template with no on-use spell is
-/// read through ([`crate::windows::items::worn_use_copy`], `0x5a86b0`): its base charges and
+/// read through ([`crate::frames::items::worn_use_copy`], `0x5a86b0`): its base charges and
 /// cooldowns are the instance's, a use enchant's first (`0x706f40`, `0x707e90`). Without one they
 /// are the template's first on-use block's (a spell, trigger 0: `0x706bf0`, `0x706c50`), 0 with
 /// none.
@@ -899,7 +899,7 @@ pub(crate) fn item_on_hold(
 /// The item arm of the usable compute, gate by gate:
 ///
 /// 1. a held count of 0 answers `(false, false)` (`0x5a9eb4`). The bar passes its slot's count
-///    ([`crate::windows::action::slots::item_count`], `0x5a8a60`): a spent charged copy or a use
+///    ([`crate::frames::action::slots::item_count`], `0x5a8a60`): a spent charged copy or a use
 ///    spell short of reagents reads 0 and greys.
 /// 2. The item cooldown test answers `(false, false)`. It asks with the item's first on-use spell
 ///    and the item entry as the key: an on-hold-record test, so a running cooldown or the GCD never
@@ -1200,9 +1200,9 @@ pub(crate) fn spell_usable(
 #[derive(Clone, Copy)]
 pub(crate) struct PowerCostCtx<'a> {
     pub(crate) player: Option<&'a ObjectStore>,
-    pub(crate) slots: Option<&'a crate::windows::action::ActionSlots>,
-    pub(crate) bound: Option<&'a crate::windows::macros::MacroBoundSpells>,
-    pub(crate) pet_bar: Option<&'a crate::windows::pet::PetBar>,
+    pub(crate) slots: Option<&'a crate::frames::action::ActionSlots>,
+    pub(crate) bound: Option<&'a crate::frames::macros::MacroBoundSpells>,
+    pub(crate) pet_bar: Option<&'a crate::frames::pet::PetBar>,
     pub(crate) catalog: Option<&'a benilla_formats::SpellCatalog>,
     pub(crate) skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
     pub(crate) items: Option<&'a Items>,
@@ -1294,7 +1294,7 @@ fn totem_cost(
         for j in 0..count as u32 {
             let slot = (first + j + TOTEM_SLOT_BASE) as u8;
             let spell_id = match ctx.slots {
-                Some(slots) => crate::windows::action::slots::cost_slot_spell(
+                Some(slots) => crate::frames::action::slots::cost_slot_spell(
                     slot,
                     slots,
                     ctx.bound,
@@ -1521,7 +1521,7 @@ pub(crate) struct Predicted {
 
 impl Predicted {
     /// Each CVar's integer; a harness without the table reads the registered "1".
-    pub(crate) fn read(cvars: Option<&crate::host::cvars::Cvars>) -> Self {
+    pub(crate) fn read(cvars: Option<&crate::runtime::cvars::Cvars>) -> Self {
         let on = |name| {
             cvars
                 .and_then(|c| c.num(name))
@@ -2016,9 +2016,9 @@ mod tests {
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
-        let mut objs = crate::windows::items::TestObjects::new();
+        let mut objs = crate::frames::items::TestObjects::new();
         let objects = objs.get();
-        let carried = crate::windows::items::carried_counts(&store.0, &objects);
+        let carried = crate::frames::items::carried_counts(&store.0, &objects);
         let spell_mods = SpellModifiers::default();
         spell_usable(
             1,
@@ -3070,9 +3070,9 @@ mod tests {
             let items = Items::default();
             let (tx, _rx) = crossbeam_channel::unbounded();
             let commands = NetCommands(tx);
-            let mut objs = crate::windows::items::TestObjects::new();
+            let mut objs = crate::frames::items::TestObjects::new();
             let objects = objs.get();
-            let carried = crate::windows::items::carried_counts(&store.0, &objects);
+            let carried = crate::frames::items::carried_counts(&store.0, &objects);
             spell_usable(
                 1,
                 d,
@@ -3109,9 +3109,9 @@ mod tests {
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
-        let mut objs = crate::windows::items::TestObjects::new();
+        let mut objs = crate::frames::items::TestObjects::new();
         let objects = objs.get();
-        let carried = crate::windows::items::carried_counts(&store.0, &objects);
+        let carried = crate::frames::items::carried_counts(&store.0, &objects);
         let spell_mods = SpellModifiers::default();
         let mut ctx = ctx(store, &cooldowns, &reputations, &carried, &spell_mods);
         ctx.self_auras = self_auras;
@@ -3228,9 +3228,9 @@ mod tests {
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
-        let mut objs = crate::windows::items::TestObjects::new();
+        let mut objs = crate::frames::items::TestObjects::new();
         let objects = objs.get();
-        let carried = crate::windows::items::carried_counts(&store.0, &objects);
+        let carried = crate::frames::items::carried_counts(&store.0, &objects);
         let spell_mods = SpellModifiers::default();
         let mut c = ctx(store, &cooldowns, &reputations, &carried, &spell_mods);
         c.self_auras = self_auras;
@@ -3655,9 +3655,9 @@ mod tests {
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 10),
             (benilla_protocol::field::FIELD_UNIT_AURASTATE, 0x2),
         ]));
-        let mut objs = crate::windows::items::TestObjects::new();
+        let mut objs = crate::frames::items::TestObjects::new();
         let objects = objs.get();
-        let carried = crate::windows::items::carried_counts(&me.0, &objects);
+        let carried = crate::frames::items::carried_counts(&me.0, &objects);
         for (target, expect) in [(&healthy, false), (&low, true)] {
             let ctx = UsableCtx {
                 self_auras: None,
@@ -3763,9 +3763,9 @@ mod tests {
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
-        let mut objs = crate::windows::items::TestObjects::new();
+        let mut objs = crate::frames::items::TestObjects::new();
         let objects = objs.get();
-        let carried = crate::windows::items::carried_counts(&me.0, &objects);
+        let carried = crate::frames::items::carried_counts(&me.0, &objects);
         let spell_mods = SpellModifiers::default();
         let (_, soul) = crate::units::unit_auras::aura_unit_for_test(&[6788]);
         let shield = SpellDisplay {
@@ -3944,7 +3944,7 @@ mod tests {
         let spell_mods = SpellModifiers::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
-        let mut objs = crate::windows::items::TestObjects::new();
+        let mut objs = crate::frames::items::TestObjects::new();
         let objects = objs.get();
         let d = SpellDisplay {
             reagents: [
@@ -4022,7 +4022,7 @@ mod tests {
         let spell_mods = SpellModifiers::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
-        let mut objs = crate::windows::items::TestObjects::new();
+        let mut objs = crate::frames::items::TestObjects::new();
         let objects = objs.get();
         let c = ctx(&store, &cooldowns, &reputations, &carried, &spell_mods);
         let use_spell = ItemUseSpell {
@@ -4173,7 +4173,7 @@ mod tests {
         let spells = Spells::empty_for_tests();
         let spell_mods = SpellModifiers::default();
         deps.with_objects(|objects, items, commands| {
-            let carried = crate::windows::items::carried_counts(&store.0, objects);
+            let carried = crate::frames::items::carried_counts(&store.0, objects);
             let mut c = ctx(&store, &cooldowns, &reputations, &carried, &spell_mods);
             c.sub_classes = sub_classes;
             c.item_dbc = Some(&item_dbc);
@@ -4481,9 +4481,9 @@ mod tests {
 
     /// The bar state the totem branch reads, owned for one test.
     struct TotemBar {
-        slots: crate::windows::action::ActionSlots,
-        bound: crate::windows::macros::MacroBoundSpells,
-        pet_bar: crate::windows::pet::PetBar,
+        slots: crate::frames::action::ActionSlots,
+        bound: crate::frames::macros::MacroBoundSpells,
+        pet_bar: crate::frames::pet::PetBar,
         items: Items,
         catalog: benilla_formats::SpellCatalog,
     }
@@ -4639,11 +4639,11 @@ mod tests {
         assert_eq!(call_cost(&bar, &call, &p), 50, "a macro without a spell");
         bar.set(133, 9999, ACTION_KIND_ITEM);
         assert_eq!(call_cost(&bar, &call, &p), 50, "item template missing");
-        let mut pet = crate::windows::pet::PetBar::default();
+        let mut pet = crate::frames::pet::PetBar::default();
         pet.spells.pet_guid = 0x77;
         pet.spells.bar[0] = benilla_protocol::messages::PetActionEntry::from((1u32 << 24) | 102);
         bar.pet_bar = pet;
-        bar.set(133, 0, crate::windows::action::ACTION_KIND_PET);
+        bar.set(133, 0, crate::frames::action::ACTION_KIND_PET);
         assert_eq!(call_cost(&bar, &call, &p), 80, "pet action spell");
     }
 
@@ -4923,9 +4923,9 @@ mod tests {
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
-        let mut objs = crate::windows::items::TestObjects::new();
+        let mut objs = crate::frames::items::TestObjects::new();
         let objects = objs.get();
-        let carried = crate::windows::items::carried_counts(&store.0, &objects);
+        let carried = crate::frames::items::carried_counts(&store.0, &objects);
         let spell_mods = SpellModifiers::default();
         let slots: Vec<(u8, u32, u8)> = (0u8..).zip(held).map(|(i, &s)| (i, s, 1)).collect();
         let auras = crate::units::unit_auras::UnitAuras::of(1, &slots);

@@ -148,6 +148,7 @@ fn extract_one(
     zkey: order::ZKey,
     out: &mut Vec<ExtractedQuad>,
 ) {
+    let mut corners = None;
     let (rect, alpha, content, clip, scale) = match target {
         ZTarget::Frame(fh) => {
             let frame = model.arena.frame(fh);
@@ -326,16 +327,12 @@ fn extract_one(
                 data_ref.and_then(|d| backdrop::plain_piece(d).map(|p| (d, p)))
             {
                 let mut rect = model.region_resolved.get(&rh).copied();
-                if let (Some(r), Some(&(dx, dy))) = (rect.as_mut(), model.anims.offsets.get(&rh)) {
-                    r.left += dx;
-                    r.right += dx;
-                    r.bottom += dy;
-                    r.top += dy;
-                }
+                let corners = animated(model, rh, &mut rect, false);
                 out.push(ExtractedQuad {
                     target,
                     z: zkey.raw(),
                     rect,
+                    corners,
                     alpha: owner_frame.map_or(1.0, |f| f.effective_alpha()),
                     content: QuadContent::Backdrop {
                         path: path.clone(),
@@ -365,13 +362,6 @@ fn extract_one(
             if data.tile != (false, false) {
                 data.tex_coords = tile_uv(model, &data, rect);
             }
-            // An animation's translation moves the drawn quad only, not the layout rect.
-            if let (Some(r), Some(&(dx, dy))) = (rect.as_mut(), model.anims.offsets.get(&rh)) {
-                r.left += dx;
-                r.right += dx;
-                r.bottom += dy;
-                r.top += dy;
-            }
             if let (Some(r), Some([dx, dy])) = (rect.as_mut(), pushed_offset) {
                 r.left += dx;
                 r.right += dx;
@@ -382,6 +372,8 @@ fn extract_one(
                 region.map(|r| r.kind),
                 Some(crate::widget::RegionKind::FontString)
             );
+            // Animations move the drawn quad only, not the layout rect.
+            corners = animated(model, rh, &mut rect, is_text);
             // Generated art fills only an empty slot (`ColorPickerFrame.xml` sets none).
             let content = if let Some(art) =
                 color_art.filter(|_| data.texture.is_none() && data.fill.is_none())
@@ -460,6 +452,7 @@ fn extract_one(
         target,
         z,
         rect,
+        corners,
         alpha,
         content,
         clip,
@@ -481,6 +474,21 @@ fn extract_one(
             out,
         );
     }
+}
+
+/// Apply this tick's animation moves to a region's drawn `rect`; the corners when it no longer is
+/// one.
+fn animated(
+    model: &super::model::Model,
+    rh: crate::widget::RegionHandle,
+    rect: &mut Option<Rect>,
+    text: bool,
+) -> Option<Box<[[f32; 2]; 4]>> {
+    let moves = model.anims.moves.get(&rh)?;
+    let r = rect.as_mut()?;
+    let (moved, corners) = super::anim::quad::moved(*r, moves, text, model.layout_unit());
+    *r = moved;
+    corners.map(Box::new)
 }
 
 /// The colour a Texture region draws with: texel × vertex colour per channel, alpha included (the

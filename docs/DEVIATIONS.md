@@ -53,7 +53,7 @@ addon calls (#399).
   friend, invite, conversation or block row, and with every count at 0 no such row exists.
 - **The console screen.** benilla has no drop-down console: a console line comes in through
   `/console` and its output is a system line in chat. Of the console's own fourteen commands
-  (`0x766240`-`0x766265`) only `repeat` is built (`crates/benilla-app/src/host/console.rs`); the
+  (`0x766240`-`0x766265`) only `repeat` is built (`crates/benilla-app/src/runtime/console.rs`); the
   thirteen that set the screen's look, size, font and history act on a screen benilla does not
   draw and are not registered.
 - **Knowledge base.** The help frame downloads its articles over HTTP from a Blizzard web
@@ -209,7 +209,7 @@ issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 | `SoundSamplePreferences` | 12340 loads it and never reads it |
 | `SoundWaterType` | 12340 loads it and never reads it |
 | `UISoundLookups` | 12340 loads it and never reads it |
-| `VideoHardware` | the graphics defaults by video card (`0x76ba30`). Its newest cards are from about 2006 and cannot run benilla, so every card that can takes the fallback row, 693, whose values the CVar table already holds (`crates/benilla-app/src/host/cvars/table.rs`). 12340 also keeps the last run's row in the Windows registry and asks "Hardware changed. Reload default settings?" when it differs (`0x76b620`); here it never would, so benilla keeps no such record and never asks |
+| `VideoHardware` | the graphics defaults by video card (`0x76ba30`). Its newest cards are from about 2006 and cannot run benilla, so every card that can takes the fallback row, 693, whose values the CVar table already holds (`crates/benilla-app/src/runtime/cvars/table.rs`). 12340 also keeps the last run's row in the Windows registry and asks "Hardware changed. Reload default settings?" when it differs (`0x76b620`); here it never would, so benilla keeps no such record and never asks |
 | `WorldChunkSounds` | the per-chunk zone sound override (`0x4cd870` builds it, `0x4c68e0` reads it on each location update) looks up a table that has no rows in 3.3.5a, so it never overrides anything |
 | `WorldSafeLocs` | read only by the admin `worldport` console command (`0x407210`), not planned (#1119); the graveyard branch of `GetMapLandmarkInfo` (`0x545a30`) never runs, since the landmark builder (`0x546310`) never sets its flag |
 
@@ -218,7 +218,7 @@ issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 On macOS benilla answers as the Mac build of 12340: `IsMacClient()` is 1, the `platform="mac"` rows
 of a binding file register, and the Mac build's own 23 verbs and 12 CVars exist
 (`crates/benilla-ui/src/script/mac_client.rs`, `REGISTERED_MAC` in
-`crates/benilla-app/src/host/cvars/table.rs`). What those verbs drive is left out, and the UI layer
+`crates/benilla-app/src/runtime/cvars/table.rs`). What those verbs drive is left out, and the UI layer
 (`crates/benilla-app/assets/ui/FrameXMLFixes.xml`) hides `GameMenuButtonMacOptions` and restores
 `GameMenuFrame`'s height and `GameMenuButtonUIOptions`'s anchor so the game menu is the same on
 every platform. The addresses in this table are the Mac build's.
@@ -284,12 +284,13 @@ up. 12340 takes both only where the name reaches the archives or Windows:
 ## Performance gates
 
 Gates 12340 does not have, kept because they cost less than what they skip. None hides anything
-12340 would show on screen, but for the shadow in the last row, and none stops a rig 12340's culls
-set animating.
+12340 would show on screen, but for a woken doodad's first particles and the shadow in the last row,
+and none stops a rig 12340's culls set animating.
 
 | Where | 12340 | benilla |
 |---|---|---|
 | Static doodads (`crates/benilla-scene/src/static_gx/cull.rs`) | tests each placement's sphere (`0x799980`) | bakes a 133 yd cell into one draw and tests the cell's box, so a kept cell draws the placements 12340 would have culled |
+| A placed doodad out of its fade range (`crates/benilla-world/src/terrain_stream/spawn/dormancy.rs`) | keeps the model and leaves it off the animate list (the scene add returns at `0x791daf`, ahead of the set at `0x791e33`). Its sequence runs on, as its cursor is the scene's time less its start (`0x82f46a`-`0x82f4d8`), and its emitters step through the time away once it is listed again (`0x828ccc`-`0x828cfe`, `0x97acb0`) | takes its moving parts, bones, emitters and trails out of the world 12 yd past the range and makes them again 4 yd past it, so its sequence and particles start afresh, at the faint end of its fade. `WOW_DORMANT=0` turns this off |
 | Terrain (`crates/benilla-scene/src/scene_draw/terrain.rs`) | draws each chunk of the render-chunk list by itself (`0x799e80`-`0x799ee2`) | draws a cell of 4 by 4 chunks as one mesh when the list names any of them |
 | A kept model's batches (`crates/benilla-scene/src/scene_draw/views.rs`) | draws them all (`0x821c7f`) | drops the ones whose own box is off screen |
 | A culled rig (`crates/benilla-app/src/units/creature_anim/lod.rs`) | unlinks the model at once (`0x823f10`) | stops posing it after half a second out of the list, so a camera swing costs no table moves |
@@ -403,6 +404,21 @@ means and records the difference here.
   loop; the second test, a few instructions later (`0x746863`), returns and leaves it (`0x7468f7`). Nothing
   asks again until the next change, so a creature with such a sound that mounts can fall silent.
 - **benilla:** the loop plays on.
+
+### Animation: a repeating Scale that overruns its end
+
+- **12340:** When a looping animation group runs past its end within one tick, each animation takes its
+  full effect back before the next pass starts. A Scale animation does it with its own step
+  (`0x498150`), which divides each corner's distance from the origin by `1 - scale` instead of by the
+  scale. So a repeating Scale of 2 draws upside down and oversized for that tick, and the shorter its
+  duration, the more often.
+- **benilla:** divides by the scale, so the tick shows the new pass alone.
+
+### Animation: the Scale factor's warning
+
+- **12340:** The XML loader's warning for a `scaleX` or `scaleY` under 0.001 passes the floor as a
+  double to a `%d` (`0x49bd7f`, `0x49bde5`), so the log says "Value must be at least -755914244."
+- **benilla:** prints 0.001.
 
 ### Animation: a flinch over a Knockdown
 

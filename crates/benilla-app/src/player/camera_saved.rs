@@ -44,30 +44,25 @@ pub(crate) fn save_to_cvars(world: &mut World) {
     else {
         return;
     };
-    world.resource_scope(|world, rig: Mut<CameraControl>| {
-        if let Some(mut cvars) = world.get_resource_mut::<crate::host::cvars::Cvars>() {
-            save_settings(&rig, Some(pitch), &mut cvars);
-        }
-    });
+    save_settings(world, Some(pitch));
 }
 
 /// `0x5ff320`: the distance a seat's exit will restore while one is kept, else the zoom's target,
 /// into `cameraSavedVehicleDistance` while the vehicle zoom is on, else `cameraSavedDistance`; and
 /// the pitch.
-pub(super) fn save_settings(
-    rig: &CameraControl,
-    pitch: Option<f32>,
-    cvars: &mut crate::host::cvars::Cvars,
-) {
+pub(super) fn save_settings(world: &mut World, pitch: Option<f32>) {
+    let Some(rig) = world.get_resource::<CameraControl>() else {
+        return;
+    };
     let distance = rig.vehicle_exit_zoom.unwrap_or(rig.target_distance);
     let row = if rig.vehicle_zoom {
         super::camera_zoom::CVAR_VEHICLE_DISTANCE
     } else {
         CVAR_DISTANCE
     };
-    cvars.set(row, &format!("{distance:.6}"));
+    crate::runtime::cvars::set(world, row, &format!("{distance:.6}"));
     if let Some(p) = pitch {
-        cvars.set(CVAR_PITCH, &format!("{:.6}", pitch_to_file(p)));
+        crate::runtime::cvars::set(world, CVAR_PITCH, &format!("{:.6}", pitch_to_file(p)));
     }
 }
 
@@ -77,7 +72,7 @@ pub(super) fn save_settings(
 pub(crate) fn restore_from_cvars(world: &mut World) {
     let read = |world: &World, name: &str| {
         world
-            .get_resource::<crate::host::cvars::Cvars>()
+            .get_resource::<crate::runtime::cvars::Cvars>()
             .and_then(|c| c.num(name))
             .filter(|v| v.is_finite())
     };

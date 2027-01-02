@@ -195,19 +195,24 @@ fn takes_vm(params: &str) -> bool {
 /// Holders that call no Lua, argued: (file, item, why).
 const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
     (
-        "windows/chat/input/mod.rs",
+        "frames/chat/input/mod.rs",
         "chat_arm",
         "reads global strings and writes the model's session asks; its lines are added by the caller with the `World`",
     ),
     (
-        "windows/chat/recruitment.rs",
+        "frames/chat/recruitment.rs",
         "cvar_leave",
         "strips the recruitment Shortcut from the model's window lists ahead of the record lookup; its events fire in the caller's turn with the `World` lent",
     ),
     (
-        "windows/chat/recruitment.rs",
+        "frames/chat/recruitment.rs",
         "cascade_run",
         "strips the recruitment Shortcut from the model's window lists ahead of the record lookup; its events fire in the caller's turn with the `World` lent",
+    ),
+    (
+        "units/combat_text/mod.rs",
+        "melee_impact_text",
+        "reads the miss word's global raw, which runs no Lua",
     ),
     (
         "target/click.rs",
@@ -235,8 +240,8 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the focus and the names a token resolves through off the model",
     ),
     (
-        "ui_host/portrait/mod.rs",
-        "sync_portraits",
+        "frames/portraits.rs",
+        "feed_portrait_subjects",
         "reads the focus off the model for the focus portrait",
     ),
     (
@@ -245,12 +250,12 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the unit and facing the inspect pane's `SetUnit` bound off the model",
     ),
     (
-        "windows/companion.rs",
+        "frames/companion.rs",
         "sync_companion_booth",
         "reads the creature and facing `CompanionModelFrame` holds off the model as the model frame renders (`0x960240`)",
     ),
     (
-        "windows/pet_doll.rs",
+        "frames/pet_doll.rs",
         "sync_pet_booth",
         "reads the facing `PetModelFrame` holds off the model as the model frame renders (`0x960240`)",
     ),
@@ -270,22 +275,22 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the name build's flag tags and medal lines raw off the VM's globals at the build (`0x819d40`)",
     ),
     (
-        "windows/action/drain.rs",
+        "frames/action/drain.rs",
         "go_opener",
         "one GameObject opener as a press: it reads whether the VM is up and raises on the handler queue, which `press_step` fires with the `World` lent",
     ),
     (
-        "windows/action/drop_item.rs",
+        "frames/action/drop_item.rs",
         "drop_unit_leg",
         "reads the cursor payload and the unit token off the model; the equip, the trade add and the initiate run in `UiEvents::world` closures, which `press_step` fires with the `World` lent",
     ),
     (
-        "windows/action/drop_item.rs",
+        "frames/action/drop_item.rs",
         "world_click_unit_leg",
         "reads the cursor payload and coins off the model; the trade add and the initiate run in `UiEvents::world` closures, which `press_step` fires with the `World` lent",
     ),
     (
-        "ui_host/script_calls.rs",
+        "frames/lua_api/calls.rs",
         "apply_one",
         "applies one script call, reading the model's tokens; it raises on the handler queue, which its caller fires with the `World` lent",
     ),
@@ -295,37 +300,37 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the modified-click table on the Rust side, and its handler writes the object stores      the view would read",
     ),
     (
-        "windows/unit/tokens.rs",
+        "frames/unit/tokens.rs",
         "UnitVm",
         "reads the focus and the name lookup off the VM's model for the app's resolver, and calls no Lua",
     ),
     (
-        "windows/unit.rs",
+        "frames/unit.rs",
         "TargetSetTail",
         "the selection setter's writes into the VM's model; its raises run after it with the `World` lent",
     ),
     (
-        "windows/char.rs",
+        "frames/char.rs",
         "sync_char_booth",
         "reads the character pane's facing off the model",
     ),
     (
-        "windows/tabard.rs",
+        "frames/tabard.rs",
         "sync_tabard_booth",
         "reads the designer's shown flag and the pane's facing off the model",
     ),
     (
-        "windows/quest_share.rs",
+        "frames/quest_share.rs",
         "drain_quest_share",
         "takes the confirms `ConfirmAcceptQuest` queued, a field drain",
     ),
     (
-        "windows/battlefield_score.rs",
+        "frames/battlefield_score.rs",
         "drain_battlefield_score",
         "takes the score requests `RequestBattlefieldScoreData` queued, a field drain",
     ),
     (
-        "windows/follow.rs",
+        "frames/follow.rs",
         "drain_follow",
         "takes the follow requests the verbs queued, a field drain",
     ),
@@ -335,22 +340,22 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "reads the focus off the model",
     ),
     (
-        "windows/minimap/mod.rs",
+        "frames/minimap/mod.rs",
         "emit_minimap",
         "reads the town filter off the model",
     ),
     (
-        "windows/dressup.rs",
+        "frames/dressup.rs",
         "sync_dressup_booth",
         "reads the shown pane and its facing off the model",
     ),
     (
-        "windows/stable/mod.rs",
+        "frames/stable/mod.rs",
         "sync_stable_booth",
         "reads the pane's facing and creature off the model",
     ),
     (
-        "windows/loot/net.rs",
+        "frames/loot/net.rs",
         "on_money_notify",
         "reads the money line's global strings off the VM",
     ),
@@ -385,12 +390,12 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "the inline module's cursor driver: reads the payload's icon off the model",
     ),
     (
-        "ui_host/script/glue_mgr.rs",
+        "glue/glue_mgr.rs",
         "head",
         "the glue idle's head: reads the agreements' CVars and seats tables on a new glue VM; every raise is `drive_glue_mgr`'s, with the `World` lent",
     ),
     (
-        "ui_host/script/glue_scene.rs",
+        "glue/glue_scene.rs",
         "feed_stock_glue_preview",
         "reads the shown glue pane and the select cells off the model for the booth",
     ),
@@ -433,7 +438,7 @@ fn argued(rel: &str, item: &str) -> bool {
 /// parameter list or `SystemParam` struct holds the VM but one argued in [`CALLS_NO_LUA`]. Read off the source, as no schedule lists handlers.
 #[test]
 fn every_holder_of_the_vm_lends_the_world() {
-    use crate::test_support::{fn_items, rel_path, rust_files, src_dir};
+    use crate::game_test_support::{fn_items, rel_path, rust_files, src_dir};
     // An inline test module, wherever it sits; `mod tests;` is only a declaration.
     let test_module =
         regex::Regex::new(r"\r?\n#\[cfg\(test\)\]\r?\n(?:#\[[^\n]*\]\r?\n)*mod \w+ \{")
@@ -499,7 +504,7 @@ fn every_holder_of_the_vm_lends_the_world() {
 /// ([`super::safe_world`]), never a view, a write handle, a read handle or a standing loan.
 #[test]
 fn no_borrowed_view_is_left_in_the_tree() {
-    use crate::test_support::{rel_path, rust_files, src_dir};
+    use crate::game_test_support::{rel_path, rust_files, src_dir};
     let names = [
         ["Lend", "Live"].concat(),
         ["Owned", "Mut"].concat(),
@@ -693,7 +698,7 @@ fn a_verbs_unique_signal_shares_the_queue_and_the_shutdown_empties_it() {
     super::live::with_live_world(app.world_mut(), |s| {
         s.run("CollapseQuestHeader(0)").unwrap()
     });
-    super::lifecycle::shutdown_tail(app.world_mut());
+    crate::frames::lifecycle::shutdown_tail(app.world_mut());
     app.update();
     assert_eq!(seen(&app), "", "the shutdown emptied the queue");
 }
@@ -1053,7 +1058,8 @@ fn no_scheduled_system_writes_the_handler_queue_without_the_world() {
 #[test]
 fn the_live_view_has_no_conflicting_access() {
     let mut world = World::new();
-    let _ = bevy::ecs::system::SystemState::<super::live::LiveView>::new(&mut world);
+    let _ =
+        bevy::ecs::system::SystemState::<crate::frames::lua_api::live::LiveView>::new(&mut world);
 }
 
 #[test]
@@ -1066,10 +1072,10 @@ fn batch5_live_verbs_wire_to_world_state_and_commands() {
     let (tx, rx) = crossbeam_channel::unbounded();
     app.insert_resource(NetCommands(tx));
     app.insert_resource(SelfGuid(Some(ME)));
-    app.init_resource::<crate::windows::trainer::TrainerOpen>();
-    app.init_resource::<crate::windows::trainer::TrainerAsked>();
-    app.init_resource::<crate::windows::party::GroupState>();
-    app.init_resource::<crate::windows::instance::InstanceState>();
+    app.init_resource::<crate::frames::trainer::TrainerOpen>();
+    app.init_resource::<crate::frames::trainer::TrainerAsked>();
+    app.init_resource::<crate::frames::party::GroupState>();
+    app.init_resource::<crate::frames::instance::InstanceState>();
     app.init_resource::<crate::items::Items>();
     app.init_resource::<crate::player::Player>();
     app.world_mut()
@@ -1103,7 +1109,7 @@ fn batch5_live_verbs_wire_to_world_state_and_commands() {
     app.insert_resource(GuidIndex([(ME, me), (other_guid, other)].into()));
 
     let mut script = UiScript::new().unwrap();
-    benilla_ui::script::set_apply(script.lua(), crate::ui_host::script_calls::apply_in_call);
+    benilla_ui::script::set_apply(script.lua(), crate::frames::lua_api::calls::apply_in_call);
     script.set_unit_guids(&benilla_ui::script::UnitGuids {
         player: ME,
         target: other_guid,
@@ -1143,7 +1149,7 @@ fn batch5_live_verbs_wire_to_world_state_and_commands() {
     assert!(cmds.iter().any(|c| matches!(c, ClientCommand::ReportBug { suggestion: 1, description, .. } if description == "hi")));
     assert_eq!(
         app.world()
-            .resource::<crate::windows::trainer::TrainerAsked>()
+            .resource::<crate::frames::trainer::TrainerAsked>()
             .0,
         Some(ME)
     );

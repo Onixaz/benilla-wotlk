@@ -10,7 +10,7 @@ use super::camera_channel::{Arm, SmoothChannel};
 use super::camera_dynamics::{DynamicsInput, HeadBob, SmartPivot, TerrainTilt};
 use super::camera_water::DiveTilt;
 use super::camera_zoom::ZoomLimit;
-use crate::host::cvars::camera_tuning::SmoothRows;
+use crate::runtime::cvars::camera_tuning::SmoothRows;
 use crate::target::WorldDropClick;
 use crate::units::creature_anim::{move_flags as mf, wrap_pi};
 use benilla_assets::materials::WowModelMaterial;
@@ -77,7 +77,7 @@ pub(crate) const MOUSE_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.5..=1.5;
 
 /// The camera rows' change callback: the look, zoom and follow knobs.
 pub(crate) fn on_cvar(
-    ev: On<crate::host::cvars::CvarChanged>,
+    ev: On<crate::runtime::cvars::CvarChanged>,
     mut look: ResMut<LookConfig>,
     mut zoom: ResMut<ZoomLimit>,
     mut follow: ResMut<FollowConfig>,
@@ -1308,7 +1308,7 @@ pub(crate) fn world_button(world: &mut World, button: MouseButton, down: bool, o
         super::mover_sync::last_mouse_bit_cleared(world, false);
     }
     // Off in capture mode, like `control`.
-    let capture = world.contains_resource::<crate::run_mode::CaptureMode>();
+    let capture = world.contains_resource::<crate::runtime::run_mode::CaptureMode>();
     if down && owned && b == LookButton::Right && !capture {
         world_right_press(world);
     }
@@ -1340,8 +1340,8 @@ pub(crate) fn world_right_press(world: &mut World) {
 /// press.
 pub(crate) fn arm_click_in_call(world: &mut World, right: bool) {
     let word = world
-        .get_resource::<crate::host::bindings::BindingsState>()
-        .map_or(0, crate::host::bindings::BindingsState::control_word);
+        .get_resource::<crate::runtime::bindings::BindingsState>()
+        .map_or(0, crate::runtime::bindings::BindingsState::control_word);
     let scripted = world
         .get_resource::<CameraControl>()
         .is_some_and(|r| r.world_mouse.scripted);
@@ -1367,7 +1367,7 @@ pub(crate) fn arm_click_in_call(world: &mut World, right: bool) {
         .get_resource::<crate::ui_host::script::PlayerUiClickConsumed>()
         .is_some_and(|c| c.0);
     let now = world
-        .get_resource::<crate::host::async_clock::InputEventTime>()
+        .get_resource::<crate::runtime::async_clock::InputEventTime>()
         .map_or(0, |t| t.0);
     let _ = world.run_system_cached(crate::target::latch_press_pick);
     let Some(mut tests) = world.get_resource_mut::<WorldClickTests>() else {
@@ -1432,7 +1432,7 @@ pub(crate) fn cursor_to_normal_in_call(world: &mut World) {
 fn cursor_to_normal(
     mut rig: ResMut<CameraControl>,
     cinematic: Option<Res<crate::game_world::cinematic::Cinematic>>,
-    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
+    movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
     let stash = rig.cursor_stash.take();
@@ -1475,7 +1475,7 @@ pub(crate) fn cursor_bit_returned_in_call(world: &mut World) {
 /// binds.
 pub(crate) fn default_action_in_call(world: &mut World) {
     let now = world
-        .get_resource::<crate::host::async_clock::InputEventTime>()
+        .get_resource::<crate::runtime::async_clock::InputEventTime>()
         .map_or(0, |t| t.0);
     default_action_at(world, now);
 }
@@ -1492,8 +1492,8 @@ pub(crate) fn forget_armed_presses(world: &mut World) {
 /// at the clock it read (`0x86ae20` at `0x5fac64`, passed to `0x5fa450` at `0x5fac72`).
 pub(crate) fn default_action_at(world: &mut World, now: u32) {
     let word = world
-        .get_resource::<crate::host::bindings::BindingsState>()
-        .map_or(0, crate::host::bindings::BindingsState::control_word);
+        .get_resource::<crate::runtime::bindings::BindingsState>()
+        .map_or(0, crate::runtime::bindings::BindingsState::control_word);
     let scripted = world
         .get_resource::<CameraControl>()
         .is_some_and(|r| r.world_mouse.scripted);
@@ -1541,8 +1541,8 @@ pub(crate) fn default_action_at(world: &mut World, now: u32) {
     if !right {
         crate::target::click::clear_virtual_item_on_left_click(world);
     }
-    crate::windows::action::drop_item::drop_item_on_unit(world);
-    crate::windows::action::drop_item::drop_on_world_click(world);
+    crate::frames::action::drop_item::drop_item_on_unit(world);
+    crate::frames::action::drop_item::drop_on_world_click(world);
     crate::target::click::act_on_right_click(world);
     crate::target::click::select_on_click(world);
     crate::spell::targeting::commit_ground_cast_on_click(world);
@@ -1580,9 +1580,8 @@ impl FlyCam {
         self.yaw
     }
 
-    /// The rig's pitch, for a test reading a restored view.
-    #[cfg(test)]
-    pub(crate) fn pitch_for_test(&self) -> f32 {
+    /// The rig's pitch.
+    pub(crate) fn pitch(&self) -> f32 {
         self.pitch
     }
 
@@ -1690,7 +1689,7 @@ fn engage_in_call(
 /// (`0x756f00` at `0x5fbb23`): the camera's pitch stays still and the move's pitch delta is handed
 /// back in [`LookSync::held_pitch_delta`] for the aim.
 pub(super) fn turn_by_move(
-    m: &crate::host::async_clock::LookMove,
+    m: &crate::runtime::async_clock::LookMove,
     (active, both_buttons): (LookButton, bool),
     rig: &mut CameraControl,
     cam: &mut FlyCam,
@@ -3610,7 +3609,7 @@ mod tests {
             buttons.press(MouseButton::Right);
             rig.world_mouse.update(&buttons, world_press);
             super::super::input::look_input(
-                &crate::host::bindings::BindingsState::default(),
+                &crate::runtime::bindings::BindingsState::default(),
                 &super::super::Player::default(),
                 &rig,
             )
@@ -3969,7 +3968,7 @@ mod tests {
             buttons.clear();
             world.insert_resource(buttons);
             world.insert_resource(rig);
-            world.init_resource::<crate::host::bindings::BindingsState>();
+            world.init_resource::<crate::runtime::bindings::BindingsState>();
             world.init_resource::<super::super::view_subject::ViewSubject>();
             world.init_resource::<super::super::Player>();
             let cancels = world

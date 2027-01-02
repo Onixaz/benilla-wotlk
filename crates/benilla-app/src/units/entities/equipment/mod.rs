@@ -656,9 +656,9 @@ mod item_display_tests {
             icon: Some("FIRST".into()),
             ..Default::default()
         };
-        let mut cvars = crate::host::cvars::Cvars::default();
+        let mut cvars = crate::runtime::cvars::Cvars::default();
         for (level, want) in [("0", "SECOND"), ("1", "SECOND"), ("2", "FIRST")] {
-            cvars.set("violenceLevel", level);
+            cvars.set_for_test("violenceLevel", level);
             let low = crate::units::creature_anim::spell_visual::is_low_violence(&cvars);
             assert_eq!(art(Some(&both), low), want, "violence {level}");
             assert_eq!(art(Some(&first_only), low), "FIRST");
@@ -692,10 +692,10 @@ mod item_display_tests {
             benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
         );
         assert_eq!(
-            crate::windows::items::item_icon(Some(&displays), 4242).as_deref(),
+            crate::frames::items::item_icon(Some(&displays), 4242).as_deref(),
             Some(FALLBACK_ITEM_ICON)
         );
-        assert_eq!(crate::windows::items::item_icon(None, 4242), None);
+        assert_eq!(crate::frames::items::item_icon(None, 4242), None);
     }
 
     /// The helm's race suffix is the race's ChrRaces prefix, so a Blood Elf wears its own file

@@ -5,8 +5,22 @@
 //! the cast entry from a `UNIT_SPELLCAST_SENT` listener before the outer GCD arm (`0x80b556`,
 //! `0x80b583`); a borrow held across one panics in the listener, never aliases.
 
-use benilla_ui::script::{world_loan, LiveState, ScriptValue, UiScript};
+use benilla_ui::script::{world_loan, ScriptValue, UiScript};
 use bevy::prelude::*;
+
+/// The Lua functions over the client, hung on the VM as the `World` is lent to it: the frames' own,
+/// which the host takes as a hook.
+#[derive(Resource, Clone, Copy)]
+pub(crate) struct LuaApi(pub(crate) fn(&mut World, &mut UiScript));
+
+/// The functions the client's plugin seated; a test's partial world takes the client's own.
+fn lua_api(world: &World) -> LuaApi {
+    #[cfg(test)]
+    if !world.contains_resource::<LuaApi>() {
+        return super::test_live::CLIENT_API;
+    }
+    *world.resource::<LuaApi>()
+}
 
 /// Run `f` on the VM with the `World` lent to every verb it reaches; `None` with no VM. The VM stays
 /// in the `World`: `f` gets another handle on it, so a nested step reads it there too.
@@ -22,14 +36,10 @@ pub(crate) fn lend_to<R>(
     f: impl FnOnce(&mut UiScript) -> R,
 ) -> R {
     let lua = script.lua().clone();
-    world_loan::set_live_access(live_access);
-    world_loan::set_reputation_access(crate::windows::reputation::live_access);
-    benilla_ui::script::set_apply(&lua, crate::ui_host::script_calls::apply_in_call);
+    lua_api(world).0(world, script);
     benilla_ui::script::set_world_frame_step(&lua, crate::game_loop::run_world_frame_work);
-    benilla_ui::script::set_answer(&lua, crate::ui_host::script_calls::answer_in_call);
-    world.insert_resource(crate::windows::cast::MacroCasts(script.macro_run()));
     // The host's CVar writes since Lua last ran are what `GetCVar` answers (one table, `0x7668c0`).
-    crate::host::cvars::reach_vm(world, script);
+    crate::runtime::cvars::reach_vm(world, script);
     // A VM held out of the `World` (the world-entry addon walk, `/reload`) sits in it for the loan,
     // so every verb, step and raise the call reaches finds the VM that called: 12340 has one Lua
     // state (loaded at `0x81acc9`), and a raise runs its listeners inside the call (`0x81b530`).
@@ -70,14 +80,21 @@ pub(crate) fn with_world<R>(f: impl FnOnce(&mut World) -> R) -> Option<R> {
     world_loan::with_lent::<World, R>(f)
 }
 
+/// Run `f` with the world's VM taken out of it, then put back: a host step that both reads the
+/// `World` and calls into the VM, lending the `World` itself where Lua runs. `None` with no VM.
+pub(crate) fn with_vm_out<R>(
+    world: &mut World,
+    f: impl FnOnce(&mut World, &mut UiScript) -> R,
+) -> Option<R> {
+    let mut script = world.remove_non_send_resource::<UiScript>()?;
+    let out = f(world, &mut script);
+    world.insert_non_send_resource(script);
+    Some(out)
+}
+
 /// Fire `event` with the `World` lent: the step's raise, holding no borrow.
 pub(crate) fn raise(world: &mut World, event: &'static str, args: Vec<ScriptValue>) {
     lend(world, |script| script.fire_event(event, args));
-}
-
-/// The verbs' view over the lent `World`, built for the one read.
-fn live_access(f: &mut dyn FnMut(&mut dyn LiveState)) -> bool {
-    with_world(|w| super::live::with_world_view(w, |l| f(l))).is_some()
 }
 
 #[cfg(test)]

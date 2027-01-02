@@ -205,3 +205,43 @@ fn the_frame_flag_setters_read_their_argument_with_default_on() {
     )
     .unwrap();
 }
+
+/// `0x49f820`: 0, a negative number and NaN raise, as do a missing and a non-number argument; the
+/// scale stays.
+#[test]
+fn set_scale_refuses_what_is_no_number_above_zero() {
+    let s = script();
+    s.run(
+        r#"named = CreateFrame("Frame", "FF") unnamed = CreateFrame("Frame")
+        named:SetScale(2) unnamed:SetScale(2)"#,
+    )
+    .unwrap();
+    for (var, name) in [("named", "FF"), ("unnamed", "<unnamed>")] {
+        for (arg, message) in [
+            ("0", "SetScale(): Scale must be > 0"),
+            ("-1", "SetScale(): Scale must be > 0"),
+            ("'0'", "SetScale(): Scale must be > 0"),
+            ("0/0", "SetScale(): Scale must be > 0"),
+            ("", "SetScale(scale)"),
+            ("nil", "SetScale(scale)"),
+            ("'big'", "SetScale(scale)"),
+            ("{}", "SetScale(scale)"),
+        ] {
+            let call = format!("{var}:SetScale({arg})");
+            let expected = if message.ends_with("(scale)") {
+                format!("Usage: {name}:{message}")
+            } else {
+                format!("{name}:{message}")
+            };
+            let err = s.run(&call).unwrap_err().to_string();
+            assert!(err.contains(&expected), "{call}: {err}");
+        }
+        // A positive double that rounds to a float of 0 is left without a word (`0x48f580`).
+        s.run(&format!("{var}:SetScale(1e-50)")).unwrap();
+        let scale = format!("return {var}:GetScale()");
+        assert_eq!(s.eval::<f64>(&scale).unwrap(), 2.0, "{var}");
+        // `lua_isnumber` takes a number string.
+        s.run(&format!("{var}:SetScale('0.5')")).unwrap();
+        assert_eq!(s.eval::<f64>(&scale).unwrap(), 0.5, "{var}");
+    }
+}
