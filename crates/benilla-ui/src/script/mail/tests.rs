@@ -496,6 +496,31 @@ fn attachments_fill_free_slots_lock_their_bag_slots_and_cost_postage() {
     );
 }
 
+/// 12340 chops the COD to a qword and stores its low dword (`0x56d65b`): 2^32 + 50 is 50, and 2^63
+/// is 0 where the old saturating read stored 0xFFFF_FFFF.
+#[test]
+fn the_cod_takes_12340s_chop() {
+    let mut s = opened(vec![]);
+    s.set_money(10_000);
+    with_linen(&mut s);
+    select_default_stationery(&mut s);
+    s.run("SetSendMailShowing(true) UseContainerItem(0, 1)")
+        .unwrap();
+    for (amount, want) in [
+        ("4294967346", 50),
+        ("2^63", 0),
+        ("0/0", 0),
+        ("-4294967246", 50),
+    ] {
+        s.run(&format!("SetSendMailCOD({amount})")).unwrap();
+        assert_eq!(
+            s.eval::<i64>("return GetSendMailCOD()").unwrap(),
+            want,
+            "SetSendMailCOD({amount})"
+        );
+    }
+}
+
 #[test]
 fn the_attachment_button_swaps_with_the_cursor_and_right_click_clears() {
     let mut s = opened(vec![]);

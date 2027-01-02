@@ -1258,7 +1258,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetSendMailCOD(copper) (`0x56d610`): stored only with an attachment.
+    // SetSendMailCOD(copper) (`0x56d610`): stored only with an attachment, chopped to a qword and
+    // its low dword kept (`0x56d65b`).
     g.set(
         "SetSendMailCOD",
         lua.create_function(|lua, copper: Value| {
@@ -1267,7 +1268,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .ok_or_else(|| mlua::Error::RuntimeError("Usage: SetSendMailCOD(amount)".into()))?;
             let mut model = crate::script::model_mut_of(lua);
             if num_send_items(&model) != 0 {
-                model.mail_send_cod = n as i64 as u32;
+                model.mail_send_cod = super::binding_abi::chop(n) as u32;
                 signal_event(&mut model, "SEND_MAIL_COD_CHANGED", vec![]);
             }
             Ok(())
