@@ -2459,6 +2459,7 @@ fn quest_app(
             "Chest".into(),
             String::new(),
             String::new(),
+            String::new(),
             &[0; 24],
             1.0,
             [600, 0, 0, 0, 0, 0],

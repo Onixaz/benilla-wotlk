@@ -1006,6 +1006,22 @@ impl Dispatch<'_, '_> {
         walked
     }
 
+    /// [`cursor_mode::go_object_highlightable`] at the click.
+    fn go_is_highlightable(&self, entity: Entity, guid: u64) -> bool {
+        let Ok((store, _)) = self.stores.get(entity) else {
+            return false;
+        };
+        cursor_mode::go_object_highlightable(
+            store,
+            Some(guid),
+            (self.self_store(), self.me().map(|(_, guid, _)| guid)),
+            self.skin.factions.as_deref(),
+            &self.skin.reputations,
+            self.skin.group.as_deref(),
+            &self.go_inputs,
+        )
+    }
+
     /// The GameObject's use past its highlightable gate: the GameObject's own mounted gate, its
     /// type's use handler, then its lock. A usable object out of `in_reach` goes to
     /// [`Self::walk_to_object`].
@@ -1618,10 +1634,10 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
     let (hovered, hovered_object, cursor) = (&press.hovered, &press.object, &press.cursor);
     let walk = dispatch.auto.can_auto_interact();
     let self_mounted = dispatch.mounted();
-    // A GameObject is used, never falling through to units: the use gates on highlightable (our
-    // `Point` cursor, silent), then usable, whose lock arm toasts first, even out of range.
+    // A GameObject is used, never falling through to units: the use gates on highlightable
+    // (`0x71114e`, silent), whatever cursor it shows, then usable, whose lock arm toasts first, even out of range.
     if go_is_nearest(hovered, hovered_object) {
-        // Traced (tag `use`): a `Point` cursor refuses silently; the range gray raises
+        // Traced (tag `use`): an object not highlightable refuses silently; the range gray raises
         // `ERR_USE_TOO_FAR`.
         if benilla_assets::trace::enabled_for("use") {
             let ty = hovered_object
@@ -1638,8 +1654,8 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
                 ),
             );
         }
-        if cursor.kind != cursor_mode::CursorKind::Point {
-            if let (Some(entity), Some(guid)) = (hovered_object.target, hovered_object.guid) {
+        if let (Some(entity), Some(guid)) = (hovered_object.target, hovered_object.guid) {
+            if dispatch.go_is_highlightable(entity, guid) {
                 // Walking, the range arm is the object's own: the PickLock cursor never grays, and
                 // the gray folds the lock in.
                 let in_reach = if walk {
@@ -4383,6 +4399,93 @@ mod tests {
         }
     }
 
+    /// An object of `go_type` whose template names `cursor_name`, `distance` yards off, holding
+    /// `status`.
+    fn spawn_named_object(
+        world: &mut World,
+        go_type: u32,
+        cursor_name: &str,
+        status: Option<u32>,
+        distance: f32,
+    ) -> Entity {
+        const ENTRY: u32 = 36727;
+        const GUID: u64 = 0xF110_0000_0000_0077 | (ENTRY as u64) << 24;
+        world
+            .resource_mut::<crate::game_world::go_templates::GameObjectTemplates>()
+            .insert_with_texts(
+                ENTRY,
+                go_type,
+                0,
+                "Object".into(),
+                cursor_name.into(),
+                String::new(),
+                String::new(),
+                &[0; 24],
+                1.0,
+                [0; 6],
+            );
+        if let Some(status) = status {
+            world
+                .resource_mut::<crate::windows::quest::QuestStatuses>()
+                .set_status(GUID, status);
+        }
+        let object = spawn_object(world, go_type, Vec3::new(0.0, 0.0, -distance));
+        world.entity_mut(object).insert(Guid(GUID));
+        world
+            .resource_mut::<benilla_session::net::GuidIndex>()
+            .0
+            .insert(GUID, object);
+        object
+    }
+
+    /// The classifier reads the template's cursor name and the object's quest status.
+    #[test]
+    fn an_objects_name_and_quest_reach_the_classifier() {
+        for (go_type, name, status, distance, stem) in [
+            (10, "PVP", None, 2.0, "PVP"),
+            (10, "Inspect", None, 60.0, "UnableInspect"),
+            (2, "", Some(8), 2.0, "Quest"),
+            (2, "", Some(8), 60.0, "UnableQuest"),
+            (2, "", None, 2.0, "Interact"),
+        ] {
+            let (mut world, _vendor, _rx) = walking_world(Vec3::ZERO, false);
+            let object = spawn_named_object(&mut world, go_type, name, status, distance);
+            let hover = HoveredObject {
+                target: Some(object),
+                guid: world.get::<Guid>(object).map(|g| g.0),
+                distance,
+            };
+            let cursor = world
+                .run_system_once(move |inputs: cursor_mode::CursorInputs| {
+                    cursor_mode::classify(&inputs, &Hovered::default(), &hover).0
+                })
+                .unwrap();
+            assert_eq!(cursor.stem(), stem, "type {go_type} {name:?} {status:?}");
+        }
+    }
+
+    /// The click asks the highlight check (`0x71114e`), not the cursor: an object named Point is
+    /// used, and one that fails the check is not.
+    #[test]
+    fn an_object_with_the_point_cursor_is_still_used() {
+        for (flags, used) in [(0, true), (0x10, false)] {
+            let (mut world, _vendor, rx) = walking_world(Vec3::ZERO, false);
+            let object = spawn_named_object(&mut world, 10, "Point", None, 2.0);
+            world.entity_mut(object).insert(store(&[
+                (GO_TYPE_FIELD, 10 << 8),
+                (benilla_protocol::field::FIELD_GAMEOBJECT_FLAGS, flags),
+            ]));
+            interact_with(&mut world, object);
+            let sent: Vec<ClientCommand> = rx.try_iter().collect();
+            assert_eq!(
+                sent.iter()
+                    .any(|c| matches!(c, ClientCommand::GameObjUse { .. })),
+                used,
+                "flags {flags:#x}: {sent:?}"
+            );
+        }
+    }
+
     /// The use runs the ritual's check as well (`0x70f69f`): an outsider's ritual sends nothing and
     /// says nothing, near or far; one no player made is used.
     #[test]
@@ -4813,6 +4916,17 @@ mod tests {
             cursor_mode::GO_TYPE_FISHINGNODE as u32,
             Vec3::new(0.0, 0.0, -120.0),
         );
+        // Our own bobber: another's is not highlightable, so no click reaches it.
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        let channel = benilla_protocol::field::FIELD_UNIT_CHANNEL_OBJECT;
+        world.entity_mut(me).insert(store(&[
+            (F_HEALTH, 100),
+            (F_MAXHEALTH, 100),
+            (channel, CHEST as u32),
+        ]));
         let keys = click_far_object(&mut world, node, 120.0);
         assert_eq!(keys, vec!["ERR_USE_TOO_FAR"]);
         assert!(!world.resource::<crate::player::Approach>().active());

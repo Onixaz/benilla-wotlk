@@ -1256,6 +1256,7 @@ fn plaque(uncached: bool) -> Vec<SessionEvent> {
             type_id: 9,
             display_id: 0,
             name: "Plaque".into(),
+            cursor_name: String::new(),
             open_text: String::new(),
             close_text: String::new(),
             data,

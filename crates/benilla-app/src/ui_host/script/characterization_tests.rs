@@ -17218,6 +17218,7 @@ fn a_game_object_answer_sends_the_held_entry() {
             type_id: 5,
             display_id: 0,
             name: "Crate".into(),
+            cursor_name: String::new(),
             open_text: String::new(),
             close_text: String::new(),
             data: [0; 24],

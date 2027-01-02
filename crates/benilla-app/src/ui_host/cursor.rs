@@ -81,6 +81,8 @@ fn decode_payload_cursor_rgba(
 /// Every stem [`crate::target::WorldCursor::stem`] can name, preloaded at startup.
 const CURSOR_STEMS: &[&str] = &[
     "Point",
+    // A GameObject whose cursor name is Point, refused (`0x70ce75`).
+    "UnablePoint",
     "Attack",
     "UnableAttack",
     "Speak",

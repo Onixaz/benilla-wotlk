@@ -6,6 +6,7 @@
 use bevy::prelude::*;
 
 use crate::spell::usable::{group_test, UnitStoreLookup};
+use crate::units::quest_markers::GO_TYPE_QUESTGIVER;
 use crate::units::unit_auras::UnitAuras;
 use benilla_session::net::{ObjectStore, Reputations, SelfPlayer};
 
@@ -179,7 +180,7 @@ impl Default for WorldCursor {
 impl WorldCursor {
     /// The BLP stem (`Attack`, `UnableAttack`), the key the platform cursor caches use.
     pub(crate) fn stem(&self) -> String {
-        if self.unable && self.kind != CursorKind::Point {
+        if self.unable {
             format!("Unable{}", self.kind.name())
         } else {
             self.kind.name().to_string()
@@ -566,6 +567,46 @@ pub(crate) fn go_highlightable(
     )
 }
 
+/// The highlight check (slot `+0x18`) of a streamed GameObject, which gates its cursor
+/// (`0x70ce24`) and, at the click, its use (`0x71114e`).
+pub(super) fn go_object_highlightable(
+    store: &ObjectStore,
+    guid: Option<u64>,
+    (self_store, self_guid): (Option<&ObjectStore>, Option<u64>),
+    factions: Option<&Factions>,
+    reputations: &Reputations,
+    group: Option<&crate::windows::party::GroupState>,
+    inputs: &super::lock::GoLockInputs,
+) -> bool {
+    let creator = store
+        .0
+        .gameobject_created_by()
+        .and_then(|g| inputs.objects.store(g));
+    let reaction = Some(super::ring::gameobject_reaction(
+        factions,
+        reputations,
+        super::party_of(group),
+        creator,
+        store.0.gameobject_faction(),
+        self_store,
+    ));
+    let tmpl = guid.and_then(|g| inputs.templates.get(g));
+    let traps = super::trap::TrapViewer {
+        locks: inputs.locks.as_deref().map(|l| &l.0),
+        me: self_store.map(|s| &s.0),
+        self_guid,
+        group,
+    };
+    let overrides = GoOverrides {
+        channel_owned: fishing_channel_owned(self_store, guid),
+        creator_refused: creator_only_refuses(tmpl, store, self_store),
+        trap_open: traps.trap_open(&store.0, tmpl.map_or(0, |t| t.lock_id), |g| {
+            inputs.objects.object(g)
+        }),
+    };
+    go_highlightable(store, reaction, overrides)
+}
+
 /// The FISHINGNODE override's input: our `UNIT_FIELD_CHANNEL_OBJECT` is this GameObject. False when
 /// either is unknown, as the reference answers false with no active player.
 pub(crate) fn fishing_channel_owned(
@@ -619,8 +660,32 @@ fn go_lock_cursor(
     cursor_kind_from_lock_name(name)
 }
 
-/// A highlightable GameObject's cursor (`0x4f59f0`): TEXT and the Mail types by type, any other
-/// its lock's data-named cursor or the gear.
+/// A highlightable GameObject's cursor (`0x70ce10`), grayed when the use check `refused`: the
+/// template's cursor name decides alone (`0x70ce31`), else a questgiver's quest cursor by its status
+/// (`0x70fde0`), else [`go_cursor_kind`]. Only a Pick Lock lock's cursor stays lit (`0x70fa06`).
+fn go_cursor(
+    type_id: i32,
+    cursor_name: Option<&str>,
+    quest_status: Option<u32>,
+    lock_cursor: Option<CursorKind>,
+    refused: bool,
+) -> WorldCursor {
+    let named = cursor_name
+        .filter(|n| !n.is_empty())
+        .map(cursor_from_name)
+        .or_else(|| quest_cursor(quest_status).filter(|_| type_id == GO_TYPE_QUESTGIVER));
+    let (kind, unable) = match named {
+        Some(kind) => (kind, refused),
+        None => {
+            let kind = go_cursor_kind(type_id, lock_cursor);
+            (kind, refused && kind != CursorKind::PickLock)
+        }
+    };
+    WorldCursor { kind, unable }
+}
+
+/// The types' own cursors (slot `+0x14`): TEXT and the Mail types by type, any other its lock's
+/// data-named cursor or the gear.
 fn go_cursor_kind(type_id: i32, lock_cursor: Option<CursorKind>) -> CursorKind {
     match type_id {
         GO_TYPE_TEXT => CursorKind::Inspect,
@@ -835,9 +900,10 @@ fn corpse_cursor(f: CorpseFacts) -> Option<(CursorKind, bool)> {
     // Leg 2, the PvP insignia (`0x4f80dd`): the flag, a skinning slot and a body the player cannot
     // assist, then the side's insignia, grayed beyond the spell's range.
     if let Some(max_range) = f.insignia_range.filter(|_| f.insignia) {
+        let kind = insignia_cursor(f.side);
         return Some((
-            insignia_cursor(f.side),
-            !in_skin_reach(max_range, f.dist_sq),
+            kind,
+            kind != CursorKind::Point && !in_skin_reach(max_range, f.dist_sq),
         ));
     }
     None // the reference's "else clear": Point
@@ -1000,35 +1066,18 @@ pub(super) fn classify(
         let (go_tf, store, anim) = units.get(hovered_object.target?).ok()?;
         let store = store?;
         let (self_tf, self_store) = self_q.single().ok()?;
-        let creator = store
-            .0
-            .gameobject_created_by()
-            .and_then(|g| go_inputs.objects.store(g));
-        let reaction = Some(super::ring::gameobject_reaction(
+        if !go_object_highlightable(
+            store,
+            hovered_object.guid,
+            (Some(self_store), self_guid.as_deref().and_then(|g| g.0)),
             factions.as_deref(),
             reputations,
-            party,
-            creator,
-            store.0.gameobject_faction(),
-            Some(self_store),
-        ));
-        let tmpl = hovered_object.guid.and_then(|g| go_inputs.templates.get(g));
-        let traps = super::trap::TrapViewer {
-            locks: go_inputs.locks.as_deref().map(|l| &l.0),
-            me: Some(&self_store.0),
-            self_guid: self_guid.as_deref().and_then(|g| g.0),
-            group: group.as_deref(),
-        };
-        let overrides = GoOverrides {
-            channel_owned: fishing_channel_owned(Some(self_store), hovered_object.guid),
-            creator_refused: creator_only_refuses(tmpl, store, Some(self_store)),
-            trap_open: traps.trap_open(&store.0, tmpl.map_or(0, |t| t.lock_id), |g| {
-                go_inputs.objects.object(g)
-            }),
-        };
-        if !go_highlightable(store, reaction, overrides) {
+            group.as_deref(),
+            go_inputs,
+        ) {
             return None;
         }
+        let tmpl = hovered_object.guid.and_then(|g| go_inputs.templates.get(g));
         // Until its template answers, a locked GameObject reads the gear.
         let lock_id = tmpl.map_or(0, |t| t.lock_id);
         let lock_cursor = go_lock_cursor(
@@ -1036,7 +1085,6 @@ pub(super) fn classify(
             go_inputs.locks.as_deref(),
             go_inputs.lock_types.as_deref(),
         );
-        let kind = go_cursor_kind(store.0.gameobject_type_id(), lock_cursor);
         // The ritual's own check (`0x712080`), then the shared one.
         let ritual_refused =
             ritual.refuses(store, tmpl, self_store, go_inputs, names.as_deref(), party);
@@ -1064,18 +1112,24 @@ pub(super) fn classify(
                 )
                 .blocks_usable(facts.flag_locked)
             });
-        let unable = kind != CursorKind::PickLock
-            && (ritual_refused
-                || lock_unmet
-                || !go_range.within(
-                    hovered_object.target?,
-                    hovered_object.guid,
-                    store,
-                    go_tf,
-                    Some(self_store),
-                    self_tf.translation,
-                ));
-        Some((kind, unable))
+        let refused = ritual_refused
+            || lock_unmet
+            || !go_range.within(
+                hovered_object.target?,
+                hovered_object.guid,
+                store,
+                go_tf,
+                Some(self_store),
+                self_tf.translation,
+            );
+        let cursor = go_cursor(
+            store.0.gameobject_type_id(),
+            tmpl.map(|t| t.cursor_name.as_str()),
+            hovered_object.guid.and_then(|g| quest.status(g)),
+            lock_cursor,
+            refused,
+        );
+        Some((cursor.kind, cursor.unable))
     };
     // The reference picks once over all objects; benilla picks units and GameObjects apart and
     // classifies whichever is nearer under the cursor.
@@ -1141,9 +1195,10 @@ pub(super) fn classify(
                     let max_range =
                         skin_max_range(spell, hovered.target.and_then(|e| range_units.unit(e)));
                     let side = pvp_faction_index(self_store, factions.as_deref());
+                    let kind = skin_cursor(store, names.as_deref(), side);
                     return Some((
-                        skin_cursor(store, names.as_deref(), side),
-                        !in_skin_reach(max_range, dist_sq),
+                        kind,
+                        kind != CursorKind::Point && !in_skin_reach(max_range, dist_sq),
                     ));
                 }
             }
@@ -1511,7 +1566,7 @@ mod tests {
             kind: CursorKind::Point,
             unable: true,
         };
-        assert_eq!(point.stem(), "Point");
+        assert_eq!(point.stem(), "UnablePoint");
     }
 
     /// The attack-now check (`0x729a70`) lets a mounted player attack when the auto-dismount check
@@ -2201,6 +2256,67 @@ mod tests {
             go_cursor_kind(3, Some(CursorKind::PickLock)),
             CursorKind::PickLock
         );
+    }
+
+    /// `0x70ce10`: the template's name first, then a questgiver's status (`0x70fde0`), then the
+    /// type's own cursor, each grayed by the use check; only a Pick Lock lock's stays lit.
+    #[test]
+    fn a_gameobjects_cursor_is_its_name_then_its_quest_then_its_types() {
+        use dialog_status::{AVAILABLE, NONE, REWARD};
+        const PICK: Option<CursorKind> = Some(CursorKind::PickLock);
+        for (go_type, name, status, lock, lit, gray) in [
+            // A name from the table and one outside it, over a quest and over a lock.
+            (10, Some("Inspect"), None, None, "Inspect", "UnableInspect"),
+            (10, Some("PVP"), None, None, "PVP", "UnablePVP"),
+            (10, Some("Point"), None, None, "Point", "UnablePoint"),
+            (
+                2,
+                Some("Attack"),
+                Some(AVAILABLE),
+                None,
+                "Attack",
+                "UnableAttack",
+            ),
+            (
+                3,
+                Some("PickLock"),
+                None,
+                PICK,
+                "PickLock",
+                "UnablePickLock",
+            ),
+            // A quest object with a quest to give or take, and without.
+            (2, None, Some(AVAILABLE), None, "Quest", "UnableQuest"),
+            (
+                2,
+                Some(""),
+                Some(REWARD),
+                PICK,
+                "QuestTurnIn",
+                "UnableQuestTurnIn",
+            ),
+            (2, None, Some(NONE), None, "Interact", "UnableInteract"),
+            (2, None, None, None, "Interact", "UnableInteract"),
+            // Plain objects, as before; no status reaches another type.
+            (
+                10,
+                None,
+                Some(AVAILABLE),
+                None,
+                "Interact",
+                "UnableInteract",
+            ),
+            (19, None, None, None, "Mail", "UnableMail"),
+            (3, None, None, PICK, "PickLock", "PickLock"),
+        ] {
+            for (refused, stem) in [(false, lit), (true, gray)] {
+                assert_eq!(
+                    go_cursor(go_type, name, status, lock, refused).stem(),
+                    stem,
+                    "type {go_type} name {name:?} status {status:?} refused {refused}"
+                );
+            }
+        }
     }
 
     #[test]
