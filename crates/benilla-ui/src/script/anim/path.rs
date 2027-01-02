@@ -1,6 +1,6 @@
 //! The Path animation's control points (`ControlPoint`, methods `0xac1a34`) and the two
 //! `SetParent`s that move an animation between groups (`0x4a5880`) and a control point between Paths
-//! (`0x4a6790`). A point keeps its offset and order; a Path draws nothing, so nothing flies them.
+//! (`0x4a6790`). A point keeps its offset and order; nothing flies them yet.
 
 use mlua::{Lua, MultiValue, Table, Value};
 
@@ -278,12 +278,10 @@ pub(super) fn install_point_meta(lua: &Lua) -> mlua::Result<()> {
                 return Err(usage(lua, id, "SetOffset(x, y)"));
             };
             let (x, y) = (x as f32, y as f32);
-            if let Some(p) = crate::script::model_mut_of(lua).anims.points.get_mut(&id) {
-                p.offset = if x * x + y * y <= 2.384_185_8e-7 {
-                    (0.0, 0.0)
-                } else {
-                    (x, y)
-                };
+            let mut model = crate::script::model_mut_of(lua);
+            let offset = super::kept_offset(&model, x, y);
+            if let Some(p) = model.anims.points.get_mut(&id) {
+                p.offset = offset;
             }
             Ok(())
         })?,

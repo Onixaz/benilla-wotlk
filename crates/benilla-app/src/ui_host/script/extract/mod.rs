@@ -16,6 +16,7 @@ mod colorselect;
 mod cooldown;
 mod quest_blob;
 mod text;
+mod turned;
 
 /// `WOW_UI_COST=1`: one untraced `[ui-cost]` line per frame, each phase's μs and the quad counts.
 pub(crate) fn ui_cost_enabled() -> bool {
@@ -1571,10 +1572,66 @@ fn paint_extract(
     }
 }
 
-/// One extracted entry to its screen quads, plus the side channels some arms write: link spans,
+/// One extracted entry to its screen quads: [`convert_resting`], then onto the corners an
+/// animation turned it to.
+fn convert_entry(
+    mut eq: benilla_ui::script::ExtractedQuad,
+    s: f32,
+    w: f32,
+    h: f32,
+    dpi: f32,
+    assets: &mut Option<ResMut<WorldAssets>>,
+    images: &mut Assets<Image>,
+    font_atlas: &mut Option<ResMut<UiFontAtlas>>,
+    booths: &mut crate::ui_host::portrait::BoothBridge,
+    text_ui: Option<&benilla_ui::script::EditBoxTextUi>,
+    caret_pinned: bool,
+    out: &mut Vec<UiQuad>,
+    link_spans: &mut Vec<(
+        benilla_ui::widget::FrameHandle,
+        benilla_ui::layout::Rect,
+        String,
+        String,
+    )>,
+    minimap_slot: &mut Option<MinimapSlot>,
+    movie: Option<&crate::ui_host::movie_pane::MoviePicture>,
+) {
+    let turned = eq.corners.take().zip(eq.rect).map(|(corners, r)| {
+        let rest = Rect::new(r.left * s, h - r.top * s, r.right * s, h - r.bottom * s);
+        let clip = eq
+            .clip
+            .take()
+            .map(|c| Rect::new(c.left * s, h - c.top * s, c.right * s, h - c.bottom * s));
+        let corners = corners.map(|[x, y]| Vec2::new(x * s, h - y * s));
+        (rest, corners, clip, out.len())
+    });
+    convert_resting(
+        eq,
+        s,
+        w,
+        h,
+        dpi,
+        assets,
+        images,
+        font_atlas,
+        booths,
+        text_ui,
+        caret_pinned,
+        out,
+        link_spans,
+        minimap_slot,
+        movie,
+    );
+    if let Some((rest, corners, clip, at)) = turned {
+        let quads = out.split_off(at);
+        turned::turn(quads, rest, corners, clip, out);
+    }
+}
+
+/// One extracted entry to its quads at rest, plus the side channels some arms write: link spans,
 /// the minimap slot, booth pane aspects and tile requests. The full pass and the splice both call
 /// this; keep [`splice_simple`] in step with each arm's side effects.
-fn convert_entry(
+fn convert_resting(
     eq: benilla_ui::script::ExtractedQuad,
     s: f32,
     // The window in logical px: `h` flips y, `w` gives model tiles the screen diagonal.
@@ -2686,6 +2743,34 @@ mod extract_gate_tests {
             .eval("return table.concat(LOG, ' ')")
             .unwrap();
         assert_eq!(log, "WORLD_STATE_UI_TIMER_UPDATE");
+    }
+
+    /// An animation's turned quad reaches the pass as its corners, TL going to the bottom left on a
+    /// quarter turn counter-clockwise.
+    #[test]
+    fn a_rotation_animation_reaches_the_pass_as_corners() {
+        let script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"local f = CreateFrame("Frame", "Turned")
+                f:SetPoint("TOPLEFT", 0, 0) f:SetWidth(80) f:SetHeight(80)
+                local t = f:CreateTexture() t:SetTexture(1, 0, 0) t:SetAllPoints()
+                local g = t:CreateAnimationGroup()
+                local a = g:CreateAnimation("Rotation")
+                a:SetDegrees(90) a:SetDuration(0) a:SetEndDelay(100)
+                g:Play()"#,
+            )
+            .unwrap();
+        let mut app = app_over(script);
+        app.update();
+        app.update();
+        let quads = &app.world().resource::<UiQuads>().quads;
+        let turned = quads.iter().find_map(|q| q.corners).expect("a turned quad");
+        let rest = quads.iter().find(|q| q.corners.is_some()).unwrap().rect;
+        assert!(
+            turned[0].distance(Vec2::new(rest.min.x, rest.max.y)) < 0.01,
+            "{turned:?} in {rest:?}"
+        );
     }
 
     #[test]
