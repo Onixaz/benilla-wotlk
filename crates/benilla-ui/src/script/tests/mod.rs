@@ -60,6 +60,7 @@ mod table_remove;
 mod talent;
 mod taxi;
 mod texcoord_font;
+mod time_table;
 mod tooltip;
 mod tooltip_item;
 mod tooltip_spell;

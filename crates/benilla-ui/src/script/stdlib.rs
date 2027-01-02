@@ -941,16 +941,91 @@ fn install_extras(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// `time()` and `date([format [, when]])`: 1.12 engine globals, Lua 5.0's `os.time`/`os.date`
-/// hoisted. `time` is wall-clock epoch seconds, as addons persist it across sessions.
+/// `time(t)`'s fields, in 12340's order (`0x8176aa`-`0x817843`): `sec`, `min` and `hour` (0, 0 and
+/// 12 when not a number), `day`, `month` and `year` (required), each through `lua_isnumber` and
+/// `lua_tointeger`, then `isdst`, which a UTC time has no use for. `None` where the runtime's
+/// 32-bit `mktime` (`0x88e157`) fails.
+fn time_of_table(lua: &Lua, t: &mlua::Table) -> mlua::Result<Option<i32>> {
+    let field = |key: &str, default: Option<i32>| -> mlua::Result<i32> {
+        let v: Value = t.get(key)?;
+        match super::binding_abi::number_of(lua, &v)? {
+            Some(n) => Ok(super::binding_abi::tointeger(n)),
+            None => default.ok_or_else(|| {
+                super::formatted_text::raise(lua, &format!("field '{key}' missing in date table"))
+            }),
+        }
+    };
+    let sec = field("sec", Some(0))?;
+    let min = field("min", Some(0))?;
+    let hour = field("hour", Some(12))?;
+    let day = field("day", None)?;
+    let month = field("month", None)?.wrapping_sub(1);
+    let year = field("year", None)?.wrapping_sub(1900);
+    let _isdst: Value = t.get("isdst")?;
+    Ok(mktime32(sec, min, hour, day, month, year))
+}
+
+/// The runtime's 32-bit `mktime` (`0x88e157`) on a UTC zone: years 1969 to 2039 (`tm_year` 69 to
+/// 139), before and after the month is brought into 0..11 (`0x88e190`, `0x88e1c3`); the days to
+/// the month (`0xab7970`) and the leap day of a year divisible by 4; then the day, hours, minutes
+/// and seconds added and multiplied in, any 32-bit overflow failing. A time before 1970 fails in
+/// the runtime's `localtime` (`0x88df06`). A zone without summer time has no shift for `isdst`.
+fn mktime32(sec: i32, min: i32, hour: i32, day: i32, mut month: i32, mut year: i32) -> Option<i32> {
+    const DAYS: [i32; 12] = [-1, 30, 58, 89, 119, 150, 180, 211, 242, 272, 303, 333];
+    const YEARS: std::ops::RangeInclusive<i32> = 69..=139;
+    if !YEARS.contains(&year) {
+        return None;
+    }
+    if !(0..=11).contains(&month) {
+        year += month / 12;
+        month %= 12;
+        if month < 0 {
+            month += 12;
+            year -= 1;
+        }
+        if !YEARS.contains(&year) {
+            return None;
+        }
+    }
+    let mut to_month = DAYS[month as usize];
+    if year % 4 == 0 && month > 1 {
+        to_month += 1;
+    }
+    let days = year * 365 + ((year - 1) >> 2) - 25567 + to_month;
+    let t = days.checked_add(day)?.checked_mul(24)?.checked_add(hour)?;
+    let t = t
+        .checked_mul(60)?
+        .checked_add(min)?
+        .checked_mul(60)?
+        .checked_add(sec)?;
+    (t >= 0).then_some(t)
+}
+
+/// `time([t])` and `date([format [, when]])`: engine globals, Lua 5.1's `os.time`/`os.date`
+/// hoisted. `time()` is wall-clock epoch seconds, as addons persist it across sessions, and
+/// `time(t)` the epoch seconds of a date table.
 ///
-/// Deviation: `date` formats UTC where the reference uses local time, because the tree has no
-/// timezone database.
+/// Deviation: `date` formats UTC and `time(t)` reads UTC where the reference uses local time,
+/// because the tree has no timezone database.
 fn install_time(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
+    // time([t]): now without a table, else the table's time, as 5.1's `os.time` reads it
+    // (`0x817650`). Deviation: the table is UTC, as `date` is.
     g.set(
         "time",
-        lua.create_function(|_, ()| Ok(crate::civil::unix_seconds()))?,
+        lua.create_function(|lua, t: Value| {
+            // An integer answer, nil where mktime fails: pushed as lua_pushinteger/lua_pushnil,
+            // without building a Value.
+            if matches!(t, Value::Nil) {
+                return Ok(Some(crate::civil::unix_seconds()));
+            }
+            // `luaL_checktype(L, 1, LUA_TTABLE)` (`0x81767e`): luaL's "table expected" error.
+            let Value::Table(t) = t else {
+                use super::formatted_text::{arg_error, type_name};
+                return Err(arg_error(lua, 1, "table", type_name(&t)));
+            };
+            Ok(time_of_table(lua, &t)?.map(i64::from))
+        })?,
     )?;
     g.set(
         "date",
