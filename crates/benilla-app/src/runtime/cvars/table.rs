@@ -711,7 +711,10 @@ pub(crate) const REGISTERED: &[Registered] = &[
     same("uiScale", "1.0"),
     same("useUiScale", "0"),
     // `farclip` (`0x78e400`, "350", callback `0x78d780`), validated per map (`0x780770`,
-    // [`benilla_world::view::validate_farclip`]).
+    // [`benilla_world::view::validate_farclip`]). The first run's processor speed (`0x76b404`) comes
+    // from the end of the processor's name (`0x86b600`), as in "3.60GHz", else from Windows, with
+    // room for four processors in the answer (`0x86b710`), else from the client's own timer
+    // (`0x86ae70`), which is far lower: a Ryzen 5 5600X reads as slow.
     first_run(
         "farclip",
         "777",
@@ -720,7 +723,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
          `2 × idx + cpu` (`0xadbf00`) of the matched `VideoHardware.dbc` row, and the \
          fallback row a modern GPU reaches (693 on the reference install's `Logs/gx.log`, index 4) \
          gives 777 on a processor it reads as faster than 1.5 GHz and 450 on any other; benilla \
-         takes 777 on all (`docs/deviations/settings.md`, \"First-run view distance\")",
+         takes 777 on all (`docs/deviations/settings.md`, \"The first start\")",
     ),
     // `nearclip` (`0x78e53f`, flags 1) changes nothing: its callback (`0x78d7a0`) hands the value to
     // `0x77f490`, which stores 0.2 whatever it is given ([`benilla_world::view::NEAR_CLIP`]).
