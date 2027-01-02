@@ -339,6 +339,8 @@ pub(crate) fn unheld_group_state(
     types: CreatureTypeSources<'_>,
     // `AreaTable.dbc`, for the tooltip's zone line.
     areas: Option<&benilla_formats::AreaTableCatalog>,
+    // The name record, for the race and class of a unit with no object.
+    names: &NameCache,
 ) -> Option<UnitState> {
     if let Some(m) = group.members.iter().find(|m| m.guid == guid) {
         let stats = group.stats.get(&guid);
@@ -347,8 +349,20 @@ pub(crate) fn unheld_group_state(
         s.selection_color = crate::target::selection_color_unheld(
             stats.is_some_and(|r| r.has_status(member_status::PVP)),
         );
+        // Race and class off the name record, by its sex (`UnitRace` `0x60fe37`, `UnitClass`
+        // `0x60ffb7`, the tooltip `0x6218d4`).
+        if let Some((race, class, gender)) = names.player_traits(guid) {
+            if let Some((n, f)) = crate::runtime::locale_names::race_names_of(race, Some(gender)) {
+                (s.race, s.race_file) = (Some(n.into()), Some(f.into()));
+            }
+            if let Some((n, f)) = crate::runtime::locale_names::class_names_of(class, Some(gender))
+            {
+                (s.class, s.class_file) = (Some(n.into()), Some(f.into()));
+            }
+        }
         // The zone's bare row name (`0x78ed80` with no parent).
         s.unheld_member = stats.map(|r| UnheldMember {
+            name_record: names.peek(guid).is_some(),
             zone: r
                 .zone
                 .and_then(|z| areas?.name(z.into()))
@@ -1430,24 +1444,43 @@ mod tests {
             },
         );
         let types = CreatureTypeSources::default();
-        let m = unheld_group_state(&group, MEMBER, Some("Alliance".into()), None, types, None)
-            .expect("a member");
+        let mut names = NameCache::default();
+        let m =
+            unheld_group_state(&group, MEMBER, None, None, types, None, &names).expect("a member");
+        assert_eq!((m.race, m.class), (None, None), "no name record yet");
+        assert!(!m.unheld_member.expect("a record").name_record);
+        names.insert_player(MEMBER, "Brisca".into(), Some((1, 2, 1)));
+        let m = unheld_group_state(
+            &group,
+            MEMBER,
+            Some("Alliance".into()),
+            None,
+            types,
+            None,
+            &names,
+        )
+        .expect("a member");
         assert!(m.exists && m.is_player && m.is_connected);
         assert_eq!((m.guid, m.name.as_deref()), (MEMBER, Some("Brisca")));
         assert_eq!((m.health, m.max_health, m.level), (2400, 3000, 41));
         assert_eq!(m.faction_group.as_deref(), Some("Alliance"));
-        let p = unheld_group_state(&group, PET, None, None, types, None).expect("a pet");
+        assert_eq!(
+            (m.race.as_deref(), m.class_file.as_deref()),
+            (Some("Human"), Some("PALADIN"))
+        );
+        assert!(m.unheld_member.as_ref().expect("a record").name_record);
+        let p = unheld_group_state(&group, PET, None, None, types, None, &names).expect("a pet");
         assert!(p.exists);
         assert_eq!((p.owner, p.name.as_deref()), (MEMBER, Some("Grimjaw")));
         assert_eq!((p.health, p.max_health), (70, 90));
-        assert!(unheld_group_state(&group, 0x5555, None, None, types, None).is_none());
+        assert!(unheld_group_state(&group, 0x5555, None, None, types, None, &names).is_none());
 
         // `UnitSelectionColor` off the record's PvP bit (`0x521fda`): blue, then green flagged.
         assert_eq!(m.selection_color, 0xFF00_00FF);
         group.stats.get_mut(&MEMBER).unwrap().status =
             Some((member_status::ONLINE | member_status::PVP).into());
         let flagged =
-            unheld_group_state(&group, MEMBER, None, None, types, None).expect("a member");
+            unheld_group_state(&group, MEMBER, None, None, types, None, &names).expect("a member");
         assert_eq!(flagged.selection_color, 0xFF00_FF00);
     }
 
@@ -1487,8 +1520,16 @@ mod tests {
                     },
                 );
                 let types = CreatureTypeSources::default();
-                let s = unheld_group_state(&group, MEMBER, None, None, types, Some(&areas))
-                    .expect("a member");
+                let s = unheld_group_state(
+                    &group,
+                    MEMBER,
+                    None,
+                    None,
+                    types,
+                    Some(&areas),
+                    &NameCache::default(),
+                )
+                .expect("a member");
                 assert_eq!(s.unheld_member.and_then(|m| m.zone).as_deref(), name);
             }
         }

@@ -87,6 +87,7 @@ impl HeldUnits<'_> {
                 self.classes,
                 self.types,
                 self.areas,
+                self.names,
             ),
             _ => None,
         }
@@ -421,6 +422,7 @@ impl UnitLive<'_, '_> {
                     held.classes,
                     held.types,
                     held.areas,
+                    names,
                 ));
             }
             if let Some(arena_slots) = self.arena.1.as_deref() {
@@ -1146,7 +1148,8 @@ mod tests {
                t:SetOwner(CreateFrame("Frame"), "ANCHOR_NONE")
                return t:SetUnit("target")"#,
         );
-        assert_eq!(shown, Some(1));
+        // Built, with no threat on it: nil.
+        assert_eq!(shown, None);
         let wire: Vec<String> = rx
             .try_iter()
             .filter_map(|c| match c {
