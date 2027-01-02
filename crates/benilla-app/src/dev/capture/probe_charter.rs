@@ -28,12 +28,12 @@ use benilla_protocol::EntityKind;
 use benilla_ui::script::UiScript;
 
 use super::probe_binder::{is_type_icon, vm_gossip_values, vm_icon_type, vm_row_icon};
+use crate::frames::gossip::GossipState;
+use crate::frames::items::find_item;
 use crate::items::Items;
 use crate::net::Objects;
 use crate::player::Player;
 use crate::target::cursor_mode::npc_flags;
-use crate::windows::gossip::GossipState;
-use crate::windows::items::find_item;
 use benilla_session::net::{ChatKind, ClientCommand, NetCommands, ObjectStore};
 use benilla_ui::frames::items::{ItemSearch, PACK_SLOTS};
 
@@ -45,7 +45,7 @@ const REGISTRAR_MAP: u32 = 0;
 const REGISTRAR_ENTRY: u32 = 4974;
 /// The wire icon byte of menu 708's charter row.
 const ICON_PETITION: u8 = 7;
-/// The type string [`crate::windows::gossip`]'s table must produce for [`ICON_PETITION`].
+/// The type string [`crate::frames::gossip`]'s table must produce for [`ICON_PETITION`].
 const ICON_TYPE_PETITION: &str = "petition";
 /// What a wrong icon table produces instead: the chat bubble.
 const ICON_TYPE_REGRESSION: &str = "gossip";
@@ -340,7 +340,7 @@ fn find_charter(store: &ObjectStore) -> Option<(u8, u8, u64)> {
 /// The registrar the window parked on, read off the lent `World`.
 fn registrar() -> Option<u64> {
     super::probes::read(|w| {
-        w.get_resource::<crate::windows::petition::GuildRegistrarState>()
+        w.get_resource::<crate::frames::petition::GuildRegistrarState>()
             .and_then(|r| r.registrar())
     })
 }
@@ -359,7 +359,7 @@ fn charter_step(
 ) {
     // The gossip globals as the verbs read them.
     let gossip = super::probes::read(|w| {
-        w.get_resource::<crate::windows::gossip::GossipState>()
+        w.get_resource::<crate::frames::gossip::GossipState>()
             .cloned()
             .unwrap_or_default()
     });
@@ -508,7 +508,7 @@ fn charter_step(
             }
         }
         // ── Step 2: the menu ────────────────────────────────────────────────────────────────
-        // Waits for the menu in the VM, not the packet: `windows::gossip` holds a first visit's
+        // Waits for the menu in the VM, not the packet: `frames::gossip` holds a first visit's
         // menu until `SMSG_NPC_TEXT_UPDATE` answers the greeting query.
         Phase::Menu { sent_at } => {
             let Some(npc) = probe.registrar else {

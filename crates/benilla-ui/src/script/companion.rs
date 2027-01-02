@@ -168,9 +168,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let cooldown =
                 super::read_live(|l| l.spell_cooldown(spell_id, anchor, ui_now)).flatten();
             let (start, duration, enable) = match cooldown {
-                Some((start_ms, duration_ms, enabled)) => {
-                    let (start, duration) =
-                        (start_ms as f64 / 1000.0, f64::from(duration_ms) / 1000.0);
+                Some(read) => {
+                    let (start, duration, enabled) = super::clock::ms_triple(read);
                     if start + duration > now || !enabled {
                         (start, duration, i64::from(enabled))
                     } else {

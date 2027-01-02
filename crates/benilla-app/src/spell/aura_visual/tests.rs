@@ -290,7 +290,7 @@ fn app_with_chains() -> App {
             ),
         ]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: benilla_formats::SpellCatalog::from_displays(HashMap::from([
             (
                 STEALTH,
@@ -314,7 +314,7 @@ fn app_with_chains() -> App {
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app.add_systems(
         Update,
@@ -460,7 +460,7 @@ fn an_unmodelled_proc_only_kit_arms_nothing() {
         // Kit 691's shipped content: proc 7 at 2.0 and nothing else.
         HashMap::from([(SAP_KIT, proc_kit(&[proc(7, 2.0)]))]),
     )));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: benilla_formats::SpellCatalog::from_displays(HashMap::from([(
             SAP,
             benilla_formats::SpellDisplay {
@@ -468,7 +468,7 @@ fn an_unmodelled_proc_only_kit_arms_nothing() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
 
     let unit = app
@@ -2031,7 +2031,7 @@ fn colour_app() -> App {
     names.insert_creature(SHIELDED_ENTRY, Some(record(0x4c)));
     names.insert_creature(PLAIN_ENTRY, Some(record(0x4 | 0x8 | 0x80)));
     app.insert_resource(names);
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: benilla_formats::SpellCatalog::from_displays(HashMap::from([
             (
                 FROSTBOLT,
@@ -2048,7 +2048,7 @@ fn colour_app() -> App {
                 },
             ),
         ])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app
 }

@@ -374,7 +374,7 @@ fn a_micro_button_pushes_while_its_panel_is_open_and_the_talent_button_pulses_on
     s.run("ToggleWorldMap()").unwrap();
     assert_eq!(state(&s, "WorldMapMicroButton"), "NORMAL");
 
-    // The nine args `windows::unit` fires: level, health, power, talent points, five stats.
+    // The nine args `frames::unit` fires: level, health, power, talent points, five stats.
     s.fire_event(
         "PLAYER_LEVEL_UP",
         vec![

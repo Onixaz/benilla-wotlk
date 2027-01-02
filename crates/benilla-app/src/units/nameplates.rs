@@ -254,7 +254,7 @@ pub(crate) fn named_by_unit_walk(guid: u64) -> bool {
 /// the name cache.
 pub(crate) fn world_unit_name(world: &World, guid: u64, follow: bool) -> UnitName<'_> {
     let index = world.get_resource::<benilla_session::net::GuidIndex>();
-    let spells = world.get_resource::<crate::windows::action::Spells>();
+    let spells = world.get_resource::<crate::frames::action::Spells>();
     let Some((names, net)) = world
         .get_resource::<crate::units::names::NameCache>()
         .zip(world.get_resource::<benilla_session::net::NetCommands>())
@@ -386,7 +386,7 @@ pub(crate) fn unit_owner_line<'s, 'n>(
     unit: &'s ObjectStore,
     held: impl Fn(u64) -> Option<&'s ObjectStore>,
     held_auras: impl Fn(u64) -> Option<&'s crate::units::unit_auras::UnitAuras>,
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
     summons: Option<&crate::spell::SummonSlots>,
     names: &'n NameCache,
     go_templates: Option<&'n crate::game_world::go_templates::GameObjectTemplates>,
@@ -642,7 +642,7 @@ fn unit_subname<'a>(
     if store.is_some_and(|s| s.0.unit_pet_number() != 0) {
         return None;
     }
-    crate::windows::unit::record_entry(guid, store)
+    crate::frames::unit::record_entry(guid, store)
         .and_then(|e| names.creature_subname(e))
         .filter(|s| !s.trim().is_empty())
 }
@@ -1071,7 +1071,7 @@ pub(crate) fn drive_nameplates(
     >,
     self_store: Query<(&Guid, &ObjectStore), With<SelfPlayer>>,
     // The optimistic AFK mirror, the own player's `<AFK>` override.
-    mirror: Res<crate::windows::chat::AfkMirror>,
+    mirror: Res<crate::frames::chat::AfkMirror>,
     // The show-gate inputs, one tuple param for Bevy's 16-param ceiling.
     gates: (
         Res<Selection>,
@@ -1080,29 +1080,29 @@ pub(crate) fn drive_nameplates(
         Res<crate::units::vplates::VPlates>,
         Res<crate::units::chat_bubble::BubblesActive>,
         // The group roster: the reaction's party rung and the highlight's party colours.
-        Res<crate::windows::party::GroupState>,
+        Res<crate::frames::party::GroupState>,
         // The friend list: the highlight's friend colour.
-        Res<crate::windows::social::SocialState>,
+        Res<crate::frames::social::SocialState>,
         // The active battlefield's arena test, which drops the highlight's PvP flag.
-        crate::windows::arena::ArenaInstance,
+        crate::frames::arena::ArenaInstance,
         // The UnitName* CVar mask.
         Res<NameConfig>,
         // The title rows and the VM the build reads its strings off.
-        crate::windows::honor::NameStrings,
+        crate::frames::honor::NameStrings,
         // A controller guid to its unit, for the player-controlled arm.
         Res<benilla_session::net::GuidIndex>,
         // The seats units ride, for the driver leg.
         Query<&crate::units::vehicle::Passenger>,
         // The auras and their spells' effect auras, for the aura-279 line source.
         Query<&crate::units::unit_auras::UnitAuras>,
-        Option<Res<crate::windows::action::Spells>>,
+        Option<Res<crate::frames::action::Spells>>,
         Local<ImageCasters>,
         // `SummonProperties.dbc`, the owner line's titles.
         Option<Res<crate::spell::SummonSlots>>,
     ),
     names: Res<NameCache>,
     // The guild cache, the a5 line's text; a miss sends `CMSG_GUILD_QUERY`.
-    guilds: Res<crate::windows::guild::GuildCache>,
+    guilds: Res<crate::frames::guild::GuildCache>,
     net_commands: Res<NetCommands>,
     factions: Option<Res<Factions>>,
     reputations: Res<Reputations>,
@@ -1361,7 +1361,7 @@ pub(crate) fn drive_nameplates(
         let bracketed = match line_net.kind {
             EntityKind::Unit => unit_subname(&names, line_guid, line_store),
             EntityKind::Player if name_cfg.has(name_bit::PLAYER_GUILD) => line_store
-                .and_then(|s| crate::windows::guild::unit_guild_name(&s.0, &guilds, &net_commands)),
+                .and_then(|s| crate::frames::guild::unit_guild_name(&s.0, &guilds, &net_commands)),
             _ => None,
         };
         // A unit's owner line under the subname (`0x72d8af`).
@@ -1598,7 +1598,7 @@ pub(crate) struct NameplatesPlugin;
 struct NameAnchorTrace(bool);
 
 /// The rows' change callback (`0x7e60e0`): a `UnitName*` row sets or clears its bit.
-pub(crate) fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut names: ResMut<NameConfig>) {
+pub(crate) fn on_cvar(ev: On<crate::runtime::cvars::CvarChanged>, mut names: ResMut<NameConfig>) {
     let key = ev.key();
     let Some(&(_, bit)) = NAME_CVARS.iter().find(|(name, _)| *name == key.as_str()) else {
         return;

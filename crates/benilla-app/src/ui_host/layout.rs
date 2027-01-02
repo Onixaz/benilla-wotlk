@@ -105,8 +105,8 @@ pub(crate) fn parse(text: &str) -> Vec<PlacedFrame> {
 /// when the server frees the slot ([`slot_loaded`]).
 pub(crate) fn load_placed_frames(world: &mut World, script: &mut UiScript) {
     let Some(bytes) = world
-        .get_resource_mut::<crate::host::account_data::AccountData>()
-        .and_then(|mut data| data.load(crate::host::account_data::store::LAYOUT))
+        .get_resource_mut::<crate::runtime::account_data::AccountData>()
+        .and_then(|mut data| data.load(crate::runtime::account_data::store::LAYOUT))
     else {
         return;
     };
@@ -141,9 +141,12 @@ pub(crate) fn save_to_account_data(world: &mut World) {
     let Some(body) = body else {
         return;
     };
-    crate::host::account_data::save_slots(
+    crate::runtime::account_data::save_slots(
         world,
-        &[(crate::host::account_data::store::LAYOUT, body.into_bytes())],
+        &[(
+            crate::runtime::account_data::store::LAYOUT,
+            body.into_bytes(),
+        )],
     );
 }
 

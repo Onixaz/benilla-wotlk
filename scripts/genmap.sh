@@ -113,9 +113,9 @@ plugins() {
   plugins crates/benilla-app/src/game_plugins.rs GamePlugins
   echo
 
-  echo "### \`DevToolsPlugin\` and \`DevProbesPlugin\`, behind the \`dev\` feature (\`crates/benilla-app/src/dev.rs\` — compiled out by \`--no-default-features\`)"
+  echo "### \`DevToolsPlugin\` and \`DevProbesPlugin\`, behind the \`dev\` feature (\`crates/benilla-app/src/dev/mod.rs\` — compiled out by \`--no-default-features\`)"
   echo
-  plugins crates/benilla-app/src/dev.rs
+  plugins crates/benilla-app/src/dev/mod.rs
   echo
 
   # The frame, read off the built schedule: the game's own test prints it, so this needs a build.
@@ -184,12 +184,12 @@ plugins() {
   echo
 
   # Shaders are embedded and addressed by their owning crate, so the crate is part of the name.
-  echo "## WGSL shaders (\`crates/*/src/shaders/\`, embedded)"
+  echo "## WGSL shaders (each crate's \`shaders/\` folder, embedded)"
   echo
-  for s in crates/*/src/shaders/*.wgsl; do
+  for s in crates/*/src/shaders/*.wgsl crates/*/src/*/shaders/*.wgsl; do
     [ -f "$s" ] || continue
     crate=$(echo "$s" | sed -E 's@crates/([^/]+)/.*@\1@' | tr - _)
-    echo "- \`embedded://$crate/shaders/$(basename "$s")\`"
+    echo "- \`embedded://$crate/${s#crates/*/src/}\`"
   done
   echo
 

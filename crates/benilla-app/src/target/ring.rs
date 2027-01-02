@@ -8,7 +8,7 @@ use benilla_formats::{load_faction_catalog, reputation_rank, FactionCatalog, Rea
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
-use crate::windows::party::GroupState;
+use crate::frames::party::GroupState;
 use benilla_assets::{LockRecover, WorldAssets};
 use benilla_session::net::{Guid, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use benilla_world::decal::{DecalFrame, ReceiverStamp, WorldDecal};
@@ -211,7 +211,7 @@ fn ring_step(
     // The clears' seam, and the queue their raises join, fired as the step's one-shot returns.
     (mut seam, mut signals): (
         crate::units::creature_anim::AttackSeam,
-        crate::windows::action::signals::QueuedSignals,
+        crate::frames::action::signals::QueuedSignals,
     ),
     // Net entities are roots, so `Transform` is this frame's world position. `.0` filters on
     // `Guid`, which a torn-down unit sheds at the teardown while its model fades on. `.1` gives a
@@ -228,11 +228,11 @@ fn ring_step(
         >,
         Query<&NetEntity, With<crate::units::entities::mount::MountBody>>,
         // The group roster: the reaction's party rung and the highlight's party colour.
-        Res<crate::windows::party::GroupState>,
+        Res<crate::frames::party::GroupState>,
         // The friend list: the highlight's friend colour.
-        Res<crate::windows::social::SocialState>,
+        Res<crate::frames::social::SocialState>,
         // The active battlefield's arena test, which drops the highlight's PvP flag.
-        crate::windows::arena::ArenaInstance,
+        crate::frames::arena::ArenaInstance,
         // The highlight's viewer: the possessed unit or the flagged seat's vehicle (`0x521ded`).
         crate::player::far_sight::Viewer,
         Option<Res<crate::units::entities::Creatures>>,
@@ -599,7 +599,7 @@ fn pet_ring_frame(feet: Vec3, radius: f32, fade_angle: f32) -> DecalFrame {
 /// own character (`0x743f17`-`0x743f42`), for a second after our pet's target moved.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn update_pet_ring(
-    pets: Res<crate::windows::pet::PetList>,
+    pets: Res<crate::frames::pet::PetList>,
     (index, me): (
         Res<benilla_session::net::GuidIndex>,
         Res<benilla_session::net::SelfGuid>,
@@ -1472,7 +1472,7 @@ mod tests {
         }
         world.insert_resource(index);
         world.insert_resource(SelfGuid(Some(ME)));
-        world.insert_resource(crate::windows::pet::PetList(vec![HEAD]));
+        world.insert_resource(crate::frames::pet::PetList(vec![HEAD]));
         world.run_system_once(super::update_pet_ring).unwrap();
         let ring = world.resource::<super::PetRingState>();
         ring.shown.then_some(ring.feet)
@@ -1868,7 +1868,7 @@ mod tests {
         );
         assert_eq!(from_player, 9, "the player as the asker");
         assert_eq!(
-            crate::windows::unit::unit_reaction(
+            crate::frames::unit::unit_reaction(
                 Some(&factions),
                 &forced,
                 &Mate(8),
@@ -2415,7 +2415,7 @@ mod tests {
             let world = app.world_mut();
             world.resource_mut::<benilla_session::net::SelfGuid>().0 = Some(ME);
             {
-                let mut bar = world.resource_mut::<crate::windows::pet::PetBar>();
+                let mut bar = world.resource_mut::<crate::frames::pet::PetBar>();
                 bar.spells.pet_guid = MOB;
                 bar.attacking = true;
             }
@@ -2445,7 +2445,7 @@ mod tests {
                 ),
                 "{sent:?}"
             );
-            assert!(!world.resource::<crate::windows::pet::PetBar>().attacking);
+            assert!(!world.resource::<crate::frames::pet::PetBar>().attacking);
         }
 
         #[test]

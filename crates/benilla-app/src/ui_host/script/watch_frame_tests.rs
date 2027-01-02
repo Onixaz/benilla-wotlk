@@ -8,7 +8,7 @@ use benilla_ui::script::{
     QuestLogState, ScriptValue,
 };
 
-use crate::windows::achievement::book_view::BookView;
+use crate::frames::achievement::book_view::BookView;
 
 /// Errors from the tracker's and the quest log's own code.
 fn tracker_errors(errors: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -62,7 +62,7 @@ fn model() -> QuestLogState {
 #[test]
 fn the_stock_tracker_draws_watched_quests_and_a_tracked_achievement() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let data = benilla_formats::wow_data().expect("install");
@@ -75,7 +75,7 @@ fn the_stock_tracker_draws_watched_quests_and_a_tracked_achievement() {
         .find(|a| a.faction == -1 && a.flags & 0x8a3 == 0 && a.category > 0 && a.points > 0)
         .expect("a listed achievement")
         .id;
-    let db: Arc<AchievementDb> = Arc::new(crate::windows::achievement::db_of(catalog));
+    let db: Arc<AchievementDb> = Arc::new(crate::frames::achievement::db_of(catalog));
 
     let (mut s, _load_failures) =
         super::layer_tests::production_load_with("watchframe", false, "", |_| {});
@@ -164,7 +164,7 @@ fn the_stock_tracker_draws_watched_quests_and_a_tracked_achievement() {
 #[test]
 fn an_accepted_quest_is_watched_by_the_stock_log() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =

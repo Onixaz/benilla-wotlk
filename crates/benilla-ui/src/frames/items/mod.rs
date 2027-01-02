@@ -879,7 +879,7 @@ mod tests {
     }
 
     /// The item use's toggle scan sits above the cast tail. The predicate is stubbed here (it is
-    /// tested in `windows::action::toggle`), so this pins the fork and its order.
+    /// tested in `frames::action::toggle`), so this pins the fork and its order.
     #[test]
     fn a_live_aura_makes_the_item_click_cancel_instead_of_cast() {
         const SUMMON_HORSE: u32 = 17462;

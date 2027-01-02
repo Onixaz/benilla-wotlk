@@ -47,9 +47,9 @@ pub(super) fn right_click(rig: &mut Rig, pick: crate::target::PressPick) {
 fn click(rig: &mut Rig, button: bevy::input::mouse::MouseButton, pick: crate::target::PressPick) {
     let world = rig.app.world_mut();
     // The rig's loading cover down, as a live login's is by now ([`uncovered`]).
-    let mut screen = world.resource_mut::<crate::glue::loading_screen::LoadingScreen>();
+    let mut screen = world.resource_mut::<crate::ui_host::loading_screen::LoadingScreen>();
     if screen.covering() {
-        *screen = crate::glue::loading_screen::LoadingScreen::default();
+        *screen = crate::ui_host::loading_screen::LoadingScreen::default();
     }
     // The pointer over the world frame, at the window's centre.
     let mut windows =
@@ -848,7 +848,7 @@ fn the_ui_shutdown_ends_a_click_to_move_walk_inside_its_call() {
         moves(&rx).contains(&benilla_session::net::MoveKind::StartForward),
         "the walk is under way"
     );
-    crate::windows::follow::cancel_at_shutdown(rig.app.world_mut());
+    crate::frames::follow::cancel_at_shutdown(rig.app.world_mut());
     let world = rig.app.world();
     assert_eq!(
         (
@@ -867,7 +867,7 @@ fn the_ui_shutdown_ends_a_click_to_move_walk_inside_its_call() {
 /// before the call returns, with no call recorded unlent.
 #[test]
 fn a_lent_binding_call_against_the_binding_pass() {
-    use crate::host::bindings::{BindingsState, Input};
+    use crate::runtime::bindings::{BindingsState, Input};
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -941,7 +941,7 @@ pub(super) fn looting(rig: &mut Rig) {
     );
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::loot::LootLatch>()
+        .resource_mut::<crate::frames::loot::LootLatch>()
         .0 = Some(CORPSE);
     let open = rig.packets(
         vec![SessionEvent::LootResponse {
@@ -993,9 +993,9 @@ pub(super) fn key_body(rig: &mut Rig, command: &str) -> Vec<Seen> {
 /// (`0x868d77`, `0xb499a4` at `0x4943e2`), for a body the test runs as that key's.
 pub(super) fn key_event(rig: &mut Rig) {
     let world = rig.app.world_mut();
-    let now = crate::host::async_clock::now(world);
+    let now = crate::runtime::async_clock::now(world);
     world
-        .resource_mut::<crate::host::async_clock::InputEventTime>()
+        .resource_mut::<crate::runtime::async_clock::InputEventTime>()
         .0 = now;
 }
 
@@ -1029,7 +1029,7 @@ fn a_move_keys_body_clears_afk_inside_its_call() {
     rig.run(1);
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::chat::away::AfkMirror>()
+        .resource_mut::<crate::frames::chat::away::AfkMirror>()
         .0 = 1;
     super::live::with_live_world(rig.app.world_mut(), |s| {
         s.execute_binding("MOVEFORWARD", true)
@@ -1039,13 +1039,13 @@ fn a_move_keys_body_clears_afk_inside_its_call() {
     let in_call = !rig
         .app
         .world()
-        .resource::<crate::windows::chat::away::AfkMirror>()
+        .resource::<crate::frames::chat::away::AfkMirror>()
         .is_afk();
     rig.run(1);
     let after = !rig
         .app
         .world()
-        .resource::<crate::windows::chat::away::AfkMirror>()
+        .resource::<crate::frames::chat::away::AfkMirror>()
         .is_afk();
     assert_eq!((in_call, after), (true, true));
 }
@@ -1242,7 +1242,7 @@ fn two_starts_in_one_pass_go_out_in_call_order_at_their_keys_stamps() {
     let stored = rig
         .app
         .world()
-        .resource::<crate::host::async_clock::InputEventTime>()
+        .resource::<crate::runtime::async_clock::InputEventTime>()
         .0;
     let sent: Vec<_> = rx
         .try_iter()
@@ -2405,9 +2405,9 @@ fn a_drunk_swimmers_wobble_queues_its_facing_then_its_pitch_at_the_world_frames_
         world.resource::<crate::player::Player>().facing(),
     );
     // The wobble reads the running clock itself, so its read lies between these two.
-    let before = crate::host::async_clock::now(world);
+    let before = crate::runtime::async_clock::now(world);
     crate::ui_host::script_calls::in_call_step(world, crate::player::wobble_mover);
-    let after = crate::host::async_clock::now(world);
+    let after = crate::runtime::async_clock::now(world);
     let p = world.resource::<crate::player::Player>();
     let pitch = p.mover_pitch();
     let [(t0, MoveEvent::Facing(facing)), (t1, MoveEvent::Pitch(set))] = p.driven.queue.timed()[..]
@@ -2469,7 +2469,7 @@ fn a_look_turn_is_queued_ahead_of_a_same_frame_speed_change() {
             bevy::prelude::Update,
             (|| std::thread::sleep(std::time::Duration::from_millis(5)))
                 .in_set(crate::game_loop::GameLoop::Input)
-                .after(crate::host::bindings::BindingSet),
+                .after(crate::runtime::bindings::BindingSet),
         );
     rig.run(2);
     {
@@ -2568,7 +2568,7 @@ fn each_relative_move_is_handled_at_its_own_read_in_the_windows_order() {
         .init_resource::<Burst>()
         .add_systems(
             PreUpdate,
-            deliver.after(crate::glue::loading_screen::input::CoverInput),
+            deliver.after(crate::ui_host::loading_screen::input::CoverInput),
         );
     lua(
         &mut rig,
@@ -2977,7 +2977,7 @@ fn a_binding_after_a_relative_move_reads_the_camera_the_move_turned() {
     uncovered(&mut rig);
     rig.app.init_resource::<Burst>().add_systems(
         PreUpdate,
-        deliver.after(crate::glue::loading_screen::input::CoverInput),
+        deliver.after(crate::ui_host::loading_screen::input::CoverInput),
     );
     lua(&mut rig, r#"SetBinding("F7", "CAMERAORSELECTORMOVE")"#);
     looking(&mut rig, &rx);
@@ -3497,9 +3497,9 @@ pub(super) fn uncovered(rig: &mut Rig) {
     use bevy::prelude::ResMut;
     rig.app.add_systems(
         bevy::prelude::First,
-        |mut screen: ResMut<crate::glue::loading_screen::LoadingScreen>| {
+        |mut screen: ResMut<crate::ui_host::loading_screen::LoadingScreen>| {
             if screen.covering() {
-                *screen = crate::glue::loading_screen::LoadingScreen::default();
+                *screen = crate::ui_host::loading_screen::LoadingScreen::default();
             }
         },
     );

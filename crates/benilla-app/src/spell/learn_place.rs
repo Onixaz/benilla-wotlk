@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use benilla_formats::{ShapeshiftForm, SpellCatalog, SpellDisplay};
 use benilla_protocol::messages::ACTION_KIND_SPELL;
 
-use crate::windows::action::ActionSlots;
+use crate::frames::action::ActionSlots;
 
 /// `Attributes & 0x40`, `SPELL_ATTR_PASSIVE` (`0x542d7b`).
 const ATTR_PASSIVE: u32 = 0x40;

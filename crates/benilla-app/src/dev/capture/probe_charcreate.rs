@@ -98,7 +98,7 @@ fn drive_charcreate_probe(
             .get_resource::<crate::units::entities::CharCreate>()
             .and_then(|c| c.0.race_file(probe.req.race).map(str::to_owned)),
         world
-            .get_resource::<crate::host::chr_classes::ChrClassTable>()
+            .get_resource::<crate::runtime::chr_classes::ChrClassTable>()
             .and_then(|c| c.0.file(u32::from(probe.req.class)).map(str::to_owned)),
     );
     let now = super::probes::probe_secs(world);

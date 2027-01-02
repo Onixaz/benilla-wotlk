@@ -349,7 +349,7 @@ fn the_rest_state_line_joins_the_held_open_tooltip() {
 #[test]
 fn the_3_3_5a_xp_bar_shows_below_the_wrath_cap_and_yields_to_the_no_xp_flag() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, failures) = super::layer_tests::production_load_seeded(
