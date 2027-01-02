@@ -41,13 +41,7 @@ impl super::UiScript {
         model.shapeshift_forms = forms
             .into_iter()
             .map(|view| {
-                let cooldown = view.cooldown.map(|(start_ms, duration_ms, enabled)| {
-                    (
-                        start_ms as f64 / 1000.0,
-                        f64::from(duration_ms) / 1000.0,
-                        enabled,
-                    )
-                });
+                let cooldown = view.cooldown.map(super::clock::ms_triple);
                 StoredShapeshiftForm { view, cooldown }
             })
             .collect();
@@ -212,15 +206,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let forms = forms(lua);
             let cooldown = form_at(&forms, i).and_then(|f| {
                 if live {
-                    super::spellbook::live_spell_cooldown(lua, f.view.spell_id).map(
-                        |(start_ms, duration_ms, enabled)| {
-                            (
-                                start_ms as f64 / 1000.0,
-                                f64::from(duration_ms) / 1000.0,
-                                enabled,
-                            )
-                        },
-                    )
+                    super::spellbook::live_spell_cooldown(lua, f.view.spell_id)
+                        .map(super::clock::ms_triple)
                 } else {
                     f.cooldown
                 }

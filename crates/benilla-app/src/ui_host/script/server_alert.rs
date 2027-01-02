@@ -470,7 +470,7 @@ pub(super) fn fetch_alert(url: &str, timeouts: Timeouts) -> Option<Vec<u8>> {
 }
 
 /// The fetch on a thread of its own: the channel holds the alert once, or closes without one.
-pub(super) fn spawn_fetch(url: String) -> crossbeam_channel::Receiver<Option<Vec<u8>>> {
+pub(crate) fn spawn_fetch(url: String) -> crossbeam_channel::Receiver<Option<Vec<u8>>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     let started = std::thread::Builder::new()
         .name("server-alert".into())
@@ -486,7 +486,7 @@ pub(super) fn spawn_fetch(url: String) -> crossbeam_channel::Receiver<Option<Vec
 /// Whether this run may touch the network or the desktop for the alert: not a test, and not a
 /// capture or any other unattended run.
 pub(super) fn allowed() -> bool {
-    !cfg!(test) && !crate::run_mode::unattended()
+    !cfg!(test) && !crate::runtime::run_mode::unattended()
 }
 
 /// Whether the first glue VM of the process has been seen: the reference initialises its glue
@@ -495,7 +495,7 @@ static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 
 /// The fetch for the glue manager's init: started once per process, and only for a URL that is not
 /// empty, when the run [`allowed`] it.
-pub(super) fn begin_once(url: &str) -> Option<crossbeam_channel::Receiver<Option<Vec<u8>>>> {
+pub(crate) fn begin_once(url: &str) -> Option<crossbeam_channel::Receiver<Option<Vec<u8>>>> {
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) || !allowed() || url.is_empty() {
         return None;
     }

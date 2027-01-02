@@ -19,7 +19,7 @@ fn call(rig: &mut Rig, chunk: &str) -> String {
 fn host_cvar(rig: &Rig, name: &str) -> String {
     rig.app
         .world()
-        .resource::<crate::host::cvars::Cvars>()
+        .resource::<crate::runtime::cvars::Cvars>()
         .get(name)
         .unwrap_or_default()
         .to_string()
@@ -207,7 +207,7 @@ fn register_cvar_reaches_the_engine_table() {
     let row = rig
         .app
         .world()
-        .resource::<crate::host::cvars::Cvars>()
+        .resource::<crate::runtime::cvars::Cvars>()
         .get("pinAddonRow")
         .map(str::to_string);
     assert_eq!(row.as_deref(), Some("7"));

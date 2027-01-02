@@ -560,7 +560,7 @@ fn a_bank_bag_button_paints_the_drop_and_lets_go_of_the_lock() {
         );
 
         // The lock lets go: `ITEM_LOCK_CHANGED` alone must ungrey it, which holds only because
-        // `windows::items::feed::resolve_item_locks` corrects the snapshot ahead of both feeds.
+        // `frames::items::feed::resolve_item_locks` corrects the snapshot ahead of both feeds.
         bags[0] = Some(a_bag(false));
         s.set_bank_bag_slots(bags.clone());
         s.fire_event("ITEM_LOCK_CHANGED", vec![]);

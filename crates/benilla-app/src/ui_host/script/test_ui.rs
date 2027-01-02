@@ -90,7 +90,7 @@ fn load_entry(s: &UiScript, entry: &str, strict_templates: bool, no_warnings: bo
     follow_production_order(s, entry);
     // The app registers its CVars before any file loads: stock `UIOptionsFrame.xml` reads two
     // camera CVars at `OnLoad` and raises on a nil. A value a test already set stands.
-    s.register_cvars(crate::host::cvars::registered_pairs());
+    s.register_cvars(crate::runtime::cvars::registered_pairs());
     // A stock file may read the slot table at load, as `PaperDollItemSlotButton_OnLoad` does.
     // And `Constants.lua` the class name tables, which `ChatConfigFrame.xml` formats.
     if super::reference_ui::is_chain_entry(entry) {

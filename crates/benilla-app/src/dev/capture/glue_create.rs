@@ -38,7 +38,7 @@ pub(super) fn seed_char_create(world: &mut World, mut step: Local<u8>) {
             .get_resource::<crate::units::entities::CharCreate>()
             .and_then(|c| c.0.race_file(race).map(str::to_owned)),
         world
-            .get_resource::<crate::host::chr_classes::ChrClassTable>()
+            .get_resource::<crate::runtime::chr_classes::ChrClassTable>()
             .and_then(|c| c.0.file(u32::from(class)).map(str::to_owned)),
     );
     crate::ui_host::script::safe_world::lend(world, |s| {

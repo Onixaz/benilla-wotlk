@@ -365,7 +365,7 @@ fn send_trajectory_casts_body(
     self_guid: Option<Res<benilla_session::net::SelfGuid>>,
     tables: Res<super::VehicleTables>,
     aim: Res<super::aim::VehicleAim>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     visuals: Option<Res<crate::units::creature_anim::SpellVisuals>>,
     units: crate::units::entities::AttachPosQuery,
     joints: Query<&GlobalTransform>,
@@ -402,10 +402,10 @@ fn send_trajectory_casts_body(
         Option<Res<benilla_world::rig_anim::AnimClock>>,
         (
             Commands,
-            Option<Res<crate::windows::pet::PetBar>>,
+            Option<Res<crate::frames::pet::PetBar>>,
             Option<Res<benilla_session::net::GuidIndex>>,
             Query<&benilla_session::net::ObjectStore>,
-            Option<Res<crate::windows::spellbook::SkillLines>>,
+            Option<Res<crate::frames::spellbook::SkillLines>>,
             Option<Res<crate::items::Items>>,
         ),
     ),
@@ -793,7 +793,7 @@ pub(crate) fn add_send_for_tests(app: &mut App) {
 /// `0x53b480`'s selection update, and the listeners it raises, in its own turn.
 fn selection_now(world: &mut World) {
     if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
-        crate::windows::action::signals::selection(&mut ui);
+        crate::frames::action::signals::selection(&mut ui);
     }
     crate::ui_host::script::live::fire_handler_events(world);
 }
@@ -842,18 +842,18 @@ fn refuse_casts(
             for (&(cast, reason), target) in refused.iter().zip(targets) {
                 let reason = reason.unwrap_or(benilla_ui::frames::action::cast_fail::DONT_REPORT);
                 let gate = crate::spell::finishes_for(active, controlled, Some(cast.caster));
-                let tail = crate::windows::cast::RefusalTail {
+                let tail = crate::frames::cast::RefusalTail {
                     caster: cast.caster,
                     count: cast.count,
                     unit: (Some(cast.caster) != active).then_some(cast.caster),
                     gate,
                     target,
                 };
-                ui.cast_edge(crate::windows::cast::CastBarEdge::Refused {
-                    fail: crate::windows::action::CastFail::local(cast.spell_id, reason),
+                ui.cast_edge(crate::frames::cast::CastBarEdge::Refused {
+                    fail: crate::frames::action::CastFail::local(cast.spell_id, reason),
                     tail: Some(tail),
                 });
-                ui.cast_edge(crate::windows::cast::CastBarEdge::RefusalFinish(
+                ui.cast_edge(crate::frames::cast::CastBarEdge::RefusalFinish(
                     crate::spell::RefusalFinish {
                         spell_id: cast.spell_id,
                         cast_count: cast.count,
@@ -887,7 +887,7 @@ mod tests {
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<crate::ui_host::script::live::UiEvents>();
-        world.init_resource::<crate::windows::action::RefusalsSeen>();
+        world.init_resource::<crate::frames::action::RefusalsSeen>();
         world.init_resource::<super::super::targeting::TrajectoryTargeting>();
         let pet = world
             .spawn(benilla_session::net::ObjectStore(
@@ -942,8 +942,8 @@ mod tests {
             "the refused records are released, the third kept"
         );
         assert_eq!(
-            crate::windows::action::take_refusals(&mut world),
-            vec![crate::windows::action::CastFail::local(GLAIVE, NOT_READY)],
+            crate::frames::action::take_refusals(&mut world),
+            vec![crate::frames::action::CastFail::local(GLAIVE, NOT_READY)],
             "the not-ready refusal shows, the unreported one does not"
         );
     }
@@ -962,7 +962,7 @@ mod tests {
             let world = app.world_mut();
             world.insert_resource(benilla_session::net::NetCommands(tx));
             world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
-            world.insert_resource(crate::windows::action::Spells {
+            world.insert_resource(crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(
                     [
                         (
@@ -985,7 +985,7 @@ mod tests {
                     .into_iter()
                     .collect(),
                 ),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             });
             let me = world
                 .spawn((
@@ -1097,7 +1097,7 @@ mod tests {
                 },
             ),
         ));
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [(
                     SIGNAL_SHOT,
@@ -1114,15 +1114,15 @@ mod tests {
                 .into_iter()
                 .collect(),
             ),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
-        app.init_resource::<crate::windows::pet::PetBar>();
-        app.init_resource::<crate::windows::action::usable_cache::UsableCaches>();
+        app.init_resource::<crate::frames::pet::PetBar>();
+        app.init_resource::<crate::frames::action::usable_cache::UsableCaches>();
         app.init_resource::<crate::ui_host::script::live::UiEvents>();
         app.init_resource::<benilla_session::net::GuidIndex>();
         app.init_resource::<crate::spell::PendingCast>();
         app.init_resource::<crate::spell::QueuedMeleeSpell>();
-        app.init_resource::<crate::windows::cast::UnitCasts>();
+        app.init_resource::<crate::frames::cast::UnitCasts>();
         app.init_resource::<crate::ui_host::script::UiClock>();
         app.init_resource::<crate::units::names::NameCache>();
         app.world_mut()
@@ -1267,7 +1267,7 @@ mod tests {
             let (mut app, sent, mover) = trajectory_signal_app(true, true);
             let world = app.world_mut();
             {
-                let mut spells = world.resource_mut::<crate::windows::action::Spells>();
+                let mut spells = world.resource_mut::<crate::frames::action::Spells>();
                 let def = benilla_formats::SpellDisplay {
                     visual: SIGNAL_VISUAL,
                     missile: SIGNAL_MISSILE,

@@ -7,9 +7,9 @@ use benilla_protocol::SessionEvent;
 use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{self_values, Rig, OBJECT_TYPE_PLAYER};
+use crate::frames::action::CastFail;
 use crate::sound::ui::played;
 use crate::target::CursorKind;
-use crate::windows::action::CastFail;
 use benilla_session::net::ClientCommand;
 use benilla_ui::frames::action::errors::UiError;
 
@@ -64,7 +64,7 @@ fn sent(rx: &Receiver<ClientCommand>) -> Vec<String> {
 fn frame(rig: &mut Rig) {
     rig.app
         .world_mut()
-        .insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+        .insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
     rig.run(1);
 }
 
@@ -110,7 +110,7 @@ fn a_handlers_lines_sound_against_its_event() {
     listen(&mut rig);
     let world = rig.app.world_mut();
     super::live::in_turn(world, |world| {
-        crate::windows::action::show_line_in_world(world, "pin", UiError::key(VOICED));
+        crate::frames::action::show_line_in_world(world, "pin", UiError::key(VOICED));
     });
     super::live::fire_handler_events(world);
     assert_eq!(
@@ -136,7 +136,7 @@ fn a_cast_refusals_sound_against_its_event() {
     listen(&mut rig);
     let world = rig.app.world_mut();
     super::live::in_turn(world, |world| {
-        crate::windows::action::show_refusal(world, CastFail::local(FIREBALL, NO_TARGET));
+        crate::frames::action::show_refusal(world, CastFail::local(FIREBALL, NO_TARGET));
     });
     super::live::fire_handler_events(world);
     assert_eq!(
@@ -299,7 +299,7 @@ fn a_refused_release_shows_its_custom_line_past_the_cast_failed_display() {
     // The first spell of the shipped catalog whose aura prevents resurrection (type 314), and
     // the custom line its effect names.
     let found = {
-        let spells = rig.app.world().resource::<crate::windows::action::Spells>();
+        let spells = rig.app.world().resource::<crate::frames::action::Spells>();
         (1..80_000u32).find_map(|id| {
             let d = spells.catalog.get(id)?;
             let i = (0..3).find(|&i| d.effect_apply_aura[i] == 314)?;
@@ -345,7 +345,7 @@ fn a_refused_release_shows_its_custom_line_past_the_cast_failed_display() {
     let kept = rig
         .app
         .world()
-        .resource::<crate::windows::action::LastFailure>()
+        .resource::<crate::frames::action::LastFailure>()
         .kept();
     lua(&mut rig, "RepopMe() RED_IN_CALL = #RED");
     assert_eq!(sent(&rx), Vec::<String>::new(), "refused: nothing goes out");
@@ -364,7 +364,7 @@ fn a_refused_release_shows_its_custom_line_past_the_cast_failed_display() {
     assert_eq!(
         rig.app
             .world()
-            .resource::<crate::windows::action::LastFailure>()
+            .resource::<crate::frames::action::LastFailure>()
             .kept(),
         kept,
         "the cast-failed display's kept failure is not written (0x808200 never runs)"
@@ -384,7 +384,7 @@ fn a_refused_release_at_the_world_entry_shows_its_custom_line() {
     // The first spell of the shipped catalog whose aura prevents resurrection (type 314) and
     // whose custom line the stock strings hold.
     let candidates: Vec<(u32, usize, i32)> = {
-        let spells = rig.app.world().resource::<crate::windows::action::Spells>();
+        let spells = rig.app.world().resource::<crate::frames::action::Spells>();
         (1..80_000u32)
             .filter_map(|id| {
                 let d = spells.catalog.get(id)?;

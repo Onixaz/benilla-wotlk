@@ -240,6 +240,7 @@ mod modified_click;
 mod movieframe;
 mod net_stats;
 pub(crate) mod object;
+mod palette;
 mod unit_cast;
 pub use object::frame_kind_from_tag;
 mod achievement;
@@ -464,9 +465,9 @@ pub use item_slot::{
 pub use item_stats::equip_loc_token;
 pub use item_stats::{
     item_usable, item_use_refusal, ChrClassRow, ChrRaceRow, EnchantEffectView, EnchantRowView,
-    GemView, ItemLimitView, ItemRecordWait, ItemSetMember, ItemSetView, ItemSpellView, ItemTables,
-    ItemTemplateView, PlayerFields, PlayerReqState, RandPropPointsView, RandomSuffixView,
-    ReqFields,
+    GemView, ItemLimitView, ItemObjectCharges, ItemRecordWait, ItemSetMember, ItemSetView,
+    ItemSpellLine, ItemSpellView, ItemTables, ItemTemplateView, ItemUseLine, PlayerFields,
+    PlayerReqState, RandPropPointsView, RandomSuffixView, ReqFields,
 };
 pub use item_text::ItemTextRead;
 pub use layout_cache::PlacedFrame;

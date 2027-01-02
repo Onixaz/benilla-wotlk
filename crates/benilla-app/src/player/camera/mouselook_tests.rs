@@ -24,7 +24,7 @@ fn look_frame(
     cam: Single<&mut FlyCam>,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut hand: ResMut<Hand>,
-    binds: Res<crate::host::bindings::BindingsState>,
+    binds: Res<crate::runtime::bindings::BindingsState>,
     mut tests: ResMut<WorldClickTests>,
 ) {
     let (mut window, mut opts) = window.into_inner();
@@ -48,7 +48,7 @@ fn look_frame(
         } else {
             LookButton::Left
         };
-        let m = crate::host::async_clock::LookMove {
+        let m = crate::runtime::async_clock::LookMove {
             delta: motion.delta,
             at: 0,
         };
@@ -84,8 +84,8 @@ fn world(over_ui: bool) -> World {
     world.init_resource::<LookConfig>();
     world.init_resource::<WorldClickTests>();
     world.init_resource::<crate::target::WorldFrameRelative>();
-    world.init_resource::<crate::host::bindings::BindingsState>();
-    world.init_resource::<crate::host::async_clock::InputEventTime>();
+    world.init_resource::<crate::runtime::bindings::BindingsState>();
+    world.init_resource::<crate::runtime::async_clock::InputEventTime>();
     world.init_resource::<Messages<WorldClick>>();
     world.init_resource::<Messages<WorldDropClick>>();
     world.init_resource::<Messages<WorldRightClick>>();
@@ -107,7 +107,7 @@ fn world(over_ui: bool) -> World {
 /// The input pass's head for the world's buttons, the loading cover as it stands.
 fn head(world: &mut World) {
     let covered = world
-        .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+        .get_resource::<crate::ui_host::loading_screen::LoadingScreen>()
         .is_some_and(|c| c.covering());
     world_mouse_head(world, covered);
 }
@@ -210,7 +210,7 @@ fn left_click(consumed: bool, held: f32, dx: f32) -> (usize, usize) {
     frame(&mut w, 0.0);
     claimed(&mut w, false);
     frame(&mut w, dx);
-    w.resource_mut::<crate::host::async_clock::InputEventTime>()
+    w.resource_mut::<crate::runtime::async_clock::InputEventTime>()
         .0 = (held * 1000.0).round() as u32;
     release(&mut w, MouseButton::Left);
     frame(&mut w, 0.0);
@@ -363,7 +363,7 @@ fn a_relative_move_turns_the_body_only_off_the_far_sight_bit() {
         ));
         crate::player::take_relative_move(
             &mut w,
-            crate::host::async_clock::LookMove {
+            crate::runtime::async_clock::LookMove {
                 delta: Vec2::new(40.0, 0.0),
                 at: 0,
             },
@@ -407,7 +407,7 @@ fn a_relative_move_pitches_the_mover_under_the_dive_limit() {
         w.query::<&mut FlyCam>().single_mut(&mut w).unwrap().pitch = down;
         crate::player::take_relative_move(
             &mut w,
-            crate::host::async_clock::LookMove {
+            crate::runtime::async_clock::LookMove {
                 delta: Vec2::new(40.0, 0.0),
                 at: 0,
             },
@@ -485,7 +485,7 @@ fn each_invert_cvar_flips_its_own_axis_under_either_button() {
             invert_pitch,
             ..LookConfig::default()
         };
-        let m = crate::host::async_clock::LookMove {
+        let m = crate::runtime::async_clock::LookMove {
             delta: Vec2::new(100.0, 40.0),
             at: 0,
         };
@@ -723,7 +723,7 @@ fn the_cover_ends_a_scripted_mouselook() {
     let mut w = world(false);
     lua(&mut w, "MouselookStart()");
     frame(&mut w, 0.0);
-    w.insert_resource(crate::glue::loading_screen::LoadingScreen::test_covering());
+    w.insert_resource(crate::ui_host::loading_screen::LoadingScreen::test_covering());
     frame(&mut w, 0.0);
     assert_eq!(w.resource::<CameraControl>().look, None);
     assert!(!is_mouselooking(&w));
@@ -1038,7 +1038,7 @@ fn a_keys_turn_bit_holds_the_look_until_its_stop() {
     let clicks = w.resource::<Messages<WorldRightClick>>().len();
     frame(&mut w, 40.0);
     let turned = yaw(&mut w) < 0.0;
-    w.resource_mut::<crate::host::bindings::BindingsState>()
+    w.resource_mut::<crate::runtime::bindings::BindingsState>()
         .apply_script_input(BindingInput::Stop(HeldInput::TurnOrAction, false));
     frame(&mut w, 0.0);
     let ended = w.resource::<CameraControl>().look.is_none();
@@ -1122,7 +1122,7 @@ fn a_stop_of_a_bit_not_set_runs_no_default_action() {
     let mut w = world(false);
     press(&mut w, MouseButton::Right);
     let armed = w.resource::<WorldClickTests>().right.is_some();
-    w.resource_mut::<crate::host::bindings::BindingsState>()
+    w.resource_mut::<crate::runtime::bindings::BindingsState>()
         .apply_script_input(BindingInput::Stop(HeldInput::TurnOrAction, false));
     crate::player::mover_sync::stop(&mut w, BindingInput::Stop(HeldInput::TurnOrAction, false));
     let clicks = w.resource::<Messages<WorldRightClick>>().len();
@@ -1138,7 +1138,7 @@ fn with_body(world: &mut World, flags: u32) {
     world.init_resource::<crate::items::Items>();
     world.init_resource::<Time>();
     world.init_resource::<CameraOptions>();
-    world.init_resource::<crate::windows::loot::LootState>();
+    world.init_resource::<crate::frames::loot::LootState>();
     world.insert_resource(benilla_session::net::SelfGuid(Some(SELF)));
     world.insert_resource(crate::player::Player {
         active: true,
@@ -1157,13 +1157,13 @@ fn with_body(world: &mut World, flags: u32) {
 
 fn open_loot(world: &mut World) {
     world
-        .resource_mut::<crate::windows::loot::LootState>()
+        .resource_mut::<crate::frames::loot::LootState>()
         .open_for_test(2, 1, 0, Vec::new());
 }
 
 fn loot_is_open(world: &World) -> bool {
     world
-        .resource::<crate::windows::loot::LootState>()
+        .resource::<crate::frames::loot::LootState>()
         .source()
         .is_some()
 }
@@ -1171,7 +1171,7 @@ fn loot_is_open(world: &World) -> bool {
 fn look_move(world: &mut World, dx: f32) {
     crate::player::take_relative_move(
         world,
-        crate::host::async_clock::LookMove {
+        crate::runtime::async_clock::LookMove {
             delta: Vec2::new(dx, 0.0),
             at: 0,
         },

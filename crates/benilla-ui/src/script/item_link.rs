@@ -2,18 +2,7 @@
 //! Every link the client shows comes out of one builder (`0x61e290`) and every reader goes through
 //! one parser (`0x50f630`), so a shape can only change here.
 
-/// The item-quality palette (`0xad2d84`, eight entries), and the escape strings (`0xad2a84`).
-/// `GetItemQualityColor` answers each channel times 1/255; a quality past the table reads Common.
-pub(super) const QUALITY_COLORS: [(u8, u8, u8, &str); 8] = [
-    (0x9d, 0x9d, 0x9d, "|cff9d9d9d"), // 0 Poor
-    (0xff, 0xff, 0xff, "|cffffffff"), // 1 Common
-    (0x1e, 0xff, 0x00, "|cff1eff00"), // 2 Uncommon
-    (0x00, 0x70, 0xdd, "|cff0070dd"), // 3 Rare
-    (0xa3, 0x35, 0xee, "|cffa335ee"), // 4 Epic
-    (0xff, 0x80, 0x00, "|cffff8000"), // 5 Legendary
-    (0xe6, 0xcc, 0x80, "|cffe6cc80"), // 6 Artifact
-    (0xe6, 0xcc, 0x80, "|cffe6cc80"), // 7 Heirloom
-];
+use super::palette::quality_entry;
 
 /// What an item string carries past its id. The builder writes the gem past the third as 0, and
 /// the level is the link's own, never written back: a build stamps the active player's.
@@ -107,10 +96,7 @@ pub fn item_hyperlink(
     level: u32,
     name: &str,
 ) -> String {
-    let hex = QUALITY_COLORS
-        .get(quality as usize)
-        .unwrap_or(&QUALITY_COLORS[1])
-        .3;
+    let hex = quality_entry(quality).3;
     let [g1, g2, g3] = fields.gems;
     format!(
         "{hex}|Hitem:{item_id}:{}:{g1}:{g2}:{g3}:0:{}:{}:{level}|h[{name}]|h|r",

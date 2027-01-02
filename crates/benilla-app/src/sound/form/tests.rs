@@ -15,9 +15,9 @@ fn client(data: &std::path::Path) -> (Rig, Entity) {
     let mut chain = benilla_formats::open_chain(data).expect("open chain");
     let forms = benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm");
     let mut rig = Rig::in_client([kit(LEAVE_KIT, CUTOFF)], []);
-    rig.world.insert_resource(crate::windows::action::Spells {
+    rig.world.insert_resource(crate::frames::action::Spells {
         forms,
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     let me = rig.object(ME, EntityKind::Player, None);
     rig.world.entity_mut(me).insert(SelfPlayer);
@@ -65,7 +65,7 @@ fn plays(rig: &mut Rig, guid: u64, old: u8, new: u8) -> usize {
 fn leaving_one_of_the_eight_druid_forms_plays_the_morph_sound_once() {
     let data = benilla_formats::wow_data_or_skip!();
     let (mut rig, _) = client(&data);
-    let forms = &rig.world.resource::<crate::windows::action::Spells>().forms;
+    let forms = &rig.world.resource::<crate::frames::action::Spells>().forms;
     let mut ids: Vec<u8> = forms.keys().map(|&f| f as u8).collect();
     ids.sort_unstable();
     for old in [1, 2, 3, 4, 5, 8, 17, 18, 19, 27, 29, 30, 31] {
