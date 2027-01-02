@@ -128,6 +128,7 @@ pub mod instance;
 mod name_records;
 mod static_constants;
 pub(crate) use editbox::{adopt_text_region, editbox_text_region_wrapper};
+pub(crate) use item_link::reference_atoi;
 pub(crate) mod addon;
 mod addon_enable;
 pub mod addon_gate;
@@ -352,7 +353,7 @@ pub use calendar::scrub as scrub_text;
 pub use calls::{
     set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, BugReportUi, CastAt,
     GuildBankVerdict, HostAnswer, HostAsk, ItemPick, LootVerb, MinimapTrackAsk, NearestMode,
-    ScriptCall, VerbPress,
+    ScriptCall, StopStep, VerbPress,
 };
 pub use camera_view::{
     CameraViewRequest, CAMERA_USER_VIEW_MAX, CAMERA_USER_VIEW_MIN, CAMERA_VIEW_COUNT,
@@ -501,7 +502,7 @@ pub(crate) use minimap::apply_model_attrs as apply_minimap_model_attrs;
 pub use model::{FontProbe, MacroIconSource, TextureProbe, TextureSizeProbe};
 pub(crate) use model::{Model, ModelCell};
 pub use party::{
-    GroupCells, GroupMembership, LootMaster, PartyLoot, PartyMemberInfo, PartyRequest, PartyState,
+    GroupCells, GroupMembership, GroupQuery, PartyLoot, PartyMemberInfo, PartyRequest, PartyState,
     RaidMemberInfo, SavedInstanceInfo,
 };
 pub use pet::{
@@ -638,7 +639,7 @@ pub(crate) const REGION_LEAF_SHARED: [&str; 9] = [
 /// Texture-only, each in the client's Texture map: `GetVertexColor` though `SetVertexColor` is
 /// shared, and `SetGradientAlpha`, not FontString's `SetAlphaGradient`. No Texture `SetSize`;
 /// 3.3.5a's `SetRotation` is `0x48c860`.
-pub(crate) const TEXTURE_ONLY_METHODS: [&str; 20] = [
+pub(crate) const TEXTURE_ONLY_METHODS: [&str; 18] = [
     "SetGradient",
     "SetGradientAlpha",
     "GetTexture",
@@ -647,8 +648,6 @@ pub(crate) const TEXTURE_ONLY_METHODS: [&str; 20] = [
     "SetTexCoord",
     "SetBlendMode",
     "GetBlendMode",
-    "SetTexCoordModifiesRect",
-    "GetTexCoordModifiesRect",
     "SetDesaturated",
     "GetVertexColor",
     "SetRotation",

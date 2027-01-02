@@ -3,7 +3,7 @@
 //! opaque, a fade that ticks only at the bottom, and every scroll call re-arming the displayed
 //! lines' fade, which is what brings a faded chat back.
 
-use crate::script::binding_abi::NumArg;
+use crate::script::binding_abi::{colour_channel, NumArg};
 use mlua::{Lua, Table, Value};
 
 use crate::script::object::frame_handle_of;
@@ -48,20 +48,6 @@ fn tointeger(lua: &Lua, v: Value) -> i32 {
     match lua.coerce_number(v) {
         Ok(Some(n)) => crate::script::binding_abi::tointeger(n),
         _ => 0,
-    }
-}
-
-/// One channel of the colour read (`0x61be50`, both callers of which are here): `lua_tonumber`, so
-/// a numeric string counts, then clamped to 0..1 before the dword store. Both compares are
-/// unordered for NaN, which therefore reads as 1.
-fn colour_channel(lua: &Lua, v: &Value) -> f32 {
-    let x = crate::script::binding_abi::bare_number(lua, v);
-    if x < 0.0 {
-        0.0
-    } else if x < 1.0 {
-        x as f32
-    } else {
-        1.0
     }
 }
 
@@ -298,16 +284,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             scroll(lua, &this, ScrollingMessageState::scroll_to_bottom)
         })?,
     )?;
-    // SetScrollOffset(offset) (`0x973470`): a non-number is ignored.
+    // SetScrollOffset(offset) (`0x973470`): a non-number is ignored; a number goes through
+    // `_ftol2` (`0x9734b5`).
     m.set(
         "SetScrollOffset",
         lua.create_function(|lua, (this, offset): (Table, Value)| {
             let Some(offset) = lua.coerce_number(offset)? else {
                 return Ok(());
             };
-            scroll(lua, &this, |smf, rows| {
-                smf.set_scroll_offset(offset as i64, rows)
-            })
+            let offset = crate::script::binding_abi::ftol(offset);
+            scroll(lua, &this, |smf, rows| smf.set_scroll_offset(offset, rows))
         })?,
     )?;
     m.set(
@@ -602,9 +588,11 @@ mod tests {
 
     /// Every scroll call re-arms the displayed lines, even one that moves no cursor, as clicking
     /// the arrows on a chat already at the bottom does.
-    /// `SetScrollOffset` counts back from the newest line, clamped to the ring.
+    /// `SetScrollOffset` counts back from the newest line modulo the line count (`0x96a970`): the
+    /// cursor slot is `(count - offset + head) % count` with a C remainder, slot 0 for one not
+    /// above 0, and the scroll read back is `(count - cursor + head) % count` (`0x9690c0`).
     #[test]
-    fn set_scroll_offset_counts_back_from_the_newest_line() {
+    fn set_scroll_offset_wraps_modulo_the_line_count() {
         let mut s = ScrollingMessageState {
             max_lines: 8,
             ..Default::default()
@@ -614,12 +602,90 @@ mod tests {
         for n in 0..5 {
             s.add(format!("l{n}"), 1.0, 1.0, 1.0);
         }
+        // Five lines in slots 0..4, head 4.
+        for (offset, scroll) in [
+            (0, 0),
+            (2, 2),
+            (4, 4),
+            (5, 0),
+            (7, 2),
+            (12, 4),
+            (99, 4),
+            (-1, 4),
+            (-2, 3),
+            (-6, 4),
+            (i32::MAX, 4),
+            (i32::MIN, 4),
+        ] {
+            s.set_scroll_offset(offset, 4);
+            assert_eq!(s.scroll_offset, scroll, "offset {offset}");
+        }
+        // A full ring that has wrapped: eight lines, head at slot 3 (the oldest in slot 4).
+        for n in 5..12 {
+            s.add(format!("l{n}"), 1.0, 1.0, 1.0);
+        }
+        assert_eq!((s.lines.len(), s.head), (8, 3));
+        for (offset, scroll) in [
+            (1, 1),
+            (7, 7),
+            (8, 0),
+            (11, 3),
+            (12, 3),
+            (-1, 7),
+            (-4, 4),
+            (-5, 3),
+        ] {
+            s.set_scroll_offset(offset, 4);
+            assert_eq!(s.scroll_offset, scroll, "full ring, offset {offset}");
+        }
+    }
+
+    /// A line back-filled into an empty frame takes slot 0 as the newest (`0x96aa38`), so the
+    /// frame scrolls as a filled one: three back-filled lines, offset 1 is scroll 1 (slot 2), and a
+    /// line added at the bottom then steps the head to 1.
+    #[test]
+    fn back_fill_into_an_empty_frame_sets_the_head_to_slot_0() {
+        let mut s = ScrollingMessageState {
+            max_lines: 8,
+            ..Default::default()
+        };
+        for n in 0..3 {
+            s.add_back_fill(format!("b{n}"), 1.0, 1.0, 1.0, Default::default());
+        }
+        assert_eq!(s.head, 0);
+        s.set_scroll_offset(1, 4);
+        assert_eq!(s.scroll_offset, 1);
         s.set_scroll_offset(2, 4);
         assert_eq!(s.scroll_offset, 2);
-        s.set_scroll_offset(99, 4);
-        assert_eq!(s.scroll_offset, 4, "the oldest line at the bottom");
-        s.set_scroll_offset(-1, 4);
-        assert_eq!(s.scroll_offset, 0);
+        s.set_scroll_offset(4, 4);
+        assert_eq!(s.scroll_offset, 0, "a remainder below 1 is slot 0");
+        s.set_scroll_offset(0, 4);
+        s.add("l".into(), 1.0, 1.0, 1.0);
+        assert_eq!((s.lines.len(), s.head), (4, 1));
+    }
+
+    /// The binding casts with `_ftol2` (`0x9734b5`): truncation, and 0x8000_0000 past the i32
+    /// range, where a 64-bit cast saturated; a non-number leaves the view.
+    #[test]
+    fn set_scroll_offset_takes_ftol() {
+        let s = crate::script::UiScript::new().unwrap();
+        s.run(
+            r#"
+            local f = CreateFrame("ScrollingMessageFrame")
+            f:SetMaxLines(8)
+            for i = 1, 5 do f:AddMessage("l" .. i) end
+            local function at(v) f:SetScrollOffset(v) return f:GetCurrentScroll() end
+            assert(at(2.9) == 2, "truncates")
+            assert(at("3") == 3, "a numeric string is a number")
+            assert(at({}) == 3, "a non-number is ignored")
+            assert(at(-1.5) == 4, "-1 counts from the oldest")
+            assert(at(2 ^ 31) == 4, "past i32 is 0x80000000")
+            assert(at(0 / 0) == 4, "NaN is 0x80000000")
+            assert(at(2 ^ 32 + 2) == 4, "not the low dword of a 64-bit cast")
+            assert(at(7) == 2, "wraps modulo the count")
+            "#,
+        )
+        .unwrap();
     }
 
     #[test]

@@ -45,17 +45,20 @@ pub(super) fn sandbox(lua: &Lua) -> mlua::Result<()> {
     // reads line 1 as a frame. `AceLibrary.lua:139` needs 5.0's ``in function `name'`` quoting,
     // not later Luas' `'name'`. `start` defaults to 1, the caller; `count1`/`count2` are 5.0's
     // `LEVELS1`/`LEVELS2`, which `FuBarPlugin-2.0.lua:752` relies on with `debugstack(6, 1, 0)`.
+    // Each is read only while the first argument left is a number or a numeric string
+    // (`lua_isnumber`, then `lua_remove`), as the low 32 bits of its truncation (`0x817967`,
+    // `0x8179a4`, `0x8179e4`).
     g.set(
         "debugstack",
         lua.create_function(|lua, args: Variadic<Value>| {
-            let num = |v: Option<&Value>, default: usize| match v {
-                Some(Value::Integer(i)) => usize::try_from(*i).unwrap_or(0),
-                Some(Value::Number(n)) if *n >= 0.0 => *n as usize,
-                _ => default,
-            };
-            let start = num(args.first(), 1);
-            let count1 = num(args.get(1), 12);
-            let count2 = num(args.get(2), 10);
+            let mut numbers = args
+                .iter()
+                .map_while(|v| super::binding_abi::number_of(lua, v).ok().flatten())
+                .take(3)
+                .map(super::binding_abi::chop);
+            let start = numbers.next().unwrap_or(1);
+            let count1 = numbers.next().unwrap_or(12);
+            let count2 = numbers.next().unwrap_or(10);
             Ok(traceback_frames(lua, start, count1, count2))
         })?,
     )?;
@@ -919,10 +922,13 @@ fn install_extras(lua: &Lua) -> mlua::Result<()> {
     // difftime(t2[, t1]): both through the runtime's float-to-integer call into 32-bit times
     // (`0x8178b8`, `0x8178c7`), so NaN and anything past the 32-bit range are -2147483648; the
     // runtime's `difftime` (`0x88e87c`) answers 0 when either time is negative, else the 32-bit
-    // difference.
+    // difference. `t1` is read first (`0x8178b3`, then `0x8178c2`), so when both are bad the
+    // error names argument 2: `t2` comes in untyped, and is read after `t1`'s typed read.
     g.set(
         "difftime",
-        lua.create_function(|_, (t2, t1): (f64, Option<f64>)| {
+        lua.create_function(|lua, (t2, t1): (Value, Option<f64>)| {
+            use mlua::FromLua;
+            let t2 = f64::from_lua_arg(t2, 1, None, lua)?;
             let (t2, t1) = (
                 super::binding_abi::ftol(t2),
                 super::binding_abi::ftol(t1.unwrap_or(0.0)),
@@ -938,16 +944,91 @@ fn install_extras(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// `time()` and `date([format [, when]])`: 1.12 engine globals, Lua 5.0's `os.time`/`os.date`
-/// hoisted. `time` is wall-clock epoch seconds, as addons persist it across sessions.
+/// `time(t)`'s fields, in 12340's order (`0x8176aa`-`0x817843`): `sec`, `min` and `hour` (0, 0 and
+/// 12 when not a number), `day`, `month` and `year` (required), each through `lua_isnumber` and
+/// `lua_tointeger`, then `isdst`, which a UTC time has no use for. `None` where the runtime's
+/// 32-bit `mktime` (`0x88e157`) fails.
+fn time_of_table(lua: &Lua, t: &mlua::Table) -> mlua::Result<Option<i32>> {
+    let field = |key: &str, default: Option<i32>| -> mlua::Result<i32> {
+        let v: Value = t.get(key)?;
+        match super::binding_abi::number_of(lua, &v)? {
+            Some(n) => Ok(super::binding_abi::tointeger(n)),
+            None => default.ok_or_else(|| {
+                super::formatted_text::raise(lua, &format!("field '{key}' missing in date table"))
+            }),
+        }
+    };
+    let sec = field("sec", Some(0))?;
+    let min = field("min", Some(0))?;
+    let hour = field("hour", Some(12))?;
+    let day = field("day", None)?;
+    let month = field("month", None)?.wrapping_sub(1);
+    let year = field("year", None)?.wrapping_sub(1900);
+    let _isdst: Value = t.get("isdst")?;
+    Ok(mktime32(sec, min, hour, day, month, year))
+}
+
+/// The runtime's 32-bit `mktime` (`0x88e157`) on a UTC zone: years 1969 to 2039 (`tm_year` 69 to
+/// 139), before and after the month is brought into 0..11 (`0x88e190`, `0x88e1c3`); the days to
+/// the month (`0xab7970`) and the leap day of a year divisible by 4; then the day, hours, minutes
+/// and seconds added and multiplied in, any 32-bit overflow failing. A time before 1970 fails in
+/// the runtime's `localtime` (`0x88df06`). A zone without summer time has no shift for `isdst`.
+fn mktime32(sec: i32, min: i32, hour: i32, day: i32, mut month: i32, mut year: i32) -> Option<i32> {
+    const DAYS: [i32; 12] = [-1, 30, 58, 89, 119, 150, 180, 211, 242, 272, 303, 333];
+    const YEARS: std::ops::RangeInclusive<i32> = 69..=139;
+    if !YEARS.contains(&year) {
+        return None;
+    }
+    if !(0..=11).contains(&month) {
+        year += month / 12;
+        month %= 12;
+        if month < 0 {
+            month += 12;
+            year -= 1;
+        }
+        if !YEARS.contains(&year) {
+            return None;
+        }
+    }
+    let mut to_month = DAYS[month as usize];
+    if year % 4 == 0 && month > 1 {
+        to_month += 1;
+    }
+    let days = year * 365 + ((year - 1) >> 2) - 25567 + to_month;
+    let t = days.checked_add(day)?.checked_mul(24)?.checked_add(hour)?;
+    let t = t
+        .checked_mul(60)?
+        .checked_add(min)?
+        .checked_mul(60)?
+        .checked_add(sec)?;
+    (t >= 0).then_some(t)
+}
+
+/// `time([t])` and `date([format [, when]])`: engine globals, Lua 5.1's `os.time`/`os.date`
+/// hoisted. `time()` is wall-clock epoch seconds, as addons persist it across sessions, and
+/// `time(t)` the epoch seconds of a date table.
 ///
-/// Deviation: `date` formats UTC where the reference uses local time, because the tree has no
-/// timezone database.
+/// Deviation: `date` formats UTC and `time(t)` reads UTC where the reference uses local time,
+/// because the tree has no timezone database.
 fn install_time(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
+    // time([t]): now without a table, else the table's time, as 5.1's `os.time` reads it
+    // (`0x817650`). Deviation: the table is UTC, as `date` is.
     g.set(
         "time",
-        lua.create_function(|_, ()| Ok(crate::civil::unix_seconds()))?,
+        lua.create_function(|lua, t: Value| {
+            // An integer answer, nil where mktime fails: pushed as lua_pushinteger/lua_pushnil,
+            // without building a Value.
+            if matches!(t, Value::Nil) {
+                return Ok(Some(crate::civil::unix_seconds()));
+            }
+            // `luaL_checktype(L, 1, LUA_TTABLE)` (`0x81767e`): luaL's "table expected" error.
+            let Value::Table(t) = t else {
+                use super::formatted_text::{arg_error, type_name};
+                return Err(arg_error(lua, 1, "table", type_name(&t)));
+            };
+            Ok(time_of_table(lua, &t)?.map(i64::from))
+        })?,
     )?;
     g.set(
         "date",
@@ -1163,27 +1244,33 @@ fn traceback_frame(d: &mlua::Debug) -> String {
 /// rather than preceded by `"\n\t"`, so line 1 is a frame. Frames print while the level is
 /// `<= start + count1` (`jbe`); then a failed `getstack(level + count2)` probe prints that level as
 /// an ordinary frame, else `"...\n"` and the last `count2` follow. So `count1 = 1` gives two frames
-/// on a two-deep stack, not one.
-fn traceback_frames(lua: &Lua, start: usize, count1: usize, count2: usize) -> String {
+/// on a two-deep stack, not one. The levels are 12340's 32-bit ints (`0x817a44`-`0x817a68`): the
+/// sums wrap, the limit is compared unsigned, and a negative level is a lost tail call's frame, as
+/// `lua_getstack` answers one (`0x84fea2`).
+fn traceback_frames(lua: &Lua, start: i32, count1: i32, count2: i32) -> String {
+    // mlua hands `lua_getstack` its level `as c_int`, the low 32 bits: the same int.
+    let at = |level: i32| level as u32 as usize;
+    let exists = |level: i32| lua.inspect_stack(at(level), |_| ()).is_some();
+    let limit = (start as u32).wrapping_add(count1 as u32);
     let plumbing = &PCALL_CHUNK[1..];
     let mut lines: Vec<String> = Vec::new();
     let mut level = start;
     let mut first_part = true;
-    while lua.inspect_stack(level, |_| ()).is_some() {
-        level += 1;
-        if level > start + count1 && first_part {
+    while exists(level) {
+        level = level.wrapping_add(1);
+        if level as u32 > limit && first_part {
             first_part = false;
-            if lua.inspect_stack(level + count2, |_| ()).is_none() {
-                level -= 1; // nothing to elide: print this level after all
+            if !exists(level.wrapping_add(count2)) {
+                level = level.wrapping_sub(1); // nothing to elide: print this level after all
             } else {
                 lines.push("...".to_string());
-                while lua.inspect_stack(level + count2, |_| ()).is_some() {
-                    level += 1;
+                while exists(level.wrapping_add(count2)) {
+                    level = level.wrapping_add(1);
                 }
             }
             continue;
         }
-        if let Some(f) = lua.inspect_stack(level - 1, traceback_frame) {
+        if let Some(f) = lua.inspect_stack(at(level.wrapping_sub(1)), traceback_frame) {
             // Stop before `protected_call`'s internal Lua `xpcall` wrapper so neither host
             // tracebacks nor `debugstack` expose `handler_pcall` / `xpcall` / its thunk tail call.
             if f.starts_with(plumbing) {

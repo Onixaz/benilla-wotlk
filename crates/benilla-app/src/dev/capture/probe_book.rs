@@ -301,7 +301,7 @@ fn book_probe(
             if probe.closed.len() >= SAMPLE_FRAMES {
                 let guid = probe.plaque.unwrap_or_default();
                 info!("PROBE_BOOK: opening the reader on {guid:#x} (the right-click's own route)");
-                crate::windows::item_text::read_from_click(&mut commands, guid);
+                crate::frames::item_text::read_from_click(&mut commands, guid);
                 probe.phase = Phase::WaitReady { since: now };
             }
         }

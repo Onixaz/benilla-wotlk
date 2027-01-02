@@ -167,7 +167,7 @@ impl Stack<'_> {
 }
 
 /// `luaL_typename`: Lua's name of the value's type.
-fn type_name(v: &Value) -> &'static str {
+pub(super) fn type_name(v: &Value) -> &'static str {
     match v {
         Value::Nil => "nil",
         Value::Boolean(_) => "boolean",
@@ -186,7 +186,7 @@ fn type_name(v: &Value) -> &'static str {
 /// from its first argument after the object. Lua 5.1's `getinfo "n"` names a function only from a
 /// Lua caller's call instruction, so a call from C, or from one of Benilla's Lua stand-ins for the
 /// reference's C code (a hook wrapper, `securecall`), has no name.
-fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
+pub(super) fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
     let (name, method) = if super::stdlib::runs_as_c(lua, 1) {
         (None, false)
     } else {
@@ -199,9 +199,17 @@ fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
         })
         .unwrap_or((None, false))
     };
-    // The formatter reads slot 2 or later, so a method's count never reaches the object.
-    let narg = if method { slot - 1 } else { slot };
+    // `luaL_argerror` (`0x84f8b0`, `0x84f90f`-`0x84f925`): a method counts from its object, and a
+    // bad object is `bad self` (`0xa473d4`). The formatter reads slot 2 or later, so only
+    // `time`'s slot 1 can reach it.
     let name = name.as_deref().unwrap_or("?");
+    if method && slot == 1 {
+        return raise(
+            lua,
+            &format!("calling '{name}' on bad self ({expected} expected, got {got})"),
+        );
+    }
+    let narg = if method { slot - 1 } else { slot };
     raise(
         lua,
         &format!("bad argument #{narg} to '{name}' ({expected} expected, got {got})"),
@@ -211,7 +219,7 @@ fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
 /// `luaL_error` (`0x84f280`): the message behind `luaL_where(L, 1)` (`0x84f210`), the calling
 /// line as `short_src:line: ` when it has one. Level 1 is the binding's caller; a C caller has no
 /// line, and neither has one of Benilla's Lua stand-ins for the reference's C code.
-fn raise(lua: &Lua, msg: &str) -> mlua::Error {
+pub(super) fn raise(lua: &Lua, msg: &str) -> mlua::Error {
     if super::stdlib::runs_as_c(lua, 1) {
         return mlua::Error::runtime(msg.to_owned());
     }

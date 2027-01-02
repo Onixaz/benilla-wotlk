@@ -222,12 +222,62 @@ pub(crate) fn positive_number_flag(lua: &Lua, v: Value) -> mlua::Result<bool> {
 }
 
 /// Shape C: a bare `lua_tonumber` with no `is-number` guard, so it cannot fail: anything but a
-/// number or numeric string reads as 0.0. The reference uses it for colour and coordinate tuples
-/// (`Set*Color`, `SetTexCoord`, `SetPosition`) and shape A for scalar setters (`SetAlpha`,
-/// `SetWidth`, `SetValue`, `SetID`); which applies is per binding.
+/// number or numeric string reads as 0.0. The reference uses it for coordinate tuples
+/// (`SetTexCoord`, `SetPosition`; colours add a clamp, [`colour_channel`]) and shape A for scalar
+/// setters (`SetAlpha`, `SetWidth`, `SetValue`, `SetID`); which applies is per binding.
 pub(crate) fn coerced_number(lua: &Lua, v: Option<Value>) -> f64 {
     v.and_then(|v| lua.coerce_number(v).ok().flatten())
         .unwrap_or(0.0)
+}
+
+/// One colour channel as 12340's two colour reads take it, `0x61be50` (r, g, b; alpha 1) and
+/// `0x960420` (r, g, b, then [`colour_alpha`]): `lua_tonumber`, so a numeric string counts and
+/// anything else is 0, then clamped to 0..1 before the dword store. Both compares are unordered for
+/// NaN, which therefore reads as 1; -0.0 passes both and stays. Every Lua colour setter reads its
+/// channels through this one, whatever its gate.
+#[inline]
+pub(crate) fn colour_channel(lua: &Lua, v: impl NumberArg) -> f32 {
+    clamp_channel(bare_number(lua, v))
+}
+
+/// [`colour_channel`]'s clamp of a number already read: below 0 is 0, below 1 is itself narrowed to
+/// `f32`, and 1 or above or NaN is 1.
+#[inline]
+pub(crate) fn clamp_channel(x: f64) -> f32 {
+    if x < 0.0 {
+        0.0
+    } else if x < 1.0 {
+        x as f32
+    } else {
+        1.0
+    }
+}
+
+/// `0x960420`'s fourth channel: `is-number` first (`0x9604c6`), so only a number or numeric string
+/// is read, and clamped as the others; `None` leaves the caller's alpha, 1.0 staged by the read
+/// itself, which only `SetVertexColor` overrides by keeping the current one (`0x48c218`).
+#[inline]
+pub(crate) fn colour_alpha(lua: &Lua, v: impl NumberArg) -> Option<f32> {
+    number_of(lua, v).ok().flatten().map(clamp_channel)
+}
+
+/// `0x960420` whole: r, g and b [`colour_channel`], then the alpha [`colour_alpha`] or 1.0.
+#[inline]
+pub(crate) fn colour_rgba(lua: &Lua, r: &Value, g: &Value, b: &Value, a: &Value) -> [f32; 4] {
+    [
+        colour_channel(lua, r),
+        colour_channel(lua, g),
+        colour_channel(lua, b),
+        colour_alpha(lua, a).unwrap_or(1.0),
+    ]
+}
+
+/// The packer both colour reads end in (`0x48bd20`): a clamped channel times 255 plus 0.5, chopped,
+/// in the x87's extended precision, which `f64` matches exactly for an `f32` operand; 0..1 lands on
+/// 0.5..255.5, so the chop is always a byte.
+#[inline]
+pub(crate) fn colour_byte(c: f32) -> u8 {
+    (f64::from(c) * 255.0 + 0.5) as u8
 }
 
 /// `is-number-or-string` then the string fetch, raising the binding's `Usage:` on failure: a number
@@ -395,7 +445,8 @@ pub(crate) fn flag(b: bool) -> Value {
     }
 }
 
-/// A Lua number as f32, 0 for anything else: offset, colour and value arguments.
+/// A Lua number as f32, 0 for anything else: offset and value arguments (colours take
+/// [`colour_channel`]).
 pub(crate) fn as_f32(v: &Value) -> f32 {
     match v {
         Value::Number(n) => *n as f32,
@@ -1285,15 +1336,17 @@ mod tests {
                 &format!("GetCombatRating({i}) GetCombatRatingBonus({i})"),
             );
         }
+        // 12340's texts (`0xa1f780` with 25; a non-number the usage, `0xa22ff4`, `0xa23018`).
         for i in ["0.5", "-1", "-0.5", "0 / 0", "26", "2 ^ 31", "'x'"] {
-            assert!(
-                err(&s, &format!("GetCombatRating({i})")).contains("rating index"),
-                "GetCombatRating({i})"
-            );
-            assert!(
-                err(&s, &format!("GetCombatRatingBonus({i})")).contains("rating index"),
-                "GetCombatRatingBonus({i})"
-            );
+            for verb in ["GetCombatRating", "GetCombatRatingBonus"] {
+                let want = if i == "'x'" {
+                    format!("Usage: {verb}(ratingIndex)")
+                } else {
+                    "ratingIndex is in the range 1 .. 25".to_string()
+                };
+                let got = err(&s, &format!("{verb}({i})"));
+                assert!(got.contains(&want), "{verb}({i}): {got}");
+            }
         }
         // 0-based 14..=16 answer the constant, every other -1: 14.6 is index 13, 17.5 index 16.
         let cap = |s: &crate::script::UiScript, i: &str| {

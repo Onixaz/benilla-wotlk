@@ -139,7 +139,9 @@ impl LastSwing {
     }
 }
 
-/// The attacker's swinging weapon (`0x755540`) as `(subclass, metal)`, unarmed for an empty hand.
+/// The attacker's swinging weapon (`0x755540`) as its `WeaponImpactSounds` `(subclass, metal)`,
+/// unarmed for an empty hand. The subclass is the item's sound override where it has one
+/// (`0x4d068a`, `0x4d056a`).
 /// `metal` is the item's `Material` with `Flags & 1`, so leather, cloth and the unknown id 0 are
 /// non-metal, as is an empty hand.
 fn swing_weapon(
@@ -161,8 +163,9 @@ fn swing_weapon(
             let material = u32::from(wielded.map_or(0, |w| {
                 w.materials[usize::from(offhand).min(w.materials.len() - 1)]
             }));
+            let sounds_as = wielded.and_then(|w| w.sound_override[usize::from(offhand)]);
             (
-                u32::from(subclass),
+                u32::from(sounds_as.unwrap_or(subclass)),
                 materials.is_some_and(|m| m.is_metal(material)),
             )
         }
@@ -335,7 +338,7 @@ struct MeleeTables<'w, 's> {
     swing_sounds: Option<Res<'w, WeaponSwings>>,
     materials: Option<Res<'w, super::Materials>>,
     /// Owned by the tooltip; the whoosh reads the same rows' weight column.
-    sub_classes: Option<Res<'w, crate::windows::items::ItemSubClasses>>,
+    sub_classes: Option<Res<'w, crate::frames::items::ItemSubClasses>>,
     voices: Voices<'w, 's>,
     strikes: StrikeSounds<'w, 's>,
 }
@@ -656,8 +659,12 @@ fn combat_sounds(
         // (`0x755b5f`, `0x755cda`); it wants both units.
         if let (true, Some((at, wielded, ..)), Some(_)) = (feedback_misses(swing), attacker, victim)
         {
-            let (subclass, _) = swing_weapon(wielded, false, mats);
-            let kit = if TWO_HANDED.contains(&subclass) {
+            // By the subclass, not the sound override (`0x714c80`).
+            let two_handed = matches!(
+                wielded.and_then(Wielded::armed_main),
+                Some((2, subclass)) if TWO_HANDED.contains(&u32::from(subclass))
+            );
+            let kit = if two_handed {
                 COMBAT_MISS_2H
             } else {
                 COMBAT_MISS_1H
@@ -1072,6 +1079,135 @@ mod tests {
         );
     }
 
+    /// A staff with the two-handed sword's override, as item 20536.
+    fn overridden_staff() -> Wielded {
+        Wielded {
+            sound_override: [Some(8), None],
+            ..staff()
+        }
+    }
+
+    /// The hit and the clang take the override's row, each hand its own (`0x4d068a`, `0x4d056a`),
+    /// and no override leaves the subclass.
+    #[test]
+    fn a_sound_override_picks_the_impact_subclass() {
+        let both = Wielded {
+            off: Some((2, 7)),
+            sound_override: [Some(8), Some(0)],
+            ..staff()
+        };
+        assert_eq!(picked(Some(&overridden_staff())), 8);
+        assert_eq!(picked(Some(&staff())), STAFF);
+        assert_eq!(swing_weapon(Some(&both), true, None).0, 0, "the off hand");
+        let empty = Wielded {
+            main: None,
+            ..overridden_staff()
+        };
+        assert_eq!(picked(Some(&empty)), UNARMED_SUBCLASS);
+    }
+
+    /// An overridden staff's hit, its parried swing and its parried cast ring the override's row.
+    #[test]
+    fn a_sound_override_is_heard_in_the_hit_and_the_clang() {
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let impacts = benilla_formats::load_weapon_impact_catalog(&mut chain).expect("impacts");
+        let row = |subclass| impacts.get(subclass, false).expect("a row");
+        let kits =
+            |sounds_as, slot| [row(sounds_as), row(STAFF)].map(|r| landed_impact(r, slot, false));
+        let hit = kits(8, impact_slot::FLESH);
+        assert_eq!(hit, [129, 941]);
+        // The wooden parries of 8 and of the staff share a file, which the rig tells kits apart
+        // by; the two-handed axe's (1) does not.
+        let parry = kits(1, impact_slot::PARRY_WOOD);
+
+        // The override, the round's victim state, its kit and the staff's own.
+        for (sounds_as, state, expected) in [(8, 1, hit), (1, VICTIM_PARRY, parry)] {
+            let (mut world, ..) = natural_rig(&data);
+            let net = || NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(999_999),
+                scale: 1.0,
+            };
+            let hands = Wielded {
+                sound_override: [Some(sounds_as), None],
+                ..staff()
+            };
+            let mut attached = world.spawn((net(), Transform::default(), hands));
+            attached.insert(HeldAttached::hung_at(1, Entity::PLACEHOLDER));
+            let attacker = attached.id();
+            // The parry needs something to parry with.
+            let sword = Wielded {
+                main: Some((2, 7)),
+                ..default()
+            };
+            let victim = world.spawn((net(), Transform::default(), sword)).id();
+            world.write_message(SwingImpact {
+                swing: SwingMessage {
+                    attacker,
+                    victim: Some(victim),
+                    hit_info: 0,
+                    victim_state: state,
+                    damage: u32::from(state == 1),
+                    blocked: 0,
+                    displayed: true,
+                    school: 1,
+                    seq: 0,
+                },
+                text_only: false,
+                natural: None,
+                pos: None,
+            });
+            world.run_system_once(combat_sounds).unwrap();
+            let opened = world.resource::<SoundKits>();
+            let got = expected.map(|kit| opened.opened(kit));
+            assert_eq!(got, [true, false], "state {state}");
+        }
+
+        let clang = SpellClang {
+            attacker: None,
+            victim: Entity::PLACEHOLDER,
+            block: false,
+        };
+        let hands = Wielded {
+            sound_override: [Some(1), None],
+            ..staff()
+        };
+        let kit = spell_clang(&clang, Some((&hands, None)), None, &impacts, None);
+        assert_eq!(kit, parry[0], "a parried cast");
+    }
+
+    /// The whoosh's weight (`0x746360`) and the miss sound's hands (`0x714c80`) read the
+    /// subclass, not the override.
+    #[test]
+    fn the_whoosh_and_the_miss_ignore_the_sound_override() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let subs = benilla_formats::load_item_sub_classes(&mut chain).expect("ItemSubClass");
+        let weight = |w: &Wielded| swing_weight(Some(w), false, &subs);
+        // A staff asking for a dagger's sounds.
+        let light = Wielded {
+            sound_override: [Some(15), None],
+            ..staff()
+        };
+        assert_ne!(
+            subs.weapon_swing_size(ITEM_CLASS_WEAPON, STAFF),
+            subs.weapon_swing_size(ITEM_CLASS_WEAPON, 15)
+        );
+        assert_eq!(weight(&light), weight(&staff()));
+
+        // A one-handed sword asking for a two-handed one's.
+        let sword = Wielded {
+            main: Some((2, 7)),
+            sound_override: [Some(8), None],
+            ..default()
+        };
+        let mut rig = Heard::new(&data, sword, (0, HITINFO_MISS, 0), Vec3::ZERO);
+        rig.hit_key();
+        assert_eq!(rig.kits(), MISS_1H);
+    }
+
     /// The selector picks the hand the outcome names.
     #[test]
     fn the_defending_item_is_the_hand_the_outcome_names() {
@@ -1330,9 +1466,9 @@ mod tests {
                 visual: 93,
                 ..Default::default()
             };
-            world.insert_resource(crate::windows::action::Spells {
+            world.insert_resource(crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays([(MINING, display)].into()),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             });
             world.init_resource::<Messages<SwingMessage>>();
             world.init_resource::<Messages<SwingImpact>>();
@@ -1848,7 +1984,7 @@ mod tests {
             let kit = swings.kit(0, false).expect("a light swing");
             rig.world.insert_resource(WeaponSwings(swings));
             rig.world
-                .insert_resource(crate::windows::items::ItemSubClasses(subs));
+                .insert_resource(crate::frames::items::ItemSubClasses(subs));
             rig.world.write_message(landed(rig.swing, text_only));
             rig.swing_key();
             let heard = rig.world.resource::<SoundKits>().opened(kit);

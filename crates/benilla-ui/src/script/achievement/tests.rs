@@ -14,6 +14,14 @@ fn db() -> AchievementDb {
 
 /// [`db`] with `edit` over the achievement rows.
 fn db_with(edit: impl FnOnce(&mut Vec<AchievementRow>)) -> AchievementDb {
+    db_with_criteria(edit, |_| {})
+}
+
+/// [`db`] with `edit` over the achievement rows and `edit_criteria` over the criteria rows.
+fn db_with_criteria(
+    edit: impl FnOnce(&mut Vec<AchievementRow>),
+    edit_criteria: impl FnOnce(&mut Vec<AchievementCriteriaRow>),
+) -> AchievementDb {
     let row = |id, category, points, ui_order, flags| AchievementRow {
         id,
         faction: -1,
@@ -55,18 +63,20 @@ fn db_with(edit: impl FnOnce(&mut Vec<AchievementRow>)) -> AchievementDb {
         description: format!("K{id}"),
         ..Default::default()
     };
+    let mut criteria = vec![
+        crit(100, 9, 5),
+        crit(101, 9, 3),
+        crit(102, 10, 0),
+        AchievementCriteriaRow {
+            timer_time: 60,
+            ..crit(103, 12, 1)
+        },
+    ];
+    edit_criteria(&mut criteria);
     AchievementDb::new(
         rows,
         vec![cat(92, -1), cat(1, -1), cat(130, 1), cat(81, -1)],
-        vec![
-            crit(100, 9, 5),
-            crit(101, 9, 3),
-            crit(102, 10, 0),
-            AchievementCriteriaRow {
-                timer_time: 60,
-                ..crit(103, 12, 1)
-            },
-        ],
+        criteria,
     )
 }
 
@@ -839,4 +849,174 @@ fn the_ids_take_12340s_casts_past_the_i32_range() {
         .eval::<bool>("return (GetAchievementComparisonInfo(6.5))")
         .unwrap());
     assert_eq!(count(&mut s, "GetAchievementComparisonInfo(2^31 + 6)"), 0);
+}
+
+/// A rig whose statistic 10 counts money: criterion 102 with `flags` and `quantity`, and the coin
+/// templates set.
+fn money_script(flags: u32, quantity: u32) -> Rig {
+    let mut s = script();
+    s.view.achievement_db = Some(Arc::new(db_with_criteria(
+        |_| {},
+        |c| {
+            c[2].flags = flags;
+            c[2].quantity = quantity;
+        },
+    )));
+    s.run(
+        r#"GOLD_AMOUNT_TEXTURE = "%dG:%d:%d" SILVER_AMOUNT_TEXTURE = "%dS:%d:%d"
+           COPPER_AMOUNT_TEXTURE = "%dC:%d:%d"
+           GOLD_AMOUNT_SYMBOL = "g" SILVER_AMOUNT_SYMBOL = "s" COPPER_AMOUNT_SYMBOL = "c""#,
+    )
+    .unwrap();
+    s
+}
+
+fn colorblind(s: &mut Rig) {
+    s.s.register_cvars([("colorblindMode", "0")]);
+    s.run("SetCVar('colorblindMode', '1')").unwrap();
+}
+
+fn statistic(s: &mut Rig) -> String {
+    s.eval::<String>("return GetStatistic(10)").unwrap()
+}
+
+/// `0x5b0f96` → `0x7e7e10`: a money statistic is the coin texture text at height 0, of the
+/// value's low 32 bits split signed (`0x7e7c70`), so an amount past 2^31 stays whole in copper.
+#[test]
+fn a_money_statistic_is_the_coin_texture_text_split_signed() {
+    let mut s = money_script(0x20, 0);
+    list(&mut s, Vec::new(), vec![progress(102, 12_345, 0)]);
+    assert_eq!(statistic(&mut s), "1G:0:0 23S:0:0 45C:0:0");
+    list(
+        &mut s,
+        Vec::new(),
+        vec![progress(102, (1 << 32) - 12_345, 0)],
+    );
+    assert_eq!(statistic(&mut s), "-12345C:0:0");
+    list(&mut s, Vec::new(), vec![progress(102, (1 << 32) + 250, 0)]);
+    assert_eq!(statistic(&mut s), "2S:0:0 50C:0:0");
+}
+
+/// `0x5b0f7e` → `0x7e7ee0`: in colorblind mode it is the coin symbol text joined by a space
+/// (`0x9e1050`), split signed too.
+#[test]
+fn a_colorblind_money_statistic_is_the_coin_symbol_text() {
+    let mut s = money_script(0x20, 0);
+    colorblind(&mut s);
+    list(&mut s, Vec::new(), vec![progress(102, 12_345, 0)]);
+    assert_eq!(statistic(&mut s), "1g 23s 45c");
+    list(
+        &mut s,
+        Vec::new(),
+        vec![progress(102, (1 << 32) - 12_345, 0)],
+    );
+    assert_eq!(statistic(&mut s), "-12345c");
+}
+
+/// `0x7e7e9a`, `0x7e7f58`: each template is the engine's string lookup (`0x819d40`, -1, 0), the
+/// plural twin first (enUS `_P1`), a number as its text.
+#[test]
+fn a_money_statistic_reads_its_templates_through_the_string_lookup() {
+    let mut s = money_script(0x20, 0);
+    s.run(r#"GOLD_AMOUNT_TEXTURE_P1 = "%dG+" SILVER_AMOUNT_TEXTURE = 7"#)
+        .unwrap();
+    list(&mut s, Vec::new(), vec![progress(102, 12_345, 0)]);
+    assert_eq!(statistic(&mut s), "1G+ 7 45C:0:0");
+    colorblind(&mut s);
+    s.run(r#"COPPER_AMOUNT_SYMBOL_P1 = " copper" SILVER_AMOUNT_SYMBOL = 0"#)
+        .unwrap();
+    assert_eq!(statistic(&mut s), "1g 230 45 copper");
+}
+
+/// The buffers: the text 3000 bytes (`0x5b586e`), the required amount 128 (`0x5b130c`,
+/// `0x5b132c`), and the two joined by `"%s / %s"` into the text's 3000 (`0x5b1373`).
+#[test]
+fn a_money_statistic_keeps_to_its_buffers() {
+    let mut s = money_script(0x21, 7);
+    s.run(r#"COPPER_AMOUNT_TEXTURE = string.rep("x", 4000) .. "%d""#)
+        .unwrap();
+    list(&mut s, Vec::new(), vec![progress(102, 5, 0)]);
+    assert_eq!(
+        statistic(&mut s),
+        format!("{} / {}", "x".repeat(1023), "x".repeat(127))
+    );
+    s.run(r#"GOLD_AMOUNT_TEXTURE = COPPER_AMOUNT_TEXTURE SILVER_AMOUNT_TEXTURE = COPPER_AMOUNT_TEXTURE"#)
+        .unwrap();
+    list(&mut s, Vec::new(), vec![progress(102, 10_101, 0)]);
+    assert_eq!(
+        statistic(&mut s),
+        format!("{0} {0} {1}", "x".repeat(1023), "x".repeat(951))
+    );
+}
+
+/// A criterion with an empty description takes its link bit and no cell: the next one takes its
+/// place (`0x6275cb`-`0x6275d5`, `0x62763c`), and an odd last one stands alone (`0x627680`).
+#[test]
+fn an_empty_criterion_leaves_its_cell_to_the_next() {
+    let mut s = script();
+    s.s.set_screen_size(800.0, 600.0);
+    // 6 has its empty criterion first, 7 in the middle, 8 last after a full pair, 9 last after
+    // an odd one.
+    let lists: [(u32, &[&str]); 4] = [
+        (6, &["", "a", "b", "c"]),
+        (7, &["a", "", "b"]),
+        (8, &["a", "b", ""]),
+        (9, &["a", "b", "c", ""]),
+    ];
+    let mut criteria = Vec::new();
+    for (achievement, descriptions) in lists {
+        for (i, d) in descriptions.iter().enumerate() {
+            criteria.push(AchievementCriteriaRow {
+                id: achievement * 10 + i as u32,
+                achievement,
+                description: (*d).into(),
+                ..Default::default()
+            });
+        }
+    }
+    let rows = lists
+        .iter()
+        .map(|&(id, _)| AchievementRow {
+            id,
+            faction: -1,
+            ..Default::default()
+        })
+        .collect();
+    s.view.achievement_db = Some(Arc::new(AchievementDb::new(rows, Vec::new(), criteria)));
+    s.view.player_names.insert(0x2a, "Probe".into());
+    s.run(
+        r#"
+        T = CreateFrame("GameTooltip", "T")
+        CreateFrame("Frame", "Owner")
+        local function cell(fs)
+            if not fs:IsShown() then return "-" end
+            local r, g, b = fs:GetTextColor()
+            return format("%s=%02x%02x%02x", fs:GetText() or "",
+                floor(r * 255 + 0.5), floor(g * 255 + 0.5), floor(b * 255 + 0.5))
+        end
+        -- The criteria lines, after the six of the head; the link marks its second criterion met.
+        function criteria(id)
+            T:SetOwner(Owner, "ANCHOR_PRESERVE")
+            T:SetHyperlink("achievement:" .. id .. ":000000000000002A:0:0:0:-1:2:0:0:0")
+            local out = {}
+            for i = 7, T:NumLines() do
+                out[#out + 1] = cell(_G["TTextLeft" .. i]) .. " " .. cell(_G["TTextRight" .. i])
+            end
+            return table.concat(out, "|")
+        end
+        "#,
+    )
+    .unwrap();
+    for (id, lines) in [
+        (6, "a=40c040 b=808080|c=808080 -"),
+        (7, "a=808080 b=808080"),
+        (8, "a=808080 b=40c040"),
+        (9, "a=808080 b=40c040|c=808080 -"),
+    ] {
+        assert_eq!(
+            s.eval::<String>(&format!("return criteria({id})")).unwrap(),
+            lines,
+            "achievement {id}"
+        );
+    }
 }

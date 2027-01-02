@@ -5,8 +5,8 @@ use bevy::prelude::*;
 use benilla_formats::{SpellCatalog, SpellDisplay};
 use benilla_protocol::messages::ACTION_KIND_SPELL;
 
-use crate::host::cvars::Cvars;
-use crate::windows::action::ActionSlots;
+use crate::frames::action::ActionSlots;
+use crate::runtime::cvars::Cvars;
 use benilla_session::net::NetCommands;
 
 /// The calls and Totemic Recall (`0xaccccc`): their learn or unlearn refills the bar.
@@ -130,10 +130,13 @@ pub(crate) fn refill_if_due(world: &mut World) {
         .is_some_and(|l| l.refill_due)
     {
         match world.run_system_cached(run_refill) {
-            Ok(written) => {
+            Ok((written, mask)) => {
+                if let Some(mask) = mask {
+                    crate::runtime::cvars::set(world, CVAR_AUTO_FILLED, &mask.to_string());
+                }
                 // Each written slot signals (`0x5aae80`), in turn with the handler's events.
                 for slot in written {
-                    crate::windows::action::slots::slot_changed(world, slot);
+                    crate::frames::action::slots::slot_changed(world, slot);
                 }
                 crate::ui_host::script::live::fire_handler_events(world);
             }
@@ -142,27 +145,24 @@ pub(crate) fn refill_if_due(world: &mut World) {
     }
 }
 
-/// Runs a due refill, saving the mask when it moved, then queues `UPDATE_MULTI_CAST_ACTIONBAR` with
-/// the frame's unique signals (`0x5abaaa`).
+/// Runs a due refill and queues `UPDATE_MULTI_CAST_ACTIONBAR` with the frame's unique signals
+/// (`0x5abaaa`): the slots written, and the mask to save when it moved.
 fn run_refill(
     mut lists: ResMut<MultiCastLists>,
     mut actions: ResMut<ActionSlots>,
     net: Res<NetCommands>,
-    mut cvars: ResMut<Cvars>,
+    cvars: Res<Cvars>,
     mut signals: NonSendMut<crate::ui_host::script::live::UniqueSignals>,
-) -> Vec<u8> {
+) -> (Vec<u8>, Option<u32>) {
     if !lists.refill_due {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     lists.refill_due = false;
     let mask = cvars.num(CVAR_AUTO_FILLED).map_or(0, |v| v as u32);
     let (next, written) = refill(&lists, &mut actions, &net, mask);
-    if next != mask {
-        cvars.set(CVAR_AUTO_FILLED, &next.to_string());
-    }
     debug!("multicast: refilled, mask {mask:#x} -> {next:#x}");
     signals.unique_signal("UPDATE_MULTI_CAST_ACTIONBAR");
-    written
+    (written, (next != mask).then_some(next))
 }
 
 #[cfg(test)]

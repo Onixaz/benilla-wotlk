@@ -1330,3 +1330,184 @@ fn find_minerals() -> TrackingSpell {
         active_icon: None,
     }
 }
+
+/// Each line of `TT` as `left|right|colour`, red or white.
+fn cells(s: &mut UiScript) -> Vec<String> {
+    let text: String = s
+        .eval(
+            r#"local out = {}
+            for i = 1, TT:NumLines() do
+                local l = getglobal("TTTextLeft" .. i)
+                local r = getglobal("TTTextRight" .. i)
+                local _, g = l:GetTextColor()
+                out[i] = l:GetText() .. "|" .. (r:IsShown() and r:GetText() or "")
+                    .. "|" .. (g < 0.5 and "red" or "white")
+            end
+            return table.concat(out, "\n")"#,
+        )
+        .unwrap();
+    text.lines().map(str::to_string).collect()
+}
+
+/// The totem, item, form, reputation, level and reagent lines in the builder's order and colours
+/// (`0x624646`-`0x624feb`): a pet view drops the totems and reagents, and the brief tooltip every
+/// met requirement and the level.
+#[test]
+fn totem_reputation_and_level_lines_render_in_law_order() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.register_cvars([("UberTooltips", "1")]);
+    let view = SpellTooltipView {
+        name: "Totem".into(),
+        cast_time: Some("Instant".into()),
+        totems: Some("Tools: Fire Totem".into()),
+        totems_met: true,
+        requires_item: Some("Requires Staves".into()),
+        item_met: true,
+        requires_form: Some("Requires Bear Form".into()),
+        form_met: true,
+        reputation: Some("Requires Orgrimmar - Honored".into()),
+        reputation_met: false,
+        min_level: Some("Requires Level 40".into()),
+        reagents: Some("Reagents: Ankh".into()),
+        reagents_met: true,
+        ..Default::default()
+    };
+    s.set_spell_tooltip(3599, view.clone());
+    s.set_pet_spell_tooltip(3599, view);
+    s.set_action(
+        24,
+        Some(ActionSlot {
+            kind: 0x00,
+            action: 3599,
+            ..Default::default()
+        }),
+    );
+    let service = |alt_caster| TrainerTooltip::Spell {
+        spell_id: 3599,
+        alt_caster,
+    };
+    s.set_trainer(Some(TrainerState {
+        services: vec![
+            trainer_service(100, "Totem", service(false)),
+            trainer_service(101, "Totem", service(true)),
+        ],
+        ..Default::default()
+    }));
+    let mut hover = |setter: &str| {
+        s.run(&format!(
+            "local a = AB or CreateFrame('Button', 'AB') a:SetPoint('CENTER', 0, 0)
+             local tt = TT or CreateFrame('GameTooltip', 'TT')
+             tt:SetOwner(a, 'ANCHOR_RIGHT') tt:{setter}"
+        ))
+        .unwrap();
+        cells(&mut s)
+    };
+    assert_eq!(
+        hover("SetAction(24)")[1..],
+        [
+            "Instant||white",
+            "Tools: Fire Totem||white",
+            "Requires Staves||white",
+            "Requires Bear Form||white",
+            "Requires Orgrimmar - Honored||red",
+            "Requires Level 40||red",
+            "Reagents: Ankh||white",
+        ]
+    );
+    // Row 1 is the header; row 3 the pet-learn service.
+    assert_eq!(
+        hover("SetTrainerService(3)")[1..],
+        [
+            "Instant||white",
+            "Requires Staves||white",
+            "Requires Bear Form||white",
+            "Requires Orgrimmar - Honored||red",
+            "Requires Level 40||red",
+        ]
+    );
+    s.run("SetCVar('UberTooltips', '0')").unwrap();
+    let mut hover = |setter: &str| {
+        s.run(&format!("TT:SetOwner(AB, 'ANCHOR_RIGHT') TT:{setter}"))
+            .unwrap();
+        cells(&mut s)
+    };
+    assert_eq!(
+        hover("SetAction(24)"),
+        ["Totem||white", "Requires Orgrimmar - Honored||red"],
+        "brief: the met tools and reagents go, and the level"
+    );
+    assert!(s.take_errors().is_empty());
+}
+
+/// A dual range takes two lines (`0x6241ec`-`0x6243cf`): beside a cost the first has a space on
+/// the left and the friendly line the cost; with no cost the enemy text stands on both.
+#[test]
+fn a_dual_range_takes_two_lines() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    let view = |cost: Option<&str>, enemy: Option<&str>, friend: Option<&str>| SpellTooltipView {
+        name: "Shock".into(),
+        cost: cost.map(Into::into),
+        range: enemy.map(Into::into),
+        friendly_range: friend.map(Into::into),
+        dual_range: true,
+        ..Default::default()
+    };
+    let cases = [
+        view(Some("9 Mana"), Some("Enemy: 20"), Some("Friendly: 40")),
+        view(None, Some("Enemy: 20"), Some("Friendly: 40")),
+        view(Some("9 Mana"), None, Some("Friendly: 40")),
+        view(None, None, Some("Friendly: 40")),
+    ];
+    for (id, v) in (1..).zip(cases) {
+        s.set_spell_tooltip(id, v);
+    }
+    let want: [&[&str]; 4] = [
+        &[" |Enemy: 20|white", "9 Mana|Friendly: 40|white"],
+        &["Enemy: 20||white", "Enemy: 20|Friendly: 40|white"],
+        &[" ||white", "9 Mana|Friendly: 40|white"],
+        &["Friendly: 40||white"],
+    ];
+    for (id, want) in (1..).zip(want) {
+        s.run(&format!(
+            "local a = AB or CreateFrame('Button', 'AB') a:SetPoint('CENTER', 0, 0)
+             local tt = TT or CreateFrame('GameTooltip', 'TT')
+             tt:SetOwner(a, 'ANCHOR_RIGHT') tt:SetHyperlink('spell:{id}')"
+        ))
+        .unwrap();
+        assert_eq!(cells(&mut s)[1..], *want, "case {id}");
+    }
+    assert!(s.take_errors().is_empty());
+}
+
+/// The item requirement wraps (`0x624ad4`); the form, reputation and tools lines do not.
+#[test]
+fn only_the_item_requirement_wraps() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.set_spell_tooltip(
+        1,
+        SpellTooltipView {
+            name: "Strike".into(),
+            totems: Some("tools".into()),
+            requires_item: Some("item".into()),
+            requires_form: Some("form".into()),
+            reputation: Some("reputation".into()),
+            ..Default::default()
+        },
+    );
+    s.run(
+        "local a = CreateFrame('Button', 'AB') a:SetPoint('CENTER', 0, 0)
+         TT = CreateFrame('GameTooltip', 'TT') TT:SetOwner(a, 'ANCHOR_RIGHT')
+         TT:SetHyperlink('spell:1')",
+    )
+    .unwrap();
+    let wrapped: Vec<String> = s
+        .fontstrings_needing_measure()
+        .into_iter()
+        .filter(|r| r.wrap_width.is_some())
+        .map(|r| r.text.to_string())
+        .collect();
+    assert_eq!(wrapped, ["item"]);
+}

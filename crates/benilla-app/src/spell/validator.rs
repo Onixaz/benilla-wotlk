@@ -151,7 +151,7 @@ pub(crate) fn cast_cc_refusal(
 /// `0x739650`'s caster aura legs (`0x73a169`-`0x73a2a1`) from `0x73a185`: the combat, aura-state and aura-spell legs, each waived by the caster's aura 262 (`0x72aaf0`).
 pub(super) fn cast_aura_refusal(
     spell: &SpellDisplay,
-    spells: crate::windows::action::SpellsAt,
+    spells: crate::frames::action::SpellsAt,
     caster: &benilla_protocol::ObjectFields,
     caster_auras: Option<&crate::units::unit_auras::UnitAuras>,
     mut waived: impl FnMut() -> bool,
@@ -185,7 +185,7 @@ pub(super) fn cast_aura_refusal(
 /// `0x803500`: the send's bound-target check over the object target and, with implicit target 1 (`0x80adc0`-`0x80ade9`), the caster (`0x80357a`), dropping for target aura states (`0x8035ab`, `0x8035d7`, waived) and spells (`0x8035e7`, `0x8035fa`) with 0x6f, AttributesEx 0x100 (`0x80362a`) with 0x6e, and nothing to dispel or steal (`0x80368d`, [`super::dispel_leg`]) with 0x56 or 0x57.
 pub(super) fn cast_target_refusal(
     spell: &SpellDisplay,
-    spells: crate::windows::action::SpellsAt,
+    spells: crate::frames::action::SpellsAt,
     target_bound: bool,
     target: Option<(
         &benilla_session::net::ObjectStore,
@@ -427,7 +427,7 @@ pub(super) fn cast_reputation_refusal(
     if spell.min_faction_id == 0 {
         return None;
     }
-    let floor = *crate::windows::reputation::RANK_BOUNDS.get(spell.min_reputation as usize)?;
+    let floor = *crate::frames::reputation::RANK_BOUNDS.get(spell.min_reputation as usize)?;
     (standing(spell.min_faction_id) < floor).then(|| shared(0x95))
 }
 
@@ -1418,7 +1418,7 @@ mod tests {
         let data = benilla_formats::wow_data_or_skip!();
         let (catalog, cast_times) = real_rows(&data);
         let mods = crate::spell::SpellModifiers::default();
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = catalog.clone();
         spells.cast_times = cast_times.clone();
         let facts = crate::spell::CastTimeCaster {
@@ -1494,7 +1494,6 @@ mod tests {
                 group: Default::default(),
             },
             range: crate::spell::cast_target::RangeInputs::default(),
-            main_hand_item: None,
             self_auras: None,
             self_owner_auras: None,
             target_auras: None,
@@ -1524,8 +1523,8 @@ mod tests {
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::Cooldowns>();
         world.init_resource::<crate::spell::SpellModifiers>();
-        world.init_resource::<crate::windows::action::RefusalsSeen>();
-        world.init_resource::<crate::windows::cast::PressEdges>();
+        world.init_resource::<crate::frames::action::RefusalsSeen>();
+        world.init_resource::<crate::frames::cast::PressEdges>();
         world.init_resource::<crate::spell::AutoRepeatActive>();
         world.init_resource::<crate::spell::SpellTargeting>();
         world.init_resource::<crate::spell::HeldForPick>();
@@ -1554,7 +1553,7 @@ mod tests {
             (16914, "Hurricane"),
         ] {
             let (mut world, rx) = bare_cast_world();
-            let mut spells = crate::windows::action::Spells::empty_for_tests();
+            let mut spells = crate::frames::action::Spells::empty_for_tests();
             spells.catalog = catalog.clone();
             spells.cast_times = cast_times.clone();
             world.insert_resource(spells);
@@ -1599,7 +1598,7 @@ mod tests {
                     ladder.send(id, &ctx, CastCommit::Spell);
                 })
                 .expect("one-shot");
-            crate::windows::cast::PressEdges::run_tails(&mut world);
+            crate::frames::cast::PressEdges::run_tails(&mut world);
             assert!(
                 world.resource::<crate::spell::SpellTargeting>().active(),
                 "{name}: the press while running raises the cursor"
@@ -1609,7 +1608,7 @@ mod tests {
                 "{name}: the cursor going up sends nothing"
             );
             assert!(
-                crate::windows::action::take_refusals(&mut world).is_empty(),
+                crate::frames::action::take_refusals(&mut world).is_empty(),
                 "{name}: a ground spell is not refused for moving"
             );
             // Still moving, the click commits the cast.
@@ -1625,7 +1624,7 @@ mod tests {
                     );
                 })
                 .expect("one-shot");
-            crate::windows::cast::PressEdges::run_tails(&mut world);
+            crate::frames::cast::PressEdges::run_tails(&mut world);
             assert!(
                 !world.resource::<crate::spell::SpellTargeting>().active(),
                 "{name}: the click ends the cursor"
@@ -1639,7 +1638,7 @@ mod tests {
                 "{name}: the click sends the cast, got {sent:?}"
             );
             assert!(
-                crate::windows::action::take_refusals(&mut world).is_empty(),
+                crate::frames::action::take_refusals(&mut world).is_empty(),
                 "{name}: the click while moving is not refused"
             );
         }
@@ -1966,7 +1965,7 @@ mod cc_refusal_tests {
     fn cast_aura_refusal_asks_the_262_waiver_on_each_caster_leg() {
         use benilla_protocol::field::{FIELD_UNIT_AURASTATE, FIELD_UNIT_FLAGS};
         use benilla_protocol::messages::wotlk_cast_fail_shared as shared;
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [(
                 6788u32,
@@ -2127,7 +2126,7 @@ mod cc_refusal_tests {
     fn cast_target_refusal_waives_states_but_not_aura_spells_and_reads_the_flag() {
         use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_AURASTATE, FIELD_UNIT_FLAGS};
         use benilla_protocol::messages::wotlk_cast_fail_shared as shared;
-        let spells = crate::windows::action::Spells::empty_for_tests();
+        let spells = crate::frames::action::Spells::empty_for_tests();
         let base = || SpellDisplay {
             spell_family: 7,
             spell_family_flags: 1 << 5,

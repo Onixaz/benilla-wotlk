@@ -1,7 +1,7 @@
 //! `thudcensus`: the death thud a corpse makes as it lands (`$DTH`): the full
 //! `DeathThudLookups.dbc` grid, `SizeClass × TerrainTypeSoundID` to land and water `SoundEntries`
-//! kits, and the creature models that key a `$DTH`. An empty cell is authored silence (Sand and
-//! Soggy have no water column), as is a model with no `$DTH`.
+//! kits, and the creature models that key a `$DTH`. An empty cell plays the size's dirt thud (Sand
+//! and Soggy have no water column); a model with no `$DTH` is silent.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,7 +75,7 @@ pub fn thudcensus(chain: &mut Chain) -> Result<()> {
         println!("terrain sound {sound}{reached}");
         for &class in &classes {
             let cell = match thuds.resolve(class, sound) {
-                None => "—  NO ROW".to_string(),
+                None => "—  NO ROW (dirt thud)".to_string(),
                 Some((land, water)) => format!(
                     "{:<28}  water {}",
                     name_of(land, &mut dangling, &format!("({class}, {sound}) land")),
@@ -185,10 +185,10 @@ pub fn thudcensus(chain: &mut Chain) -> Result<()> {
         off_axis.len()
     );
 
-    // ── 3 · where a corpse is silent ─────────────────────────────────────────────────────────
+    // ── 3 · where a corpse thuds as dirt ─────────────────────────────────────────────────────
     // Both lookups key on `TerrainType.SoundID`, and TerrainType 10 "None", the default of a WMO
     // surface whose `MOMT+0x20` is unset, has `SoundID` 0. `FootstepTerrainLookup` has rows there
-    // for 17 footstep classes and `DeathThudLookups` none, so a corpse on such a floor is silent.
+    // for 17 footstep classes and `DeathThudLookups` none, so such a floor plays the dirt thud.
     let ftl_at_zero: Vec<u32> = (0..256)
         .filter(|c| steps.resolve_terrain(*c, 10).is_some())
         .collect();
@@ -197,7 +197,7 @@ pub fn thudcensus(chain: &mut Chain) -> Result<()> {
         .filter(|c| thuds.resolve(**c, 0).is_some())
         .count();
     println!(
-        "\nSilence indoors — TerrainType 10 \"None\" (SoundID 0): {} footstep class(es) have a \
+        "\nDefault indoors — TerrainType 10 \"None\" (SoundID 0): {} footstep class(es) have a \
          lookup row, {dtl_at_zero} size class(es) have a thud row",
         ftl_at_zero.len()
     );
@@ -205,7 +205,7 @@ pub fn thudcensus(chain: &mut Chain) -> Result<()> {
     let mut wmo_roots = 0u32;
     let mut materials = 0u32;
     let mut by_terrain: BTreeMap<u32, u32> = BTreeMap::new();
-    let mut silent_roots = 0u32;
+    let mut default_roots = 0u32;
     let mut thudding: Vec<String> = Vec::new();
     for path in crate::scan::wmo_roots(chain, None)? {
         let Ok(bytes) = chain.read_file(&path) else {
@@ -230,7 +230,7 @@ pub fn thudcensus(chain: &mut Chain) -> Result<()> {
         if any_thud {
             thudding.push(path);
         } else {
-            silent_roots += 1;
+            default_roots += 1;
         }
     }
     println!(
@@ -240,10 +240,13 @@ pub fn thudcensus(chain: &mut Chain) -> Result<()> {
     for (terrain, n) in &by_terrain {
         let sound = steps.sound_class_of(*terrain);
         let verdict = match sound {
-            Some(0) | None => "SILENT — no thud row".to_string(),
+            None => "SILENT — no TerrainType row".to_string(),
             Some(ts) => match thuds.resolve(0, ts) {
                 Some(_) => format!("thuds (terrain sound {ts})"),
-                None => format!("SILENT — no thud row (terrain sound {ts})"),
+                None if thuds.kit(0, ts, false).is_some() => {
+                    format!("dirt thud, no row (terrain sound {ts})")
+                }
+                None => format!("SILENT — past the table (terrain sound {ts})"),
             },
         };
         println!(
@@ -254,10 +257,10 @@ pub fn thudcensus(chain: &mut Chain) -> Result<()> {
         );
     }
     println!(
-        "\n{silent_roots} of {wmo_roots} WMO roots have NO surface that can thud; {} do",
+        "\n{default_roots} of {wmo_roots} WMO roots have NO surface with a thud row of its own; {} do",
         thudding.len()
     );
-    // Untruncated: the list answers whether a given building thuds.
+    // Untruncated: the list answers whether a given building has a thud of its own.
     for p in &thudding {
         println!("  thuds somewhere: {p}");
     }

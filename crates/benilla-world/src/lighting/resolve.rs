@@ -257,7 +257,7 @@ pub(super) fn update_time_lighting(
     // every band at once; a zone without one falls back to its clear param.
     let storm = weather
         .as_ref()
-        .map_or(0.0, |w| crate::weather::storm_blend(w.sky_density));
+        .map_or(0.0, |w| crate::weather::storm_blend(w.storm_density));
     // The server's overrides, each fade advanced as the blend pass advances it (`0x7f1360`).
     if overrides.needs_tick(map) {
         overrides.tick(map, time.delta_secs() * 1000.0);
@@ -673,7 +673,7 @@ mod tests {
             (LiquidKind::Magma, 6),
         ] {
             let mut storm = crate::weather::WeatherState::default();
-            storm.sky_density = 1.0;
+            storm.storm_density = 1.0;
             let mut app = App::new();
             app.init_resource::<super::super::WorldTime>()
                 .init_resource::<DebugState>()

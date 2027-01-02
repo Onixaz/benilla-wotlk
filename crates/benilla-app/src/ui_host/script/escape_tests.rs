@@ -3,7 +3,9 @@
 //! never by frame name.
 
 use super::test_live::{LootVerbsExt, SpellAnswersExt};
-use benilla_ui::script::{ContainerSlot, ContainerState, LootRow, LootState, ScriptCall, UiScript};
+use benilla_ui::script::{
+    ContainerSlot, ContainerState, LootRow, LootState, ScriptCall, StopStep, UiScript,
+};
 
 /// One ESC press: the engine calls its rungs made, each inside its call.
 fn press(s: &mut UiScript) -> Vec<ScriptCall> {
@@ -320,7 +322,7 @@ fn escape_ladder_cast_then_windows_then_target_one_eater_per_press() {
         "ESC closed the open dropdown menu"
     );
     assert!(
-        !calls.contains(&ScriptCall::SpellStopCasting),
+        !calls.contains(&ScriptCall::SpellStopCasting(StopStep::Cast)),
         "the menu press must NOT reach SpellStopCasting — the cast runs on (ref order: \
          CloseMenus sits before the cast rung)"
     );
@@ -338,7 +340,7 @@ fn escape_ladder_cast_then_windows_then_target_one_eater_per_press() {
         "ESC mid-cast is eaten by SpellStopCasting — the bag stays open"
     );
     assert!(
-        calls.contains(&ScriptCall::SpellStopCasting),
+        calls.contains(&ScriptCall::SpellStopCasting(StopStep::Cast)),
         "the stop applied inside the call"
     );
     assert!(
@@ -354,7 +356,7 @@ fn escape_ladder_cast_then_windows_then_target_one_eater_per_press() {
         "idle ESC falls through SpellStopCasting's nil to CloseAllWindows"
     );
     assert!(
-        !calls.contains(&ScriptCall::SpellStopCasting),
+        !calls.contains(&ScriptCall::SpellStopCasting(StopStep::Cast)),
         "no stray stop request when idle"
     );
     assert!(
@@ -422,7 +424,7 @@ fn escape_ladder_targeting_rung_after_cast_before_windows() {
         "the stop-targeting applied inside the call"
     );
     assert!(
-        !calls.contains(&ScriptCall::SpellStopCasting),
+        !calls.contains(&ScriptCall::SpellStopCasting(StopStep::Cast)),
         "the cast rung answered nil — nothing casting"
     );
     assert!(
@@ -434,7 +436,7 @@ fn escape_ladder_targeting_rung_after_cast_before_windows() {
     s.set_casting(true);
     let calls = press(&mut s);
     assert!(
-        calls.contains(&ScriptCall::SpellStopCasting),
+        calls.contains(&ScriptCall::SpellStopCasting(StopStep::Cast)),
         "the cast rung eats first"
     );
     assert!(

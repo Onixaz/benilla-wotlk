@@ -60,7 +60,7 @@ fn setup() -> UiScript {
     s
 }
 
-/// `UPDATE_TICKET`'s args for an open ticket; must match `windows::gm_ticket::update_ticket_args`.
+/// `UPDATE_TICKET`'s args for an open ticket; must match `frames::gm_ticket::update_ticket_args`.
 fn open_ticket_args(
     category: i64,
     text: &str,
@@ -85,7 +85,7 @@ fn open_ticket_args(
 #[test]
 fn the_3_3_5a_ticket_toast_follows_the_ticket_and_no_ticket_is_no_arguments() {
     let _data = benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, failures) =

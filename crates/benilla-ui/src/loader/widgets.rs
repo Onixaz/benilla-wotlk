@@ -305,16 +305,10 @@ impl Loader<'_> {
         if !el.tag.eq_ignore_ascii_case("EditBox") {
             return;
         }
-        if let Some(n) = el
-            .attr("letters")
-            .and_then(|v| v.trim().parse::<i64>().ok())
-        {
+        if let Some(n) = super::int_attr(el, "letters") {
             self.call(wrapper, "SetMaxLetters", n, dbg);
         }
-        if let Some(n) = el
-            .attr("historyLines")
-            .and_then(|v| v.trim().parse::<i64>().ok())
-        {
+        if let Some(n) = super::int_attr(el, "historyLines") {
             // Not through `SetHistoryLines`, which raises for a count not above 0 where the
             // loader (`0x9674b4`) stores 0: stock `historyLines="0"` (the money input boxes).
             if let Err(e) = crate::script::apply_editbox_history_lines(self.lua, wrapper, n) {
@@ -398,10 +392,7 @@ impl Loader<'_> {
             return;
         }
         if scrolling {
-            if let Some(n) = el
-                .attr("maxLines")
-                .and_then(|v| v.trim().parse::<i64>().ok())
-            {
+            if let Some(n) = super::int_attr(el, "maxLines") {
                 if n > 0 {
                     self.call(wrapper, "SetMaxLines", n, dbg);
                 }

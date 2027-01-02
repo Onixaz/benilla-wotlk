@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use regex::Regex;
 
-use crate::test_support::{fn_items, rel_path, rust_files, src_dir};
+use crate::game_test_support::{fn_items, rel_path, rust_files, src_dir};
 
 /// The handlers that raise before a later write: (file, handler, the #1245 part or issue that converts it).
 const RAISES_BEFORE_A_WRITE: &[(&str, &str, u16)] = &[
@@ -16,6 +16,11 @@ const RAISES_BEFORE_A_WRITE: &[(&str, &str, u16)] = &[
 
 /// The walker's rows read by hand against 12340: every write it sees after the first raise is at the reference's place. (file, handler, why).
 const READ_AT_THEIR_STEP: &[(&str, &str, &str)] = &[
+    (
+        "frames/quest_watch.rs",
+        "on_quest_poi",
+        "the store's VM write is the raise; QUEST_POI_UPDATE waits for the frame's flush (0x5e7628 -> 0x614760)",
+    ),
     (
         "player/death/net.rs",
         "on_death_refresh",
@@ -45,11 +50,6 @@ const READ_AT_THEIR_STEP: &[(&str, &str, &str)] = &[
         "units/creature_anim/net.rs",
         "on_attack_stop",
         "the helper writes, then raises PLAYER_LEAVE_COMBAT last",
-    ),
-    (
-        "windows/quest_watch.rs",
-        "on_quest_poi",
-        "the store's VM write is the raise; QUEST_POI_UPDATE waits for the frame's flush (0x5e7628 -> 0x614760)",
     ),
 ];
 
@@ -415,7 +415,7 @@ fn sources() -> BTreeMap<String, String> {
             let text = std::fs::read_to_string(&file)
                 .expect("readable source")
                 .replace("\r\n", "\n");
-            Some((rel, crate::test_support::production(&blank(&text))))
+            Some((rel, crate::game_test_support::production(&blank(&text))))
         })
         .collect()
 }

@@ -524,6 +524,15 @@ impl CreatureCatalog {
             .is_some_and(|m| m.flags & 0x8 != 0)
     }
 
+    /// Whether a unit of this display never brightens under the mouse or as the target:
+    /// `CreatureModelData.Flags & 0x40` (`0x72db8f`, `0x73e70c`).
+    pub fn refuses_highlight(&self, display_id: u32) -> bool {
+        self.display
+            .get(&display_id)
+            .and_then(|row| self.models.get(&row.model_id))
+            .is_some_and(|m| m.flags & 0x40 != 0)
+    }
+
     /// Whether the model drops hand-attached effects: `CreatureModelData.Flags & 0x10` (`0x6f8d6e`).
     pub fn hides_hand_effects(&self, display_id: u32) -> bool {
         self.display
@@ -1468,6 +1477,24 @@ mod tests {
                 flags.get(&model).is_some_and(|f| f & 0x8 != 0),
                 "display {display}"
             );
+        }
+    }
+
+    #[test]
+    fn the_models_that_never_brighten() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let cat = load_creature_catalog(&mut chain).expect("load creature catalog");
+
+        assert_eq!(
+            cat.models.values().filter(|m| m.flags & 0x40 != 0).count(),
+            9,
+            "the shipped census"
+        );
+        // The Lightwell's display, one of the twelve that use those models.
+        assert!(cat.refuses_highlight(27769));
+        for (display_id, label) in [(49, "HumanMale"), (50, "HumanFemale")] {
+            assert!(!cat.refuses_highlight(display_id), "{label} brightens");
         }
     }
 

@@ -21,7 +21,7 @@ const MAX_VIOLENCE_LEVEL: usize = 2;
 
 /// `violenceLevel` as its change handler (`0x7f39b0`) holds it: a value outside `[0, max]` reads as
 /// the ceiling.
-pub(super) fn violence_level(cvars: Option<&crate::host::cvars::Cvars>) -> usize {
+pub(super) fn violence_level(cvars: Option<&crate::runtime::cvars::Cvars>) -> usize {
     match cvars.and_then(|c| c.num("violenceLevel")).map(|v| v as i64) {
         Some(level) if (0..=MAX_VIOLENCE_LEVEL as i64).contains(&level) => level as usize,
         _ => MAX_VIOLENCE_LEVEL,
@@ -63,7 +63,7 @@ pub(super) fn blood_spurts(
     creatures: Option<Res<crate::units::entities::Creatures>>,
     blood: Option<Res<BloodTables>>,
     visuals: Option<Res<SpellVisuals>>,
-    cvars: Option<Res<crate::host::cvars::Cvars>>,
+    cvars: Option<Res<crate::runtime::cvars::Cvars>>,
     mut fx: MessageWriter<KeyKitFx>,
 ) {
     let (Some(creatures), Some(blood), Some(visuals)) = (creatures, blood, visuals) else {
@@ -164,7 +164,7 @@ fn swing_attacker<'a>(
 #[cfg(test)]
 mod tests {
     use super::{violence_level, MAX_VIOLENCE_LEVEL};
-    use crate::host::cvars::Cvars;
+    use crate::runtime::cvars::Cvars;
 
     /// The `violenceLevel` change handler (`0x7f39b0`): a level inside `[0, max]` holds, anything
     /// else reads as the ceiling, as does a missing registry.
@@ -174,7 +174,7 @@ mod tests {
         let mut cvars = Cvars::default();
         assert_eq!(violence_level(Some(&cvars)), MAX_VIOLENCE_LEVEL);
         for (value, level) in [("0", 0), ("1", 1), ("2", 2), ("3", 2), ("-1", 2)] {
-            cvars.set("violenceLevel", value);
+            cvars.set_for_test("violenceLevel", value);
             assert_eq!(violence_level(Some(&cvars)), level, "violenceLevel {value}");
         }
     }

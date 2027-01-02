@@ -26,10 +26,9 @@ fn shipped_frame_gives_five_and_twenty() {
     assert_eq!(100 / fade_step(16, 100), 20);
 }
 
-/// The floor is `cmp al,1`, a low-byte test, so exactly 256 takes the floor and a long hitch does
-/// not end the trail.
+/// The step is the low byte alone, floored at 1 (`0x7e4d97`-`0x7e4da5`).
 #[test]
-fn fade_step_floor_is_the_low_byte() {
+fn fade_step_is_one_byte() {
     assert_eq!(fade_step(0, 100), 1, "a zero delta floors");
     assert_eq!(fade_step(1, 100), 1, "trunc(0.33) = 0 floors");
     assert_eq!(
@@ -37,31 +36,21 @@ fn fade_step_floor_is_the_low_byte() {
         1,
         "trunc = 256, low byte 0 -> the floor"
     );
-    assert_eq!(fade_step(771, 100), 257, "trunc = 257, low byte 1 -> kept");
+    assert_eq!(fade_step(775, 100), 2, "trunc = 258, low byte 2");
 }
 
-/// The writer masks `& 127` and the reader divides `% 127`. Below the capacity they agree
-/// exactly; past it the reader is off by one counter, which swaps the ribbon's two edges.
+/// The reader masks its counter as the writer does (`0x7e4b81`, `0x7e4d0c`), past the capacity
+/// too, so a long trail's two edges never swap.
 #[test]
-fn ring_read_and_write_diverge_past_127() {
+fn the_reader_masks_as_the_writer_does() {
     let mut t = armed(kit_324());
     let s = t.swing.as_mut().expect("armed");
-    for i in 0..127u32 {
+    for i in 0..300u32 {
         s.push(Vec3::splat(i as f32));
+        for back in s.tail..s.head {
+            assert_eq!(s.read(back), Vec3::splat(back as f32), "after push {i}");
+        }
     }
-    for i in 0..127u32 {
-        assert_eq!(s.read(i), Vec3::splat(i as f32), "counter {i} is exact");
-    }
-    // Counter 128 writes slot 0, but the reader's `128 % 127 = 1` picks slot 1, the sample
-    // counter 129 writes, one ahead.
-    for i in 127..135u32 {
-        s.push(Vec3::splat(i as f32));
-    }
-    assert_eq!(
-        s.read(128),
-        Vec3::splat(129.0),
-        "the reader lands one counter late — the shipped 5875 mismatch, not a slip"
-    );
 }
 
 /// The ring never reports more than its capacity, and the floor follows the head.
@@ -196,37 +185,6 @@ fn alpha_holds_until_the_half_duration_mark() {
         }
     }
     assert!(swing.alpha < 100, "and decaying past the mark");
-}
-
-/// Whirlwind's 10 000 ms spin is the one shipped kit that outruns the ring and shows the
-/// reader/writer modulus mismatch.
-#[test]
-fn only_whirlwind_outruns_the_ring() {
-    let whirlwind = TrailProc {
-        packed: 0x64f7_1717,
-        duration_ms: 10_000,
-    };
-    for (trail, outruns) in [(kit_324(), false), (whirlwind, true)] {
-        let mut t = armed(trail);
-        let mut frame = 0u32;
-        let head = loop {
-            frame += 1;
-            let swing = t.swing.as_mut().expect("live");
-            if matches!(
-                swing.step(frame * 1000 / 60, Vec3::ZERO, Vec3::Y),
-                Step::Ended
-            ) {
-                break swing.head;
-            }
-            assert!(frame < 10_000);
-        };
-        assert_eq!(
-            head > READ_MODULUS,
-            outruns,
-            "{} ms appended {head} samples",
-            trail.duration_ms
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -404,6 +362,8 @@ fn an_armed_trail_commits_a_strip_to_the_effect_stream() {
     assert_eq!(quads.draws.len(), 1, "one draw for the one live trail");
     let draw = &quads.draws[0];
     let verts = &quads.verts[draw.range.start as usize..draw.range.end as usize];
+    // Alpha writes no depth; the lane tests it for every draw.
+    assert!(!draw.writes_depth());
     assert!(verts.len() >= 8, "at least two quads: {}", verts.len());
     assert_eq!(verts.len() % 4, 0, "whole quads");
     for v in verts {
@@ -462,11 +422,10 @@ fn a_hidden_weapon_draws_nothing() {
     assert!(app.world().resource::<EffectQuads>().draws.is_empty());
 }
 
-/// The trail takes its wearer's light, not the scene's: it draws inside the wearer's model draw, so
-/// it inherits the lights committed for that unit (held weapon `[+0x3b8]`). Indoors that is the
-/// node's ambient, outdoors the day/night one.
+/// The callback draws unlit (`0x7e4e04`): neither the scene's ambient nor the wearer's committed
+/// word reaches the ribbon's colour.
 #[test]
-fn an_indoor_wearers_committed_ambient_wins_over_the_scenes() {
+fn the_ribbon_keeps_its_authored_colour_whatever_the_ambient() {
     fn strip_rgb(app: &App) -> [f32; 3] {
         let quads = app.world().resource::<EffectQuads>();
         let draw = quads.draws.first().expect("one draw");
@@ -520,22 +479,8 @@ fn an_indoor_wearers_committed_ambient_wins_over_the_scenes() {
         }
         lit[i] = strip_rgb(&app);
     }
-    // The two ambients are close in magnitude and opposite in hue, so a channel ratio tells them
-    // apart.
-    let [out_r, out_g, _] = lit[0];
-    let [in_r, in_g, _] = lit[1];
-    assert!(
-        (out_r / (248.0 / 255.0) - SKY[0]).abs() < 1e-5,
-        "outdoors takes the scene ambient: {lit:?}"
-    );
-    assert!(
-        (in_r / (248.0 / 255.0) - ROOM[0]).abs() < 1e-5,
-        "indoors takes the wearer's committed word: {lit:?}"
-    );
-    assert!(
-        in_r > out_r && in_g < out_g,
-        "the room is warmer AND redder than the sky — the hue flip is the visible half: {lit:?}"
-    );
+    let kit = [248.0 / 255.0, 41.0 / 255.0, 41.0 / 255.0];
+    assert_eq!(lit, [kit, kit], "outdoors, then indoors");
 }
 
 /// On a posed weapon the trail samples each marker at its live bone, as the callback does

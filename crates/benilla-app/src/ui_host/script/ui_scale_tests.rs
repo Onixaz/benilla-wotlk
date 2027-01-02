@@ -1,5 +1,5 @@
 //! `uiScale` and `useUiScale` on the whole client: `SetCVar` scales `UIParent` inside the call, and
-//! the tick writes it again only for a new window size or a row moved outside Lua.
+//! so does a row the engine sets, and the tick writes it again only for a new window size.
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
@@ -56,13 +56,8 @@ fn the_tick_leaves_the_scale_set_cvar_and_a_script_wrote() {
     rig.run(3);
     near(scale(&mut rig), 0.5);
 
-    // A row moved outside Lua reaches `UIParent` by the tick.
-    let cvars = rig
-        .app
-        .world_mut()
-        .resource_mut::<crate::host::cvars::Cvars>();
-    cvars.into_inner().set("uiScale", "0.9");
-    rig.run(3);
+    // A row the engine moves scales `UIParent` before its write returns (`0x518b60`).
+    crate::runtime::cvars::set(rig.app.world_mut(), "uiScale", "0.9");
     near(scale(&mut rig), 0.9);
 
     // So does a new window size: `useUiScale` off, 768 / 800.

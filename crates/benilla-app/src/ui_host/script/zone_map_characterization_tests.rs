@@ -1309,6 +1309,63 @@ fn a_packets_event_reads_the_position_its_frame_wrote_before_it() {
     );
 }
 
+/// A handler reads a walking unit where the last frame's move left it: the units move in the
+/// movement idle (`0x6f13e0` at `0x6f14cc`), after the poll has run every handler.
+#[test]
+fn a_packets_event_reads_a_walking_unit_before_this_frames_move() {
+    use super::characterization_tests::player_create;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    stand_in(&mut rig, 12);
+    rig.run(3);
+    rig.packets(vec![party_with(0x21), player_create(0x21)], 2);
+    let start = [-8949.0, -132.0, 83.5];
+    let end = [start[0] - 200.0, start[1], start[2]];
+    rig.packets(
+        vec![SessionEvent::MonsterMove {
+            guid: 0x21,
+            transport: None,
+            seat: -1,
+            exit_voluntary: false,
+            start,
+            spline_id: 9,
+            path: vec![start, end],
+            facing: benilla_protocol::MonsterMoveFacing::None,
+            stop: false,
+            duration_ms: 10_000,
+            flying: false,
+            run_mode: true,
+            arc: None,
+            facing_fixed: false,
+            falling: false,
+            animation: None,
+            cycle: None,
+            spline_flags: 0,
+            waypoints: vec![end],
+        }],
+        3,
+    );
+    let at = "string.format('%.7f,%.7f', GetPlayerMapPosition('party1'))";
+    let _: bool = eval_now(
+        &mut rig,
+        &format!(
+            "MATE_AT = ''
+             local f = CreateFrame('Frame')
+             f:RegisterEvent('PLAYER_MONEY')
+             f:SetScript('OnEvent', function() MATE_AT = {at} end)
+             return true"
+        ),
+    );
+    let now = |rig: &mut Rig| -> String { eval_now(rig, &format!("return {at}")) };
+    let before = now(&mut rig);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    rig.packets(vec![self_values(&[(FIELD_PLAYER_FIELD_COINAGE, 78)])], 1);
+    let handler: String = eval_now(&mut rig, "return MATE_AT");
+    assert_eq!(handler, before, "the handler reads it ahead of the move");
+    assert_ne!(now(&mut rig), before, "which the frame then makes");
+}
+
 /// The corpse and the release point are read at the call (`0x54596e`, `0x5459da`): the corpse at
 /// its display map, the one routed toward, projected without the Outland hide (`0x545989`).
 #[test]
@@ -1829,13 +1886,17 @@ fn the_zone_update_writes_the_steps_wmo_group_for_the_world_map() {
         },
         "the step's zone, area and WMO group id"
     );
-    let map_group = super::live::with_world_view(rig.app.world_mut(), |v| v.world_map_wmo_group());
+    let map_group = crate::frames::lua_api::live::with_world_view(rig.app.world_mut(), |v| {
+        v.world_map_wmo_group()
+    });
     assert_eq!(
         map_group, 777,
         "the world map reads the feedback's group id"
     );
-    let map_player = super::live::with_world_view(rig.app.world_mut(), |v| v.world_map_player())
-        .expect("the active player");
+    let map_player = crate::frames::lua_api::live::with_world_view(rig.app.world_mut(), |v| {
+        v.world_map_player()
+    })
+    .expect("the active player");
     assert_eq!(map_player.wmo_group, 777);
     assert_eq!(map_player.zone, 12);
     rig.reload();
@@ -1914,8 +1975,8 @@ fn the_zone_sounds_read_the_area_the_zone_update_resolved_at_its_step() {
 /// drop (`0x409550`) stops them and the next update starts the destination's.
 #[test]
 fn the_departure_zones_sounds_play_until_the_loading_screen_drops() {
-    use crate::glue::loading_screen::LoadingScreen;
     use crate::sound::zone::{test_end_music, test_play_slots, test_slots, zone_sound_mix};
+    use crate::ui_host::loading_screen::LoadingScreen;
     use bevy::prelude::{First, Res, ResMut, Resource};
     use kira::sound::PlaybackState::{Playing, Stopped};
     #[derive(Resource)]

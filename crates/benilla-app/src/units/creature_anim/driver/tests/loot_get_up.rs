@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_MOUNTDISPLAYID};
 
 use super::*;
-use crate::windows::loot::LootKneel;
+use crate::frames::loot::LootKneel;
 
 const RUN: u16 = 5;
 const LOOT: u16 = 50;

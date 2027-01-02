@@ -8,6 +8,17 @@
 
 use super::{world_loan, ActionUse, SelectionRequest, UiScript};
 
+/// The one thing a `SpellStopCasting()` stops (`0x809ea0`), in the order it is tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopStep {
+    /// The auto-ranged combat mode, its ranged bit set: the mode's teardown (`0x809ef5` -> `0x800ba0`).
+    AutoRanged,
+    /// The cast in flight (`0x809f19`).
+    Cast,
+    /// The auto-repeating spell (`0x809f42`).
+    AutoRepeat,
+}
+
 /// The host's applier: one call applied with the lent state, inside the Lua call that made it;
 /// `false` when the host has none of the state the call acts on.
 pub type ApplyCall = fn(&mlua::Lua, ScriptCall) -> bool;
@@ -271,8 +282,8 @@ pub enum ScriptCall {
     },
     /// `SpellStopTargeting()`, made while the cursor was up.
     SpellStopTargeting,
-    /// `SpellStopCasting()`, made with something to stop.
-    SpellStopCasting,
+    /// `SpellStopCasting()`, made with something to stop: the step its answer was read from.
+    SpellStopCasting(StopStep),
     /// A move verb's cast abort inside its call (`0x5faa40`): the active player steering itself
     /// ends a cast its movement interrupts. `unless_afloat`: `JumpOrAscendStart`'s, skipped while
     /// swimming or flying (`0x5fbfed`).

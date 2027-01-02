@@ -1217,6 +1217,16 @@ pub(super) fn tex_coords_of(el: &Element) -> Option<(f32, f32, f32, f32)> {
     Some((edge("left")?, edge("right")?, edge("top")?, edge("bottom")?))
 }
 
+/// An integer attribute as the reference's loader reads each one (`id` `0x49039e`, `frameLevel`
+/// `0x4935b4`, `order` `0x49ba5b`, `letters` `0x967338`, `historyLines` `0x9674b4`, `maxLines`
+/// `0x96ad8a`): absent or empty, nothing; else its atoi (`0x76f0d0`), so `" 3"`, `"+3"` and `"x"`
+/// are 0 and `"3x"` is 3.
+pub(super) fn int_attr(el: &Element, key: &str) -> Option<i64> {
+    el.attr(key)
+        .filter(|v| !v.is_empty())
+        .map(crate::script::reference_atoi)
+}
+
 /// A `<FontHeight>`-style scalar: its `<AbsValue val=>` child, else its own `val=`.
 pub(super) fn abs_value(el: &Element) -> Option<f32> {
     let src = children_named(el, "AbsValue").next().unwrap_or(el);

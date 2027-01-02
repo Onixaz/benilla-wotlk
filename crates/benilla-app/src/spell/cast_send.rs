@@ -28,7 +28,7 @@ use benilla_session::net::{ClientCommand, NetCommands, SelfPlayer};
 
 use super::dispel_leg::Stance;
 use super::{cast_target, item_level, rank_pick, validator, AutoRepeatActive};
-use crate::windows::action::{reagent_totem_refusal, CastFail, CastRefusals, Spells};
+use crate::frames::action::{reagent_totem_refusal, CastFail, CastRefusals, Spells};
 
 /// What the commit sends: the cast send branches on whether the pending-cast guid (the item's when
 /// the cast attempt got one, else the caster's) is the caster's; the item arm sends
@@ -202,9 +202,9 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) spells: Option<Res<'w, Spells>>,
     pub(crate) items: Res<'w, Items>,
     /// `TotemCategory.dbc`, the pre-send check's tool leg; absent without client data.
-    pub(crate) totem_categories: Option<Res<'w, crate::windows::totem::TotemCategories>>,
+    pub(crate) totem_categories: Option<Res<'w, crate::frames::totem::TotemCategories>>,
     /// `ItemSubClass.dbc`, the equipped-item ammo leg's subclass flags (`0x809540`).
-    pub(crate) sub_classes: Option<Res<'w, crate::windows::items::ItemSubClasses>>,
+    pub(crate) sub_classes: Option<Res<'w, crate::frames::items::ItemSubClasses>>,
     /// `Item.dbc`, a pet's ranged virtual item (`0x80d5af` -> `0x71f440`) and the ammo search's class and subclass (`0x707220`, `0x707250`).
     pub(crate) displays: Option<Res<'w, crate::units::entities::ItemDisplays>>,
     /// The units' movement flags, the pet cursor commit's flying leg (`0x80afe3`).
@@ -220,20 +220,20 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) spell_mods: Res<'w, crate::spell::SpellModifiers>,
     /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the cast-time level's spell-to-line hop
     /// (`0x6dc330`); absent in a walker without spell lines, where the skill reads 0.
-    pub(crate) skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
+    pub(crate) skill_lines: Option<Res<'w, crate::frames::spellbook::SkillLines>>,
     /// The action bar's slots and macro bindings, which the power cost's totem branch reads.
-    bar_slots: Option<Res<'w, crate::windows::action::ActionSlots>>,
-    macro_bound: Option<Res<'w, crate::windows::macros::MacroBoundSpells>>,
+    bar_slots: Option<Res<'w, crate::frames::action::ActionSlots>>,
+    macro_bound: Option<Res<'w, crate::frames::macros::MacroBoundSpells>>,
     /// `predictedHealth` and `predictedPower`, which the power gate reads.
-    pub(crate) cvars: Option<Res<'w, crate::host::cvars::Cvars>>,
+    pub(crate) cvars: Option<Res<'w, crate::runtime::cvars::Cvars>>,
     pub(crate) auto_repeat: ResMut<'w, AutoRepeatActive>,
     pub(crate) ground: ResMut<'w, super::targeting::SpellTargeting>,
     pub(crate) held_for_pick: ResMut<'w, HeldForPick>,
     /// The cast send's `UNIT_SPELLCAST_SENT`, fired by the caller inside the press (`0x80b556`).
-    pub(crate) press: crate::windows::cast::PressSignals<'w>,
+    pub(crate) press: crate::frames::cast::PressSignals<'w>,
     /// The pet's cooldown list and pending cast, which a cast as the pet reads; its writes are
     /// queued, as the script appliers share the bar.
-    pub(crate) pet_bar: Option<Res<'w, crate::windows::pet::PetBar>>,
+    pub(crate) pet_bar: Option<Res<'w, crate::frames::pet::PetBar>>,
     /// `secureAbilityToggle`; a harness without it reads the default, on.
     pub(crate) secure_toggle: Option<Res<'w, super::SecureAbilityToggle>>,
     /// Where a pet cast whose missile flies its aim goes to be aimed and sent.
@@ -241,7 +241,7 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) trajectory_casts: Option<ResMut<'w, crate::units::vehicle::TrajectoryCasts>>,
     /// The weapon imbue's trade-window confirm, and the played clock and enchant table its bound
     /// test reads.
-    pub(crate) spell_enchant: Option<ResMut<'w, crate::windows::socket::SpellEnchantConfirm>>,
+    pub(crate) spell_enchant: Option<ResMut<'w, crate::frames::socket::SpellEnchantConfirm>>,
     pub(crate) trade_window: (
         Option<Res<'w, benilla_session::net::PlayedClock>>,
         Option<Res<'w, crate::items::Enchants>>,
@@ -255,13 +255,13 @@ pub(crate) struct CastLadder<'w, 's> {
     /// What the inhibit check's other legs read.
     inhibit: InhibitReads<'w, 's>,
     /// The player's book, which the send's rank pick walks (`0x53d9d0`).
-    pub(crate) actions: Option<Res<'w, crate::windows::action::PlayerActions>>,
+    pub(crate) actions: Option<Res<'w, crate::frames::action::PlayerActions>>,
     /// The pet list, whose head alone re-ranks a pet's cast.
-    pub(crate) pet_list: Option<Res<'w, crate::windows::pet::PetList>>,
+    pub(crate) pet_list: Option<Res<'w, crate::frames::pet::PetList>>,
     /// The item use's requirement reads (`0x6dc3f0` at `0x708eb9`).
-    pub(crate) use_reqs: crate::windows::items::feed::UseReqs<'w, 's>,
+    pub(crate) use_reqs: crate::frames::items::feed::UseReqs<'w, 's>,
     /// The current map's instance type, the item use's arena refusal (`0x708e23`).
-    pub(crate) arena: crate::windows::items::ArenaMap<'w>,
+    pub(crate) arena: crate::frames::items::ArenaMap<'w>,
     /// The auto checks and our descriptor and auras, which the cursor's click reads for its send.
     pub(crate) auto: cast_target::AutoChecks<'w>,
     pub(crate) own: Query<
@@ -280,11 +280,11 @@ pub(crate) struct CastLadder<'w, 's> {
     /// Our passenger record, the active-spell test's vehicle (`[unit+0xf60]`).
     pub(crate) seat: Query<'w, 's, &'static crate::units::vehicle::Passenger, With<SelfPlayer>>,
     /// The looted object, the loot-target refusal of disenchant and enchanting casts (`0x71b700`).
-    pub(crate) loot_latch: Option<ResMut<'w, crate::windows::loot::LootLatch>>,
+    pub(crate) loot_latch: Option<ResMut<'w, crate::frames::loot::LootLatch>>,
     /// The reaction inputs of the send's dispel leg on a cursor click (`0x803500`).
     reactions: ClickReactions<'w>,
     /// The map's difficulty, at which that click's target legs read their spells (`0x802850`).
-    difficulty: crate::windows::party::SpellDifficulty<'w>,
+    difficulty: crate::frames::party::SpellDifficulty<'w>,
     /// The auto-ranged spell the spell click hands to the attack icon (`0x80db30`).
     pub(crate) modal: crate::spell::auto_combat::ModalNextSpell<'w>,
     /// Combat-mode bits (`[player+0x1858]`), read by the attempt tail (`0x80d921`, `0x80d96a`).
@@ -357,9 +357,9 @@ impl CastLadder<'_, '_> {
         let vehicle = self.seat.single().ok();
         let vehicle = vehicle.and_then(|p| self.objects.object(p.vehicle));
         let own_vehicle =
-            crate::windows::action::toggle::own_vehicle(vehicle, store.0.object_guid());
-        let unit = crate::windows::action::toggle::ActiveUnit::player(&store.0, auras, own_vehicle);
-        crate::windows::action::toggle::is_active_spell(spell_id, d, unit, &spells.catalog, summons)
+            crate::frames::action::toggle::own_vehicle(vehicle, store.0.object_guid());
+        let unit = crate::frames::action::toggle::ActiveUnit::player(&store.0, auras, own_vehicle);
+        crate::frames::action::toggle::is_active_spell(spell_id, d, unit, &spells.catalog, summons)
     }
 
     /// Our aura cancel (`0x802f80`): the early form drop at the press's step, `CMSG_CANCEL_AURA` after its listeners (`0x80324d`, `0x803458`).
@@ -385,12 +385,12 @@ impl CastLadder<'_, '_> {
         let none = benilla_formats::SummonPropertiesCatalog::default();
         let summons = self.summons.as_ref().map_or(&none, |s| &s.0);
         let sends: Vec<_> =
-            crate::windows::companion::dismiss(spell_id, &spells.catalog, summons, store, auras)
+            crate::frames::companion::dismiss(spell_id, &spells.catalog, summons, store, auras)
                 .into_iter()
                 .filter(|send| match send {
                     ClientCommand::CancelAura { spell_id } => {
                         !spells.catalog.get(*spell_id).is_some_and(|d| {
-                            crate::windows::action::toggle::form_cancel_blocked(
+                            crate::frames::action::toggle::form_cancel_blocked(
                                 d,
                                 form_byte,
                                 &spells.forms,
@@ -442,7 +442,7 @@ impl CastLadder<'_, '_> {
                 let head = self
                     .pet_list
                     .as_deref()
-                    .and_then(crate::windows::pet::PetList::head);
+                    .and_then(crate::frames::pet::PetList::head);
                 let (true, Some(bar)) = (head == Some(pet), self.pet_bar.as_deref()) else {
                     return spell_id;
                 };
@@ -1009,7 +1009,7 @@ impl CastLadder<'_, '_> {
         let candidates = cast_target::CastCandidates {
             selection: ctx.selection_guid,
             caster: ctx.self_guid,
-            main_hand_item: None,
+            hands: None,
         };
         let mut pending_word = None;
         let mut deferred_refusal = None;
@@ -1020,9 +1020,8 @@ impl CastLadder<'_, '_> {
             ctx.auto_self_cast,
             &ctx.rel,
         ) {
-            cast_target::CastWireTarget::SelfImplicit | cast_target::CastWireTarget::Item(_) => {
-                None
-            }
+            cast_target::CastWireTarget::SelfImplicit
+            | cast_target::CastWireTarget::Item { .. } => None,
             cast_target::CastWireTarget::Unit(guid) => Some(guid),
             cast_target::CastWireTarget::Corpse(guid, bit) => {
                 corpse_target = Some(bit);
@@ -1433,7 +1432,7 @@ impl CastLadder<'_, '_> {
         spell_id: u32,
         commit: CastCommit,
         target: Option<u64>,
-        fail: crate::windows::action::CastFail,
+        fail: crate::frames::action::CastFail,
     ) {
         let count = self.ground.count();
         self.refuse_targeted_at(spell_id, commit, count, target, fail);
@@ -1446,7 +1445,7 @@ impl CastLadder<'_, '_> {
         commit: CastCommit,
         count: u8,
         target: Option<u64>,
-        fail: crate::windows::action::CastFail,
+        fail: crate::frames::action::CastFail,
     ) {
         let def = self.spells.as_ref().and_then(|s| s.catalog.get(spell_id));
         let caster =
@@ -1593,10 +1592,12 @@ impl CastLadder<'_, '_> {
         let enchants = self.trade_window.1.as_deref();
         let objects = &self.objects;
         let me = ctx.self_guid;
+        let items = &self.items;
         let bound_trade = |item: u64| {
-            objects
-                .object(item)
-                .is_some_and(|f| crate::windows::socket::bound_tradeable(f, me, enchants, played))
+            objects.object(item).is_some_and(|f| {
+                let template = f.object_entry().and_then(|e| items.template_cached(e));
+                crate::frames::socket::window_tradeable(f, me, template, enchants, played)
+            })
         };
         // The pressed spell's ranks in the book, taken here: a read of the lent book inside the
         // send would sit beside its owner writes (the cooldown store's), which refuse it.
@@ -1803,7 +1804,7 @@ fn send_spell_cast(
     ranks: Option<&[&benilla_formats::SpellDisplay]>,
     // The weapon imbue's trade-window confirm and its bound test.
     trade_confirm: (
-        Option<&mut crate::windows::socket::SpellEnchantConfirm>,
+        Option<&mut crate::frames::socket::SpellEnchantConfirm>,
         &dyn Fn(u64) -> bool,
     ),
     commands: &NetCommands,
@@ -1834,7 +1835,7 @@ fn send_spell_cast(
     // The area gate, whether the current map is an arena, and whether an object is being looted.
     (area_gate, in_arena, looting): (&crate::game_world::area::CastAreaGate, bool, bool),
     predicted: super::usable::Predicted,
-    press: &mut crate::windows::cast::PressSignals,
+    press: &mut crate::frames::cast::PressSignals,
     // `0x8054f0`'s end gate: the record's caster is the active player or our controlled unit.
     refusal_selects: bool,
     // A chained cast (`0x805587`), which skips the action button's auto-repeat re-press toggle.
@@ -1917,7 +1918,7 @@ fn send_spell_cast(
     // (`0x80d24b`). No packet either way.
     if top && def.is_some_and(|d| d.is_melee_auto_attack()) {
         debug!("ui_action: cast {spell_id} presses the attack icon, no packet");
-        let call = crate::windows::cast::AttackIconCall {
+        let call = crate::frames::cast::AttackIconCall {
             caster: ctx.self_guid,
             spell_id,
             cast_count: count,
@@ -1928,7 +1929,7 @@ fn send_spell_cast(
             press.attack_icon(call);
         } else {
             ecs.queue(move |world: &mut World| {
-                crate::windows::cast::apply_attack_icon(world, call);
+                crate::frames::cast::apply_attack_icon(world, call);
             });
         }
         return;
@@ -2027,7 +2028,7 @@ fn send_spell_cast(
             .is_some_and(|t| t.flags & 0x1000_0000 != 0),
         _ => false,
     };
-    let tools = totem_categories.map(|categories| crate::windows::action::ToolCheck {
+    let tools = totem_categories.map(|categories| crate::frames::action::ToolCheck {
         categories,
         items,
         commands,
@@ -2174,6 +2175,7 @@ fn send_spell_cast(
     // a passed guid pair.
     let mut pending_word = None;
     let mut item_target = None;
+    let mut item_picked = false;
     let mut corpse_target = None;
     let mut deferred_refusal = None;
     let explicit_object = match commit {
@@ -2183,11 +2185,8 @@ fn send_spell_cast(
     let candidates = cast_target::CastCandidates {
         selection: ctx.selection_guid,
         caster: ctx.self_guid,
-        // The reference resolves the candidate through `(typemask 1)`: a guid naming no live object
-        // binds nothing and falls to the cursor.
-        main_hand_item: ctx
-            .main_hand_item
-            .filter(|guid| objects.object(*guid).is_some()),
+        // Read live at the press: the two hand slots' streamed items plus slot 15's raw guid.
+        hands: cast_target::equipped_hands(ctx.rel.self_store, objects, items, item_dbc),
     };
     let target = match explicit_object {
         Some(_) => None,
@@ -2199,10 +2198,10 @@ fn send_spell_cast(
                     corpse_target = Some(bit);
                     Some(guid)
                 }
-                // The main-hand auto-pick: already bound, it commits in the item shape. Not a unit,
-                // so the range gate skips it (the reference tests `SPELLCAST+0x14 & 0x8202`).
-                cast_target::CastWireTarget::Item(guid) => {
+                // The equipped-item pick is already bound and commits in the item shape; it is no unit, so the range gate skips it (`0x80c28b`).
+                cast_target::CastWireTarget::Item { guid, picked } => {
                     item_target = Some(guid);
+                    item_picked = picked;
                     None
                 }
                 cast_target::CastWireTarget::Targeting(word) => {
@@ -2407,14 +2406,15 @@ fn send_spell_cast(
     }
     // The attempt's click, past the range and crowd-control rungs and above the target resolve, the cursor and the send (`0x80d6de`-`0x80d70f`).
     press.cast_sound(CastSound::of_attempt(def, commit, objects, items));
-    // A weapon imbue whose item is bound but still in its trade window asks first and the cast is
-    // released (`0x80cb23`); the Yes casts it at that item (`EndBoundTradeable("spellenchant")`).
-    if let (Some(item), (Some(confirm), bound_trade)) = (item_target, trade_confirm) {
+    // A picked hand still in its trade window asks first and the cast is released (`0x80ca9f`-`0x80cb23`); the slot-15 fallback never asks (`0x80cae2`).
+    if let (Some(item), true, (Some(confirm), bound_trade)) =
+        (item_target, item_picked, trade_confirm)
+    {
         if bound_trade(item) {
             debug!("ui_action: cast {spell_id} on {item:#x} ends its trade window — confirm first");
             confirm.parked = Some((spell_id, item));
             // Its signal inside the cast, after the pending cast's release (`0x80cb0f`, `0x80cb23`).
-            crate::windows::action::signals::SignalSink::fire(
+            crate::frames::action::signals::SignalSink::fire(
                 press,
                 "END_BOUND_TRADEABLE",
                 vec![benilla_ui::script::ScriptValue::Str("spellenchant".into())],
@@ -2692,7 +2692,7 @@ fn send_spell_cast(
 /// The pending send's packet, built from what the ladder or the cursor's click bound.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SendPacket {
-    /// The attempt's own send: a caller-bound GameObject, the main-hand item, a corpse, or the unit.
+    /// The attempt's own send: a caller-bound GameObject, the equipped item, a corpse, or the unit.
     Attempt {
         commit: CastCommit,
         explicit_object: Option<u64>,
@@ -2725,7 +2725,7 @@ impl SendPacket {
                         spell_id,
                         go_guid,
                     },
-                    // The item leg, bound by the main-hand auto-pick.
+                    // The item leg, bound by the equipped-item auto-pick.
                     (None, Some(item_guid), _) => ClientCommand::CastSpellItem {
                         count,
                         spell_id,
@@ -2863,7 +2863,7 @@ fn commit_send(
     commands: &NetCommands,
     pending: &mut crate::spell::PendingCast,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
-    press: &mut crate::windows::cast::PressSignals,
+    press: &mut crate::frames::cast::PressSignals,
     ground: &mut super::targeting::SpellTargeting,
 ) -> Option<SendTail> {
     for &spell_id in &send.cancel_auras {
@@ -3027,8 +3027,8 @@ impl<'a> Attempt<'a> {
         }
     }
 
-    fn tail(&self, target: u64) -> crate::windows::cast::RefusalTail {
-        crate::windows::cast::RefusalTail {
+    fn tail(&self, target: u64) -> crate::frames::cast::RefusalTail {
+        crate::frames::cast::RefusalTail {
             caster: self.caster.unwrap_or(0),
             count: self.count,
             unit: casts_as_pet(self.commit, self.def),
@@ -3039,7 +3039,7 @@ impl<'a> Attempt<'a> {
 
     fn sink<'r, 'w>(
         &self,
-        press: &'r mut crate::windows::cast::PressSignals<'w>,
+        press: &'r mut crate::frames::cast::PressSignals<'w>,
         pending: &'r mut crate::spell::PendingCast,
         target: u64,
     ) -> RefusalAt<'r, 'w>
@@ -3059,26 +3059,26 @@ impl<'a> Attempt<'a> {
     /// then the finish.
     fn refuse(
         &self,
-        press: &mut crate::windows::cast::PressSignals,
+        press: &mut crate::frames::cast::PressSignals,
         pending: &mut crate::spell::PendingCast,
-        fail: crate::windows::action::CastFail,
+        fail: crate::frames::action::CastFail,
         target: u64,
     ) {
-        crate::windows::action::CastRefusals::refuse(&mut self.sink(press, pending, target), fail);
+        crate::frames::action::CastRefusals::refuse(&mut self.sink(press, pending, target), fail);
     }
 }
 
 /// A [`CastRefusals`] sink that files the attempt's record and queues its finish with each refusal.
 struct RefusalAt<'a, 'w> {
     def: Option<&'a benilla_formats::SpellDisplay>,
-    press: &'a mut crate::windows::cast::PressSignals<'w>,
+    press: &'a mut crate::frames::cast::PressSignals<'w>,
     pending: &'a mut crate::spell::PendingCast,
     record: crate::spell::PendingRecord,
-    tail: crate::windows::cast::RefusalTail,
+    tail: crate::frames::cast::RefusalTail,
 }
 
-impl crate::windows::action::CastRefusals for RefusalAt<'_, '_> {
-    fn refuse(&mut self, fail: crate::windows::action::CastFail) {
+impl crate::frames::action::CastRefusals for RefusalAt<'_, '_> {
+    fn refuse(&mut self, fail: crate::frames::action::CastFail) {
         // `0x808200` closes the macro's global-cooldown casts (`0x8085b1`).
         self.press.macro_refused(self.def);
         if self.tail.caster == 0 {
@@ -3142,7 +3142,7 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
     let picked = match picked {
         Ok(picked) => picked,
         Err(e) => {
-            crate::windows::cast::step_ran(Err(e), "a cast attempt's attack pick");
+            crate::frames::cast::step_ran(Err(e), "a cast attempt's attack pick");
             None
         }
     };
@@ -3150,13 +3150,13 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
     crate::target::setter_tail(world, setter_rest);
     if picked.is_none() {
         // `0x80d671`: the failed pick's release.
-        crate::windows::cast::macro_refused_in_world(world, held.spell_id);
+        crate::frames::cast::macro_refused_in_world(world, held.spell_id);
     }
     if let Some(unit) = picked {
         // The rest goes on at the unit the pick bound into the attempt's guid argument (`0x80d65e`), whatever the setter's listeners select.
         world
             .get_resource_or_init::<crate::ui_host::script::live::UiEvents>()
-            .cast_edge(crate::windows::cast::CastBarEdge::LadderRest(LadderRest {
+            .cast_edge(crate::frames::cast::CastBarEdge::LadderRest(LadderRest {
                 hold: None,
                 candidate: Some(unit),
                 ..rest
@@ -3167,10 +3167,10 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
 /// The pick, its signals and lines queued in turn on `ui` ahead of the rest it gates.
 fn run_attack_pick(
     In(held): In<HeldCast>,
-    mut attack: crate::windows::action::AttackPress,
+    mut attack: crate::frames::action::AttackPress,
     mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) -> Option<u64> {
-    attack.pick_for_cast(held, &mut crate::ui_host::script_calls::StepSink(&mut ui))
+    attack.pick_for_cast(held, &mut crate::frames::lua_api::calls::StepSink(&mut ui))
 }
 
 /// The send's tail: the start visuals and the GCD arm with its signals (`0x80b573`, `0x805d70`, `0x805ec3`), then [`attempt_tail`] after those listeners when the press raises at its step.
@@ -3188,7 +3188,7 @@ fn finish_send(
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
     cooldowns: &mut crate::spell::Cooldowns,
     spell_mods: &crate::spell::SpellModifiers,
-    press: &mut crate::windows::cast::PressSignals,
+    press: &mut crate::frames::cast::PressSignals,
 ) {
     let def = spells.and_then(|s| s.catalog.get(tail.spell_id));
     if !tail.attempt {
@@ -3257,7 +3257,7 @@ fn attempt_tail(
     sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
     auto_repeat: &mut AutoRepeatActive,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
-    press: &mut crate::windows::cast::PressSignals,
+    press: &mut crate::frames::cast::PressSignals,
 ) {
     let SendTail {
         spell_id,
@@ -3320,7 +3320,7 @@ fn attempt_tail(
             if let Ok((_, engaged, sent)) = self_player.single() {
                 if !(mode_auto || engaged || sent) {
                     ecs.queue(move |world: &mut World| {
-                        crate::windows::action::attack_icon_in_world(world, attack_at);
+                        crate::frames::action::attack_icon_in_world(world, attack_at);
                     });
                 }
             }
@@ -3385,10 +3385,10 @@ pub(crate) fn start_pet_gcd(
 ) {
     let now = Instant::now();
     ecs.queue(move |world: &mut World| {
-        if world.contains_resource::<crate::windows::pet::PetBar>() {
-            let armed = world.resource_scope(|world, mut bar: Mut<crate::windows::pet::PetBar>| {
+        if world.contains_resource::<crate::frames::pet::PetBar>() {
+            let armed = world.resource_scope(|world, mut bar: Mut<crate::frames::pet::PetBar>| {
                 let d = world
-                    .get_resource::<crate::windows::action::Spells>()
+                    .get_resource::<crate::frames::action::Spells>()
                     .and_then(|s| s.catalog.get(spell_id));
                 d.and_then(|d| {
                     bar.cooldowns
@@ -3400,10 +3400,10 @@ pub(crate) fn start_pet_gcd(
                 if let Some(mut ui) =
                     world.get_resource_mut::<crate::ui_host::script::live::UiEvents>()
                 {
-                    crate::windows::action::signals::cooldown_site(
+                    crate::frames::action::signals::cooldown_site(
                         &mut ui,
                         on_hold,
-                        crate::windows::action::signals::Tail::Pet,
+                        crate::frames::action::signals::Tail::Pet,
                     );
                 }
                 crate::ui_host::script::live::fire_handler_events(world);
@@ -3412,7 +3412,7 @@ pub(crate) fn start_pet_gcd(
         if let Some(tail) = tail {
             world
                 .get_resource_or_init::<crate::ui_host::script::live::UiEvents>()
-                .cast_edge(crate::windows::cast::CastBarEdge::SendTail(tail));
+                .cast_edge(crate::frames::cast::CastBarEdge::SendTail(tail));
             crate::ui_host::script::live::fire_handler_events(world);
         }
     });
@@ -3530,12 +3530,12 @@ fn flying_refusal(
 /// What the inhibit check (`0x739650`) reads besides the cast context and the book.
 #[derive(SystemParam)]
 struct InhibitReads<'w, 's> {
-    clock: Option<Res<'w, crate::windows::minimap::ClientGameTime>>,
+    clock: Option<Res<'w, crate::frames::minimap::ClientGameTime>>,
     factions: Option<Res<'w, crate::target::Factions>>,
     reputations: Option<Res<'w, benilla_session::net::Reputations>>,
-    map: crate::windows::items::ArenaMap<'w>,
+    map: crate::frames::items::ArenaMap<'w>,
     names: Option<Res<'w, crate::units::names::NameCache>>,
-    families: Option<Res<'w, crate::windows::pet_stats::PetFamilyTables>>,
+    families: Option<Res<'w, crate::frames::pet_stats::PetFamilyTables>>,
     /// Each unit's client-side sheath state (`[unit+0xb5c]`).
     drivers: Query<'w, 's, &'static crate::units::creature_anim::AnimDriver>,
 }
@@ -3545,7 +3545,7 @@ struct Inhibit<'a> {
     reads: &'a InhibitReads<'a, 'a>,
     objects: &'a Objects<'a, 'a>,
     items: &'a Items,
-    actions: Option<&'a crate::windows::action::PlayerActions>,
+    actions: Option<&'a crate::frames::action::PlayerActions>,
     skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
     pet_book: &'a [benilla_protocol::messages::PetActionEntry],
     /// Whether the casting unit (`0x80d6d1`, `ctx.self_guid`) is our player rather than the pet.
@@ -3672,7 +3672,7 @@ impl LegRefusal {
     fn refuse(
         self,
         attempt: &Attempt,
-        press: &mut crate::windows::cast::PressSignals,
+        press: &mut crate::frames::cast::PressSignals,
         pending: &mut crate::spell::PendingCast,
         spell_id: u32,
     ) {
@@ -3682,7 +3682,7 @@ impl LegRefusal {
             self.line.as_ref().map(|l| l.key),
         );
         if let Some(line) = self.line {
-            crate::windows::action::signals::SignalSink::line(press, line);
+            crate::frames::action::signals::SignalSink::line(press, line);
         }
         if let Some(reason) = self.reason {
             attempt.refuse(press, pending, CastFail::local(spell_id, reason), 0);
@@ -3797,9 +3797,9 @@ fn map_legs(
             .self_store
             .is_some_and(|s| s.0.player_field_flags() & 0x1 != 0)
     {
-        return Err(LegRefusal::reported(
-            crate::windows::pet::tame_failure_line(2),
-        ));
+        return Err(LegRefusal::reported(crate::frames::pet::tame_failure_line(
+            2,
+        )));
     }
     Ok(())
 }
@@ -4016,7 +4016,7 @@ fn form_leg(
     }
     Ok(match (cancel_form, auras, spells) {
         (true, Some(auras), Some(spells)) => {
-            crate::windows::shapeshift::form_auras(form, auras, &spells.catalog)
+            crate::frames::shapeshift::form_auras(form, auras, &spells.catalog)
         }
         _ => Vec::new(),
     })
@@ -4038,7 +4038,7 @@ impl CastPrelude {
         &self,
         net: &NetCommands,
         ecs: &mut Commands,
-        press: &mut crate::windows::cast::PressSignals,
+        press: &mut crate::frames::cast::PressSignals,
     ) -> Vec<u32> {
         if self.stand {
             // In its turn, before the tail records the cast the setter would refuse on.
@@ -4141,10 +4141,10 @@ fn sends_trajectory(world: &World, caster: Entity, spell_id: u32) -> bool {
         pet_number,
         world_player_store(world),
         world
-            .get_resource::<crate::windows::pet::PetBar>()
+            .get_resource::<crate::frames::pet::PetBar>()
             .map_or(0, |b| b.spells.pet_guid),
         world
-            .get_resource::<crate::windows::spellbook::SkillLines>()
+            .get_resource::<crate::frames::spellbook::SkillLines>()
             .map(|s| &*s.catalog),
         Some(&spells.catalog),
         &lookup,
@@ -4193,7 +4193,7 @@ fn world_object(world: &World, guid: u64) -> Option<&benilla_protocol::ObjectFie
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows::action::CastFail;
+    use crate::frames::action::CastFail;
     use benilla_session::net::Reputations;
     use bevy::ecs::system::RunSystemOnce;
     use crossbeam_channel::Receiver;
@@ -4232,7 +4232,6 @@ mod tests {
                 group: Default::default(),
             },
             range: cast_target::RangeInputs::default(),
-            main_hand_item: None,
             self_auras: None,
             self_owner_auras: None,
             target_auras: None,
@@ -4259,8 +4258,8 @@ mod tests {
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::Cooldowns>();
         world.init_resource::<crate::spell::SpellModifiers>();
-        world.init_resource::<crate::windows::action::RefusalsSeen>();
-        world.init_resource::<crate::windows::cast::PressEdges>();
+        world.init_resource::<crate::frames::action::RefusalsSeen>();
+        world.init_resource::<crate::frames::cast::PressEdges>();
         world.init_resource::<AutoRepeatActive>();
         world.init_resource::<crate::spell::SpellTargeting>();
         world.init_resource::<crate::spell::HeldForPick>();
@@ -4273,7 +4272,7 @@ mod tests {
     /// Plain `Spell.dbc` rows for `ids`: the not-ready rung reads the history only for a spell
     /// with a row (`0x8079bf`).
     fn plain_rows(world: &mut World, ids: &[u32]) {
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             ids.iter().map(|&id| (id, Default::default())).collect(),
         );
@@ -4283,14 +4282,14 @@ mod tests {
     /// Apply the waiting refusal edges as the press does (`0x808200`), so a refused cast's end runs.
     fn apply_refusals(world: &mut World) {
         world.init_resource::<crate::units::names::NameCache>();
-        world.init_resource::<crate::windows::cast::UnitCasts>();
+        world.init_resource::<crate::frames::cast::UnitCasts>();
         world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<crate::ui_host::script::UiClock>();
         let refused = world
-            .resource_mut::<crate::windows::cast::PressEdges>()
+            .resource_mut::<crate::frames::cast::PressEdges>()
             .take_refused_edges();
         for edge in refused {
-            crate::windows::cast::apply_edge(world, edge);
+            crate::frames::cast::apply_edge(world, edge);
         }
         crate::ui_host::script::live::fire_handler_events(world);
     }
@@ -4301,7 +4300,7 @@ mod tests {
                 ladder.send(spell_id, &ctx(), commit);
             })
             .expect("the ladder runs as a one-shot system");
-        crate::windows::cast::PressEdges::run_tails(world);
+        crate::frames::cast::PressEdges::run_tails(world);
     }
 
     fn send_at_go(world: &mut World, spell_id: u32, go_guid: u64) {
@@ -4310,7 +4309,7 @@ mod tests {
                 ladder.send_at_object(spell_id, &ctx(), go_guid);
             })
             .expect("the ladder runs as a one-shot system");
-        crate::windows::cast::PressEdges::run_tails(world);
+        crate::frames::cast::PressEdges::run_tails(world);
     }
 
     /// `0x80b4b4`: each send of an `AttributesEx7` `0x80` cast by the active mover puts its packet
@@ -4324,7 +4323,7 @@ mod tests {
         const STOPS: u32 = 100;
 
         let (mut world, rx) = world();
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [(
                 STOPS,
@@ -4372,10 +4371,10 @@ mod tests {
         const PLAIN: u32 = 100;
         const WHILE_DEAD: u32 = 200;
         const PROFESSION: u32 = 300;
-        const ATTACK: u32 = crate::windows::action::SPELL_ATTACK;
+        const ATTACK: u32 = crate::frames::action::SPELL_ATTACK;
 
         let (mut world, rx) = world();
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [
                 (PLAIN, SpellDisplay::default()),
@@ -4442,7 +4441,7 @@ mod tests {
                 "{label}: a refused press never sends"
             );
             assert_eq!(
-                crate::windows::action::take_refusals(&mut world),
+                crate::frames::action::take_refusals(&mut world),
                 vec![CastFail::local(PLAIN, 0x13)],
                 "{label}: \"You are dead\""
             );
@@ -4452,7 +4451,7 @@ mod tests {
                 "{label}: the Attack button sends nothing"
             );
             assert_eq!(
-                crate::windows::action::take_refusals(&mut world),
+                crate::frames::action::take_refusals(&mut world),
                 vec![CastFail::local(ATTACK, 0x13)],
                 "{label}: the Attack button stops at the same rung"
             );
@@ -4462,21 +4461,21 @@ mod tests {
         press(&mut world, PROFESSION, ghost);
         assert!(
             world
-                .resource::<crate::windows::cast::PressEdges>()
+                .resource::<crate::frames::cast::PressEdges>()
                 .waiting()
-                .contains(&crate::windows::cast::CastBarEdge::TradeSkillOpen(
+                .contains(&crate::frames::cast::CastBarEdge::TradeSkillOpen(
                     PROFESSION
                 )),
             "the open waits as the press's step"
         );
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
 
         press(&mut world, WHILE_DEAD, ghost);
         assert!(
             matches!(rx.try_recv(), Ok(ClientCommand::CastSpell { spell_id, .. }) if spell_id == WHILE_DEAD),
             "the castable-while-dead attribute waives the rung"
         );
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
     }
 
     /// The mounted block (`0x739e8f`): a mounted press the auto-dismount check allows sends
@@ -4488,7 +4487,7 @@ mod tests {
         use benilla_session::net::{Embodied, ObjectStore, SelfPlayer};
         const SPELL: u32 = 100;
         let (mut world, rx) = world();
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [(SPELL, benilla_formats::SpellDisplay::default())]
                 .into_iter()
@@ -4535,11 +4534,11 @@ mod tests {
                     ladder.send(SPELL, &seated_ctx, CastCommit::Spell);
                 })
                 .expect("one-shot");
-            crate::windows::cast::PressEdges::run_tails(&mut world);
+            crate::frames::cast::PressEdges::run_tails(&mut world);
             world
                 .resource_mut::<crate::spell::PendingCast>()
                 .release_spell(SPELL);
-            crate::windows::cast::PressEdges::run_tails(&mut world);
+            crate::frames::cast::PressEdges::run_tails(&mut world);
             let sent: Vec<_> = rx.try_iter().collect();
             let cast = sent.iter().any(|c| {
                 matches!(
@@ -4617,7 +4616,7 @@ mod tests {
                         },
                     )
                     .expect("the ladder runs as a one-shot system");
-                crate::windows::cast::PressEdges::run_tails(world);
+                crate::frames::cast::PressEdges::run_tails(world);
             };
             let sends = || -> Vec<bool> {
                 rx.try_iter()
@@ -4656,7 +4655,7 @@ mod tests {
         const SPELL: u32 = 100;
         const FORM_AURA: u32 = 27545;
         let (mut world, rx) = world();
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [
                 (
@@ -4705,7 +4704,7 @@ mod tests {
                     ladder.send(SPELL, &shifted_ctx, CastCommit::Spell);
                 })
                 .expect("one-shot");
-            crate::windows::cast::PressEdges::run_tails(&mut world);
+            crate::frames::cast::PressEdges::run_tails(&mut world);
             world
                 .resource_mut::<crate::spell::PendingCast>()
                 .release_spell(SPELL);
@@ -4767,7 +4766,7 @@ mod tests {
                 effect_spell_class_mask: [[mask, 0, 0], [0; 3], [0; 3]],
                 ..Default::default()
             };
-            let mut spells = crate::windows::action::Spells::empty_for_tests();
+            let mut spells = crate::frames::action::Spells::empty_for_tests();
             spells.catalog = benilla_formats::SpellCatalog::from_displays(
                 [(SPELL, asked), (AURA, aura)].into_iter().collect(),
             );
@@ -4812,9 +4811,9 @@ mod tests {
                     ladder.send(SPELL, &c, CastCommit::Spell);
                 })
                 .expect("one-shot");
-            crate::windows::cast::PressEdges::run_tails(&mut world);
+            crate::frames::cast::PressEdges::run_tails(&mut world);
             let sent: Vec<ClientCommand> = rx.try_iter().collect();
-            (sent, crate::windows::action::take_refusals(&mut world))
+            (sent, crate::frames::action::take_refusals(&mut world))
         };
 
         // (name, attributes, StancesNot, Stances, form, shared refusal reason)
@@ -4889,7 +4888,7 @@ mod tests {
         const FORM_AURA: u32 = 24858;
         const FORM: u32 = 31;
         let (mut world, rx) = world();
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [
                 (
@@ -4945,7 +4944,7 @@ mod tests {
                 ladder.send(MOUNT, &form_ctx, CastCommit::Spell);
             })
             .expect("one-shot");
-        crate::windows::cast::PressEdges::run_tails(&mut world);
+        crate::frames::cast::PressEdges::run_tails(&mut world);
         let sent: Vec<ClientCommand> = rx.try_iter().collect();
         assert!(matches!(
             sent.as_slice(),
@@ -4971,7 +4970,7 @@ mod tests {
         const SADDLE: u32 = 200;
 
         let (mut world, rx) = world();
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [
                 (PLAIN, SpellDisplay::default()),
@@ -5028,14 +5027,14 @@ mod tests {
             ),
             "the dismount goes first: {sent:?}"
         );
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
 
         assert!(
             press(&mut world, PLAIN, false).is_empty(),
             "refused, no packet"
         );
         assert_eq!(
-            crate::windows::action::take_refusals(&mut world),
+            crate::frames::action::take_refusals(&mut world),
             vec![CastFail::local(PLAIN, 0x39)],
             "\"You are mounted\""
         );
@@ -5114,7 +5113,7 @@ mod tests {
                 ..
             }
         )));
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
         assert_eq!(
             world
                 .resource::<crate::spell::PendingCast>()
@@ -5138,12 +5137,12 @@ mod tests {
             .start_recovery(MOUNT, 30_000, Instant::now());
         send(&mut world, MOUNT, CastCommit::Spell);
         assert!(rx.try_recv().is_err(), "no packet");
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
         assert_eq!(
             world
-                .resource::<crate::windows::cast::PressEdges>()
+                .resource::<crate::frames::cast::PressEdges>()
                 .waiting(),
-            [crate::windows::cast::CastBarEdge::PendingBail]
+            [crate::frames::cast::CastBarEdge::PendingBail]
         );
     }
 
@@ -5161,7 +5160,7 @@ mod tests {
         send(&mut world, MOUNT, CastCommit::Spell);
         assert!(rx.try_recv().is_err());
         assert_eq!(
-            crate::windows::action::take_refusals(&mut world),
+            crate::frames::action::take_refusals(&mut world),
             vec![CastFail::local(MOUNT, 0x3c)],
             "a different spell pending is no bail; the cooldown refuses it"
         );
@@ -5184,12 +5183,12 @@ mod tests {
             send(&mut world, NO_ROW, commit);
             assert!(rx.try_recv().is_err(), "no packet: {commit:?}");
             assert!(
-                crate::windows::action::take_refusals(&mut world).is_empty(),
+                crate::frames::action::take_refusals(&mut world).is_empty(),
                 "no line: {commit:?}"
             );
             assert!(
                 world
-                    .resource::<crate::windows::cast::PressEdges>()
+                    .resource::<crate::frames::cast::PressEdges>()
                     .waiting()
                     .is_empty(),
                 "no edge: {commit:?}"
@@ -5208,7 +5207,7 @@ mod tests {
         send(&mut world, NO_ROW, CastCommit::Spell);
         assert!(rx.try_recv().is_err());
         assert_eq!(
-            crate::windows::action::take_refusals(&mut world),
+            crate::frames::action::take_refusals(&mut world),
             vec![CastFail::local(NO_ROW, 0x3c)],
             "with the row, the record refuses it"
         );
@@ -5423,7 +5422,7 @@ mod tests {
                     ladder.commit_targeted(MOUNT, CastCommit::Spell, bound);
                 })
                 .expect("the tail runs as a one-shot system");
-            crate::windows::cast::PressEdges::run_tails(world);
+            crate::frames::cast::PressEdges::run_tails(world);
         };
         commit(&mut world, TargetedBind::TradeItem);
         assert!(world.get::<Casting>(me).is_none());
@@ -5452,12 +5451,12 @@ mod tests {
             (PLAIN, gcd(false)),
         ]));
         world.insert_resource(spells);
-        world.init_resource::<crate::windows::pet::PetBar>();
+        world.init_resource::<crate::frames::pet::PetBar>();
         world.init_resource::<crate::units::vehicle::TrajectoryCasts>();
         let ready = |world: &World, spell_id: u32| {
             let def = world.resource::<Spells>().catalog.get(spell_id);
             !world
-                .resource::<crate::windows::pet::PetBar>()
+                .resource::<crate::frames::pet::PetBar>()
                 .cooldowns
                 .not_ready(spell_id, 0, def, Instant::now())
         };
@@ -5487,7 +5486,7 @@ mod tests {
             .expect("one-shot");
         assert!(!ready(&world, AIM), "the send starts it");
 
-        world.insert_resource(crate::windows::pet::PetBar::default());
+        world.insert_resource(crate::frames::pet::PetBar::default());
         commit(&mut world, PLAIN);
         assert!(
             rx.try_iter().any(
@@ -5536,7 +5535,7 @@ mod tests {
                     ),
                     ..Spells::empty_for_tests()
                 });
-                world.init_resource::<crate::windows::pet::PetBar>();
+                world.init_resource::<crate::frames::pet::PetBar>();
                 world.init_resource::<crate::units::vehicle::TrajectoryCasts>();
                 world
                     .run_system_once(move |mut ladder: CastLadder| {
@@ -5544,10 +5543,10 @@ mod tests {
                     })
                     .expect("one-shot");
                 let selections = world
-                    .resource::<crate::windows::cast::PressEdges>()
+                    .resource::<crate::frames::cast::PressEdges>()
                     .waiting()
                     .iter()
-                    .filter(|e| matches!(e, crate::windows::cast::CastBarEdge::Selection))
+                    .filter(|e| matches!(e, crate::frames::cast::CastBarEdge::Selection))
                     .count();
                 let aimed = world
                     .resource::<crate::units::vehicle::TrajectoryCasts>()
@@ -5679,7 +5678,7 @@ mod tests {
             ),
             "the shot goes out"
         );
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
         assert!(world
             .resource::<crate::spell::PendingCast>()
             .listed_for(FROSTBOLT, 0));
@@ -5688,11 +5687,11 @@ mod tests {
     /// The press the attempt holds at its attack pick: its pick step waiting, or the harness's hold.
     fn held_at_pick(world: &mut World) -> Option<HeldCast> {
         let step = world
-            .resource_mut::<crate::windows::cast::PressEdges>()
+            .resource_mut::<crate::frames::cast::PressEdges>()
             .take_steps()
             .into_iter()
             .find_map(|e| match e {
-                crate::windows::cast::CastBarEdge::AttackPick(rest) => rest.hold,
+                crate::frames::cast::CastBarEdge::AttackPick(rest) => rest.hold,
                 _ => None,
             });
         step.or_else(|| world.resource_mut::<HeldForPick>().0.take())
@@ -5720,7 +5719,7 @@ mod tests {
                 ladder.send(spell_id, &ctx, CastCommit::Spell);
             })
             .expect("the ladder runs as a one-shot system");
-        crate::windows::cast::PressEdges::run_tails(world);
+        crate::frames::cast::PressEdges::run_tails(world);
     }
 
     /// The cast attempt's attack pick: a press of a spell stops there, above the bind, for its
@@ -5750,7 +5749,7 @@ mod tests {
             })
         );
         assert!(rx.try_recv().is_err(), "a held press sends nothing");
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
         assert_eq!(
             press(&mut world, SERPENT_STING),
             None,
@@ -5782,7 +5781,7 @@ mod tests {
             })
             .expect("the ladder runs as a one-shot system");
         assert_eq!(held_at_pick(&mut world), None, "pending");
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
         assert!(rx.try_recv().is_err());
 
         // `UNIT_FIELD_BYTES_0` byte 1 is the class; the context banks no points.
@@ -5810,7 +5809,7 @@ mod tests {
                 "class {class}: no combo points"
             );
             assert_eq!(
-                crate::windows::action::take_refusals(&mut world),
+                crate::frames::action::take_refusals(&mut world),
                 vec![CastFail::local(EVISCERATE, reason)],
                 "class {class}"
             );
@@ -5826,7 +5825,7 @@ mod tests {
         const AURA: u32 = 26200;
         let run = |owner_aura: Option<&'static crate::units::unit_auras::UnitAuras>, mask: u32| {
             let (mut world, rx) = combat_world(false);
-            let mut spells = crate::windows::action::Spells::empty_for_tests();
+            let mut spells = crate::frames::action::Spells::empty_for_tests();
             spells.catalog = SpellCatalog::from_displays(
                 [
                     (
@@ -5872,7 +5871,7 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             (
-                crate::windows::action::take_refusals(&mut world),
+                crate::frames::action::take_refusals(&mut world),
                 held_at_pick(&mut world),
                 rx,
             )
@@ -5898,7 +5897,7 @@ mod tests {
         const AURA: u32 = 26200;
         let run = |owner_aura: Option<&'static crate::units::unit_auras::UnitAuras>, mask: u32| {
             let (mut world, rx) = combat_world(false);
-            let mut spells = crate::windows::action::Spells::empty_for_tests();
+            let mut spells = crate::frames::action::Spells::empty_for_tests();
             spells.catalog = SpellCatalog::from_displays(
                 [
                     (
@@ -5943,7 +5942,7 @@ mod tests {
                     ladder.send(CAST, &ctx, CastCommit::Spell);
                 })
                 .expect("the ladder runs as a one-shot system");
-            let refusals = crate::windows::action::take_refusals(&mut world);
+            let refusals = crate::frames::action::take_refusals(&mut world);
             let sent = rx.try_iter().any(
                 |c| matches!(c, ClientCommand::CastSpell { spell_id, .. } if spell_id == CAST),
             );
@@ -5990,11 +5989,11 @@ mod tests {
         let me = owned(&[]);
         let mob = 0x80u64;
         let run = |d: &SpellDisplay, caster_auras: Option<&crate::units::unit_auras::UnitAuras>| {
-            let spells = crate::windows::action::Spells {
+            let spells = crate::frames::action::Spells {
                 catalog: SpellCatalog::from_displays(
                     [(AURA, aura_spell(1 << 5))].into_iter().collect(),
                 ),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             };
             let rel = cast_target::TargetRelations {
                 target_store: Some(&target),
@@ -6098,24 +6097,24 @@ mod tests {
             .expect("the ladder runs as a one-shot system");
         {
             let waiting = world
-                .resource::<crate::windows::cast::PressEdges>()
+                .resource::<crate::frames::cast::PressEdges>()
                 .waiting();
             assert!(
                 matches!(
                     waiting,
                     [
-                        crate::windows::cast::CastBarEdge::CastSound(_),
-                        crate::windows::cast::CastBarEdge::Refused { .. },
-                        crate::windows::cast::CastBarEdge::RefusalFinish(finish),
-                        crate::windows::cast::CastBarEdge::SendTail(_)
+                        crate::frames::cast::CastBarEdge::CastSound(_),
+                        crate::frames::cast::CastBarEdge::Refused { .. },
+                        crate::frames::cast::CastBarEdge::RefusalFinish(finish),
+                        crate::frames::cast::CastBarEdge::SendTail(_)
                     ] if finish.gate && finish.unit.is_none()
                 ),
                 "the refusal line, the finish, then the attempt tail: {waiting:?}"
             );
         }
-        crate::windows::cast::PressEdges::run_tails(&mut world);
+        crate::frames::cast::PressEdges::run_tails(&mut world);
         assert_eq!(
-            crate::windows::action::take_refusals(&mut world),
+            crate::frames::action::take_refusals(&mut world),
             [CastFail::local(
                 STRIKE,
                 benilla_protocol::messages::wotlk_cast_fail_shared(0x6f)
@@ -6185,9 +6184,9 @@ mod tests {
                 ladder.send(SHOT, &ctx, CastCommit::Spell);
             })
             .expect("the ladder runs as a one-shot system");
-        crate::windows::cast::PressEdges::run_tails(&mut world);
+        crate::frames::cast::PressEdges::run_tails(&mut world);
         assert_eq!(
-            crate::windows::action::take_refusals(&mut world),
+            crate::frames::action::take_refusals(&mut world),
             [CastFail::local(
                 SHOT,
                 benilla_protocol::messages::wotlk_cast_fail_shared(0x6f)
@@ -6274,12 +6273,12 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             let waiting = world
-                .resource::<crate::windows::cast::PressEdges>()
+                .resource::<crate::frames::cast::PressEdges>()
                 .waiting()
                 .to_vec();
-            crate::windows::cast::PressEdges::run_tails(&mut world);
+            crate::frames::cast::PressEdges::run_tails(&mut world);
             let sent: Vec<_> = rx.try_iter().collect();
-            let refusals = crate::windows::action::take_refusals(&mut world);
+            let refusals = crate::frames::action::take_refusals(&mut world);
             let went = world.resource::<crate::spell::PendingCast>().went(count);
             (sent, refusals, went, waiting)
         };
@@ -6293,10 +6292,10 @@ mod tests {
             matches!(
                 waiting.as_slice(),
                 [
-                    crate::windows::cast::CastBarEdge::CastSound(_),
-                    crate::windows::cast::CastBarEdge::Refused { .. },
-                    crate::windows::cast::CastBarEdge::RefusalFinish(finish),
-                    crate::windows::cast::CastBarEdge::SendTail(_)
+                    crate::frames::cast::CastBarEdge::CastSound(_),
+                    crate::frames::cast::CastBarEdge::Refused { .. },
+                    crate::frames::cast::CastBarEdge::RefusalFinish(finish),
+                    crate::frames::cast::CastBarEdge::SendTail(_)
                 ] if finish.gate && finish.unit.is_none()
             ),
             "the owner's refusal line, finish as the player, and attempt tail: {waiting:?}"
@@ -6323,10 +6322,10 @@ mod tests {
             matches!(
                 waiting.as_slice(),
                 [
-                    crate::windows::cast::CastBarEdge::CastSound(_),
-                    crate::windows::cast::CastBarEdge::Refused { .. },
-                    crate::windows::cast::CastBarEdge::RefusalFinish(finish),
-                    crate::windows::cast::CastBarEdge::SendTail(_)
+                    crate::frames::cast::CastBarEdge::CastSound(_),
+                    crate::frames::cast::CastBarEdge::Refused { .. },
+                    crate::frames::cast::CastBarEdge::RefusalFinish(finish),
+                    crate::frames::cast::CastBarEdge::SendTail(_)
                 ] if !finish.gate && finish.unit == Some(PET)
             ),
             "a pet's own refused cast whose caster is not ours fails the gate: {waiting:?}"
@@ -6407,7 +6406,7 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             world
-                .resource::<crate::windows::cast::PressEdges>()
+                .resource::<crate::frames::cast::PressEdges>()
                 .waiting()
                 .to_vec()
         };
@@ -6419,10 +6418,10 @@ mod tests {
                 matches!(
                     waiting.as_slice(),
                     [
-                        crate::windows::cast::CastBarEdge::CastSound(_),
-                        crate::windows::cast::CastBarEdge::Refused { .. },
-                        crate::windows::cast::CastBarEdge::RefusalFinish(finish),
-                        crate::windows::cast::CastBarEdge::SendTail(_)
+                        crate::frames::cast::CastBarEdge::CastSound(_),
+                        crate::frames::cast::CastBarEdge::Refused { .. },
+                        crate::frames::cast::CastBarEdge::RefusalFinish(finish),
+                        crate::frames::cast::CastBarEdge::SendTail(_)
                     ] if finish.gate && finish.unit == Some(PET)
                 ),
                 "{name}: {waiting:?}"
@@ -6436,10 +6435,10 @@ mod tests {
                 matches!(
                     waiting.as_slice(),
                     [
-                        crate::windows::cast::CastBarEdge::CastSound(_),
-                        crate::windows::cast::CastBarEdge::Refused { .. },
-                        crate::windows::cast::CastBarEdge::RefusalFinish(finish),
-                        crate::windows::cast::CastBarEdge::SendTail(_)
+                        crate::frames::cast::CastBarEdge::CastSound(_),
+                        crate::frames::cast::CastBarEdge::Refused { .. },
+                        crate::frames::cast::CastBarEdge::RefusalFinish(finish),
+                        crate::frames::cast::CastBarEdge::SendTail(_)
                     ] if !finish.gate
                 ),
                 "{name}: {waiting:?}"
@@ -6485,7 +6484,7 @@ mod tests {
                 ladder.send_pet(SHOUT, &ctx, PET);
             })
             .expect("the ladder runs as a one-shot system");
-        crate::windows::cast::PressEdges::run_tails(&mut world);
+        crate::frames::cast::PressEdges::run_tails(&mut world);
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
             matches!(sent.first(), Some(ClientCommand::PetCastSpell { spell_id, .. }) if *spell_id == SHOUT),
@@ -6534,9 +6533,9 @@ mod tests {
             .collect(),
         );
         world.insert_resource(spells);
-        world.init_resource::<crate::windows::pet::PetBar>();
+        world.init_resource::<crate::frames::pet::PetBar>();
         world.resource_mut::<AutoRepeatActive>().0 = Some(SHOOT);
-        world.init_resource::<crate::windows::cast::UnitCasts>();
+        world.init_resource::<crate::frames::cast::UnitCasts>();
         world.init_resource::<crate::ui_host::script::UiClock>();
         world.init_resource::<crate::units::names::NameCache>();
         world.init_resource::<crate::ui_host::script::live::UiEvents>();
@@ -6641,7 +6640,7 @@ mod tests {
             })
             .expect("the ladder runs as a one-shot system");
         assert!(world.resource::<crate::spell::SpellTargeting>().active());
-        crate::windows::cast::PressEdges::run_tails(&mut world);
+        crate::frames::cast::PressEdges::run_tails(&mut world);
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
             !sent
@@ -6698,7 +6697,7 @@ mod tests {
         world.insert_resource(spells);
         send_at_go(&mut world, COMBAT, GO);
         assert_eq!(
-            crate::windows::action::take_refusals(&mut world),
+            crate::frames::action::take_refusals(&mut world),
             vec![CastFail::local(COMBAT, shared(0x6e))],
             "the bound GameObject counts as a null target"
         );
@@ -6738,7 +6737,7 @@ mod tests {
                 })
                 .expect("the commit runs as a one-shot system");
             assert_eq!(
-                crate::windows::action::take_refusals(&mut world),
+                crate::frames::action::take_refusals(&mut world),
                 vec![CastFail::local(spell, reason)],
                 "{bound:?}"
             );
@@ -6797,15 +6796,15 @@ mod tests {
             "unset at SENT"
         );
         let edges = world
-            .resource::<crate::windows::cast::PressEdges>()
+            .resource::<crate::frames::cast::PressEdges>()
             .waiting()
             .to_vec();
         assert!(
             matches!(
                 edges.as_slice(),
                 [
-                    crate::windows::cast::CastBarEdge::CastSound(_),
-                    crate::windows::cast::CastBarEdge::Sent { .. },
+                    crate::frames::cast::CastBarEdge::CastSound(_),
+                    crate::frames::cast::CastBarEdge::Sent { .. },
                     ..
                 ]
             ),
@@ -6814,11 +6813,11 @@ mod tests {
         assert!(
             !edges.iter().any(|e| matches!(
                 e,
-                crate::windows::cast::CastBarEdge::Signal("START_AUTOREPEAT_SPELL")
+                crate::frames::cast::CastBarEdge::Signal("START_AUTOREPEAT_SPELL")
             )),
             "{edges:?}"
         );
-        crate::windows::cast::PressEdges::run_tails(&mut world);
+        crate::frames::cast::PressEdges::run_tails(&mut world);
         assert_eq!(world.resource::<AutoRepeatActive>().0, Some(AUTO_SHOT));
         let raised = world
             .resource::<crate::ui_host::script::live::UiEvents>()
@@ -6826,7 +6825,7 @@ mod tests {
         assert!(
             raised.iter().any(|e| matches!(
                 e,
-                crate::windows::cast::CastBarEdge::Signal("START_AUTOREPEAT_SPELL")
+                crate::frames::cast::CastBarEdge::Signal("START_AUTOREPEAT_SPELL")
             )),
             "{raised:?}"
         );
@@ -6978,13 +6977,13 @@ mod tests {
             })
             .expect("the ladder runs as a one-shot system");
         let edges = world
-            .resource::<crate::windows::cast::PressEdges>()
+            .resource::<crate::frames::cast::PressEdges>()
             .waiting()
             .to_vec();
         assert!(
             matches!(
                 edges.first(),
-                Some(crate::windows::cast::CastBarEdge::Sent {
+                Some(crate::frames::cast::CastBarEdge::Sent {
                     spell_id: HEARTHSTONE,
                     ..
                 })
@@ -7010,7 +7009,7 @@ mod tests {
         assert_eq!(uses(&rx), 1, "the re-click goes out");
         send(&mut world, MOUNT, HEARTH_COMMIT);
         assert_eq!(uses(&rx), 1, "a different spell goes out");
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
     }
 
     /// The not-ready rung forks: an item refuses 0x28 "Item is not ready yet." (`609549`), a spell
@@ -7035,19 +7034,19 @@ mod tests {
         send(&mut world, HEARTHSTONE, HEARTH_COMMIT);
         assert!(rx.try_recv().is_err(), "an item on cooldown never sends");
         assert_eq!(
-            crate::windows::action::take_refusals(&mut world),
+            crate::frames::action::take_refusals(&mut world),
             vec![CastFail::local(HEARTHSTONE, 0x28)]
         );
 
         // The record is keyed (use-spell, entry); a spell press queries (spell, 0) and passes.
-        crate::windows::action::take_refusals(&mut world);
+        crate::frames::action::take_refusals(&mut world);
         world.insert_resource(crate::spell::PendingCast::default());
         send(&mut world, HEARTHSTONE, CastCommit::Spell);
         assert!(
             matches!(rx.try_recv(), Ok(ClientCommand::CastSpell { .. })),
             "the item-keyed record never not-readies a bare spell press"
         );
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
     }
 
     /// The cast send: two opcodes, one targets block; a key's lock rides it as
@@ -7121,7 +7120,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(displays);
         world.insert_resource(spells);
         // 100 mana (field 23 = UNIT_FIELD_POWER1). Leaked: the one-shot closure must be 'static.
@@ -7146,11 +7145,11 @@ mod tests {
             .expect("one-shot");
         assert!(rx.try_recv().is_err(), "an unaffordable press never sends");
         assert_eq!(
-            crate::windows::action::take_refusals(&mut world),
+            crate::frames::action::take_refusals(&mut world),
             vec![CastFail::local(HEARTHSTONE, 0x4d)]
         );
 
-        crate::windows::action::take_refusals(&mut world);
+        crate::frames::action::take_refusals(&mut world);
         let base = ctx();
         let with_store = cast_target::CastContext {
             rel: cast_target::TargetRelations {
@@ -7168,7 +7167,7 @@ mod tests {
             matches!(rx.try_recv(), Ok(ClientCommand::UseItem { .. })),
             "an item press is never power-gated"
         );
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
     }
 
     /// The power gate (`0x8017e0`) reads the totem call's summed bar cost (`0x8012f0`), and a press short of it is refused 0x4d.
@@ -7194,7 +7193,7 @@ mod tests {
                 },
             )
         };
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = SpellCatalog::from_displays(
             [
                 (
@@ -7216,7 +7215,7 @@ mod tests {
             .collect(),
         );
         world.insert_resource(spells);
-        let mut actions = crate::windows::action::ActionSlots::default();
+        let mut actions = crate::frames::action::ActionSlots::default();
         for (slot, id) in [(132u8, A), (133, B)] {
             actions.buttons.insert(
                 slot,
@@ -7228,7 +7227,7 @@ mod tests {
             );
         }
         world.insert_resource(actions);
-        world.init_resource::<crate::windows::macros::MacroBoundSpells>();
+        world.init_resource::<crate::frames::macros::MacroBoundSpells>();
         let store: &'static ObjectStore =
             Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
@@ -7252,14 +7251,14 @@ mod tests {
             let sent = rx
                 .try_iter()
                 .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
-            (sent, crate::windows::action::take_refusals(world))
+            (sent, crate::frames::action::take_refusals(world))
         };
         let (sent, refuses) = press(&mut world, &rx);
         assert!(sent, "60 mana pays the 60-mana call with 65");
         assert!(refuses.is_empty(), "{refuses:?}");
         world.insert_resource(crate::spell::PendingCast::default());
         world
-            .resource_mut::<crate::windows::action::ActionSlots>()
+            .resource_mut::<crate::frames::action::ActionSlots>()
             .buttons
             .insert(
                 133,
@@ -7288,7 +7287,7 @@ mod tests {
         use benilla_session::net::{Embodied, ObjectStore};
         const GROUND: u32 = 10;
         let (mut world, rx) = world();
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [
                 (
@@ -7346,7 +7345,7 @@ mod tests {
                 ladder.send(GROUND, &ctx, CastCommit::Spell);
             })
             .expect("one-shot");
-        crate::windows::cast::PressEdges::run_tails(&mut world);
+        crate::frames::cast::PressEdges::run_tails(&mut world);
         assert!(world.resource::<crate::spell::SpellTargeting>().active());
         assert!(rx.try_recv().is_err(), "the cursor going up sends nothing");
 
@@ -7371,14 +7370,14 @@ mod tests {
                 );
             })
             .expect("one-shot");
-        crate::windows::cast::PressEdges::run_tails(&mut world);
+        crate::frames::cast::PressEdges::run_tails(&mut world);
         apply_refusals(&mut world);
         assert!(
             !world.resource::<crate::spell::SpellTargeting>().active(),
             "sent or refused, the click ends the cursor"
         );
         let sent: Vec<ClientCommand> = rx.try_iter().collect();
-        let refused = crate::windows::action::take_refusals(&mut world);
+        let refused = crate::frames::action::take_refusals(&mut world);
         assert_eq!(
             world.resource::<crate::spell::PendingCast>().in_flight(),
             refused.is_empty(),
@@ -7628,7 +7627,7 @@ mod tests {
     ) -> Option<&'static str> {
         const SPELL: u32 = 7418;
         let (mut world, rx) = world();
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog =
             benilla_formats::SpellCatalog::from_displays([(SPELL, def)].into_iter().collect());
         world.insert_resource(spells);
@@ -7672,10 +7671,10 @@ mod tests {
                 ladder.commit_targeted(SPELL, commit, bound);
             })
             .expect("one-shot");
-        crate::windows::cast::PressEdges::run_tails(&mut world);
+        crate::frames::cast::PressEdges::run_tails(&mut world);
         apply_refusals(&mut world);
         let sent: Vec<ClientCommand> = rx.try_iter().collect();
-        let refused = crate::windows::action::take_refusals(&mut world);
+        let refused = crate::frames::action::take_refusals(&mut world);
         assert_eq!(sent.len() + refused.len(), 1, "{sent:?} {refused:?}");
         assert!(!world.resource::<crate::spell::SpellTargeting>().active());
         refused.first().map(|fail| {
@@ -7769,9 +7768,9 @@ mod tests {
         );
     }
 
-    /// The press's own bind, the main-hand imbue, runs the same tests (`0x80ae84`).
+    /// The press's own bind, the equipped-item imbue, runs the same tests (`0x80ae84`).
     #[test]
-    fn a_main_hand_imbue_is_refused_on_a_low_weapon() {
+    fn an_equipped_item_imbue_is_refused_on_a_low_weapon() {
         const IMBUE: u32 = 8017;
         for (item_level, refusal) in [(1, LOW), (10, None)] {
             let (mut world, rx) = world();
@@ -7780,7 +7779,7 @@ mod tests {
                 attributes: 0x0005_0200,
                 ..enchant(54, 10, 0)
             };
-            let mut spells = crate::windows::action::Spells::empty_for_tests();
+            let mut spells = crate::frames::action::Spells::empty_for_tests();
             spells.catalog =
                 benilla_formats::SpellCatalog::from_displays([(IMBUE, def)].into_iter().collect());
             world.insert_resource(spells);
@@ -7798,19 +7797,32 @@ mod tests {
             world
                 .resource_mut::<Items>()
                 .insert_template(ENCHANTED_ENTRY, Some(t));
+            let slot = benilla_protocol::field::player_inv_slot_field(15);
+            let me: &'static benilla_session::net::ObjectStore = Box::leak(Box::new(
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    (slot, ENCHANTED_ITEM as u32),
+                    (slot + 1, (ENCHANTED_ITEM >> 32) as u32),
+                ])),
+            ));
             world
                 .run_system_once(move |mut ladder: CastLadder| {
+                    let base = ctx();
                     let ctx = cast_target::CastContext {
-                        main_hand_item: Some(ENCHANTED_ITEM),
-                        ..ctx()
+                        rel: cast_target::TargetRelations {
+                            self_store: Some(me),
+                            ..base.rel
+                        },
+                        ..base
                     };
                     ladder.send(IMBUE, &ctx, CastCommit::Spell);
                 })
                 .expect("one-shot");
-            crate::windows::cast::PressEdges::run_tails(&mut world);
+            crate::frames::cast::PressEdges::run_tails(&mut world);
             apply_refusals(&mut world);
             let sent: Vec<ClientCommand> = rx.try_iter().collect();
-            let refused = crate::windows::action::take_refusals(&mut world);
+            let refused = crate::frames::action::take_refusals(&mut world);
             let keys: Vec<_> = refused
                 .iter()
                 .map(|f| {
@@ -7856,7 +7868,7 @@ mod tests {
             ])),
             ..Spells::empty_for_tests()
         });
-        world.insert_resource(crate::windows::action::PlayerActions {
+        world.insert_resource(crate::frames::action::PlayerActions {
             spells: [RENEW_2, RENEW_3].into(),
             ..Default::default()
         });
@@ -8076,7 +8088,7 @@ mod tests {
             let sent = rx
                 .try_iter()
                 .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
-            (sent, crate::windows::action::take_refusals(&mut world))
+            (sent, crate::frames::action::take_refusals(&mut world))
         };
         let refused = |spell| {
             let reason = benilla_protocol::messages::wotlk_cast_fail_shared(0x56);
@@ -8111,7 +8123,7 @@ mod tests {
             benilla_protocol::field::FIELD_UNIT_HEALTH,
             100,
         )]))));
-        let mut spells = crate::windows::action::Spells::empty_for_tests();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [(
                 ITEM_SPELL,
@@ -8178,14 +8190,14 @@ mod tests {
             ),
             "the flagged item's cast goes out"
         );
-        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
+        assert!(crate::frames::action::take_refusals(&mut world).is_empty());
         world
             .resource_mut::<crate::items::Items>()
             .insert_template(ITEM_ENTRY, Some(template(0)));
         cast(&mut world);
         assert!(rx.try_recv().is_err(), "the unflagged cast sends nothing");
         assert_eq!(
-            crate::windows::action::take_refusals(&mut world),
+            crate::frames::action::take_refusals(&mut world),
             vec![CastFail::local(ITEM_SPELL, 0x5c)]
         );
     }
@@ -8241,7 +8253,7 @@ mod tests {
         );
         world.insert_resource(spells);
         if let Some(cat) = sub_classes {
-            world.insert_resource(crate::windows::items::ItemSubClasses(cat));
+            world.insert_resource(crate::frames::items::ItemSubClasses(cat));
         }
         let slot_ranged = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
         let mut pairs = vec![(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 100)];
@@ -8322,7 +8334,7 @@ mod tests {
             })
             .expect("the ladder runs as a one-shot system");
         (
-            crate::windows::action::take_refusals(&mut world),
+            crate::frames::action::take_refusals(&mut world),
             rx.try_iter().collect(),
         )
     }
@@ -8575,7 +8587,7 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             (
-                crate::windows::action::take_refusals(&mut world),
+                crate::frames::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -8818,7 +8830,7 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             (
-                crate::windows::action::take_refusals(&mut world),
+                crate::frames::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -8881,7 +8893,7 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             (
-                crate::windows::action::take_refusals(&mut world),
+                crate::frames::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -8940,7 +8952,7 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             (
-                crate::windows::action::take_refusals(&mut world),
+                crate::frames::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -9003,7 +9015,7 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             (
-                crate::windows::action::take_refusals(&mut world),
+                crate::frames::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -9085,7 +9097,7 @@ mod tests {
                 })
                 .expect("the commit runs as a one-shot system");
             (
-                crate::windows::action::take_refusals(&mut world),
+                crate::frames::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -9145,7 +9157,7 @@ mod tests {
                 })
                 .expect("the commit runs as a one-shot system");
             (
-                crate::windows::action::take_refusals(&mut world),
+                crate::frames::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -9263,7 +9275,7 @@ mod tests {
                         }
                     })
                     .expect("the cast runs as a one-shot system");
-                let refusals = crate::windows::action::take_refusals(&mut world);
+                let refusals = crate::frames::action::take_refusals(&mut world);
                 let casts = rx
                     .try_iter()
                     .filter(|c| matches!(c, ClientCommand::PetCastSpell { .. }))
@@ -9313,7 +9325,7 @@ mod tests {
             })
             .expect("the commit runs as a one-shot system");
         assert_eq!(
-            crate::windows::action::take_refusals(&mut world),
+            crate::frames::action::take_refusals(&mut world),
             vec![CastFail::local(SPELL, 0x2e)]
         );
         let sent: Vec<_> = rx.try_iter().collect();
@@ -9393,11 +9405,11 @@ mod tests {
                 ladder.commit_targeted(SPELL, CastCommit::Spell, TargetedBind::Unit(0x99));
             })
             .expect("the commit runs as a one-shot system");
-        let reasons: Vec<u8> = crate::windows::action::take_refusals(&mut world)
+        let reasons: Vec<u8> = crate::frames::action::take_refusals(&mut world)
             .iter()
             .map(|r| r.reason)
             .collect();
-        crate::windows::cast::PressEdges::run_tails(&mut world);
+        crate::frames::cast::PressEdges::run_tails(&mut world);
         assert_eq!(reasons, [0x2e]);
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
@@ -9537,7 +9549,7 @@ mod tests {
                 ladder.send(SPELL, &c, CastCommit::Spell);
             })
             .expect("the ladder runs as a one-shot system");
-        let refused = crate::windows::action::take_refusals(&mut world);
+        let refused = crate::frames::action::take_refusals(&mut world);
         let sent = rx
             .try_iter()
             .filter(|c| matches!(c, ClientCommand::CastSpell { .. }))
@@ -9722,8 +9734,8 @@ mod tests {
                 ladder.send(SPELL, &c, CastCommit::Spell);
             })
             .expect("the ladder runs as a one-shot system");
-        let refused = crate::windows::action::take_refusals(&mut world);
-        crate::windows::cast::PressEdges::run_tails(&mut world);
+        let refused = crate::frames::action::take_refusals(&mut world);
+        crate::frames::cast::PressEdges::run_tails(&mut world);
         (
             refused.iter().map(|r| r.reason).collect(),
             rx.try_iter().collect(),
@@ -9887,14 +9899,14 @@ mod tests {
         if t.weapon.is_some() {
             lines.push((WEAPON_SKILL, WEAPON_LINE));
         }
-        world.insert_resource(crate::windows::spellbook::SkillLines {
+        world.insert_resource(crate::frames::spellbook::SkillLines {
             catalog: std::sync::Arc::new(benilla_formats::SkillLineCatalog::from_spell_lines(
                 lines,
             )),
         });
-        world.init_resource::<crate::windows::pet::PetBar>();
+        world.init_resource::<crate::frames::pet::PetBar>();
         world
-            .resource_mut::<crate::windows::pet::PetBar>()
+            .resource_mut::<crate::frames::pet::PetBar>()
             .spells
             .pet_guid = PET;
         world.insert_resource(cast_target::AutoDismount {
@@ -10053,11 +10065,11 @@ mod tests {
                 }
             })
             .expect("the ladder runs as a one-shot system");
-        let reasons: Vec<u8> = crate::windows::action::take_refusals(&mut world)
+        let reasons: Vec<u8> = crate::frames::action::take_refusals(&mut world)
             .iter()
             .map(|r| r.reason)
             .collect();
-        crate::windows::cast::PressEdges::run_tails(&mut world);
+        crate::frames::cast::PressEdges::run_tails(&mut world);
         let sent = rx
             .try_iter()
             .filter(|c| {
@@ -10345,6 +10357,601 @@ mod tests {
         );
     }
 
+    /// One equipped item for the `Attributes & 0x200` press tests.
+    #[derive(Clone, Copy)]
+    struct PressHand {
+        guid: u64,
+        entry: u32,
+        class: u8,
+        subclass: u8,
+        enchant: u32,
+        duration: u32,
+        template_flags: u32,
+        flags: u32,
+        owner: u64,
+        created: u32,
+        streamed: bool,
+    }
+
+    impl PressHand {
+        fn weapon(guid: u64, entry: u32) -> Self {
+            Self {
+                guid,
+                entry,
+                class: 2,
+                subclass: 0,
+                enchant: 0,
+                duration: 0,
+                template_flags: 0,
+                flags: 0,
+                owner: PRESS_ME,
+                created: 0,
+                streamed: true,
+            }
+        }
+        fn with_enchant(mut self, id: u32, duration: u32) -> Self {
+            self.enchant = id;
+            self.duration = duration;
+            self
+        }
+        fn with_class(mut self, class: u8, subclass: u8) -> Self {
+            self.class = class;
+            self.subclass = subclass;
+            self
+        }
+        fn tradeable(mut self) -> Self {
+            self.flags = 0x101;
+            self
+        }
+        fn with_flags(mut self, flags: u32) -> Self {
+            self.flags = flags;
+            self
+        }
+        fn with_owner(mut self, owner: u64) -> Self {
+            self.owner = owner;
+            self
+        }
+        fn with_created(mut self, created: u32) -> Self {
+            self.created = created;
+            self
+        }
+        fn unstreamed(mut self) -> Self {
+            self.streamed = false;
+            self
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum PressKind {
+        Spell,
+        ItemUse,
+    }
+
+    struct PressOutcome {
+        sent: Vec<ClientCommand>,
+        refusals: Vec<CastFail>,
+        parked: Option<(u32, u64)>,
+    }
+
+    const PRESS_SPELL: u32 = 8017;
+    const PRESS_ME: u64 = 7;
+    const TEMP_ENCHANT: u32 = benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY;
+
+    /// One press of `def` with the player wearing `main` and `off`: what went out, the refusals and the parked trade confirm.
+    fn press_imbue(
+        def: benilla_formats::SpellDisplay,
+        main: Option<PressHand>,
+        off: Option<PressHand>,
+        kind: PressKind,
+    ) -> PressOutcome {
+        press_imbue_at(def, main, off, kind, None)
+    }
+
+    /// [`press_imbue`] with the played clock set, for the two-hour trade-window test.
+    fn press_imbue_at(
+        def: benilla_formats::SpellDisplay,
+        main: Option<PressHand>,
+        off: Option<PressHand>,
+        kind: PressKind,
+        played: Option<u32>,
+    ) -> PressOutcome {
+        use benilla_protocol::field as f;
+        let (mut world, rx) = world();
+        let mut spells = crate::frames::action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(PRESS_SPELL, def)].into_iter().collect(),
+        );
+        world.insert_resource(spells);
+        world.init_resource::<crate::frames::socket::SpellEnchantConfirm>();
+        // Enchant 99 binds the item; the other ids the tests use name no row.
+        world.insert_resource(crate::items::Enchants(
+            benilla_formats::EnchantCatalog::from_rows(
+                std::collections::HashMap::new(),
+                std::collections::HashMap::new(),
+                std::collections::HashMap::from([(99u32, 1u32)]),
+            ),
+            Default::default(),
+        ));
+        let mut item_dbc = std::collections::HashMap::new();
+        let mut pairs = vec![
+            (f::FIELD_OBJECT_TYPE, 0x19),
+            (f::FIELD_UNIT_HEALTH, 100),
+            (f::FIELD_UNIT_MAXHEALTH, 100),
+        ];
+        let mut put = |world: &mut World, slot: u8, hand: Option<PressHand>| {
+            let Some(hand) = hand else { return };
+            let slot_field = f::player_inv_slot_field(slot);
+            pairs.push((slot_field, hand.guid as u32));
+            pairs.push((slot_field + 1, (hand.guid >> 32) as u32));
+            item_dbc.insert(
+                hand.entry,
+                benilla_formats::ItemDbcRow {
+                    class: hand.class,
+                    subclass: hand.subclass,
+                    ..Default::default()
+                },
+            );
+            let mut template = crate::items::test_template("Press weapon");
+            template.flags = hand.template_flags;
+            world
+                .resource_mut::<Items>()
+                .insert_template(hand.entry, Some(template));
+            if !hand.streamed {
+                return;
+            }
+            let enchant_id = f::item_enchant_field(1).expect("enchant slot 1");
+            let mut fields = vec![
+                (f::FIELD_OBJECT_TYPE, 0x3),
+                (f::FIELD_OBJECT_ENTRY, hand.entry),
+                (f::FIELD_ITEM_FLAGS, hand.flags),
+            ];
+            if hand.enchant != 0 {
+                fields.push((enchant_id, hand.enchant));
+            }
+            if hand.duration != 0 {
+                fields.push((enchant_id + 1, hand.duration));
+            }
+            if hand.created != 0 {
+                fields.push((f::FIELD_ITEM_CREATE_PLAYED_TIME, hand.created));
+            }
+            fields.push((f::FIELD_ITEM_OWNER, hand.owner as u32));
+            fields.push((f::FIELD_ITEM_OWNER + 1, (hand.owner >> 32) as u32));
+            crate::items::test_spawn_item(
+                world,
+                hand.guid,
+                benilla_protocol::ObjectFields::from_pairs(&fields),
+                false,
+            );
+        };
+        put(&mut world, 15, main);
+        put(&mut world, 16, off);
+        if let Some(played) = played {
+            world.insert_resource(benilla_session::net::PlayedClock(Some((
+                played,
+                Instant::now(),
+            ))));
+        }
+        let me: &'static benilla_session::net::ObjectStore = Box::leak(Box::new(
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs)),
+        ));
+        let mut displays = crate::units::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+        );
+        displays.item_dbc = item_dbc;
+        world.insert_resource(displays);
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                let base = ctx();
+                let ctx = cast_target::CastContext {
+                    self_guid: Some(PRESS_ME),
+                    rel: cast_target::TargetRelations {
+                        self_store: Some(me),
+                        ..base.rel
+                    },
+                    ..base
+                };
+                match kind {
+                    PressKind::Spell => ladder.send_spell(PRESS_SPELL, &ctx, None),
+                    PressKind::ItemUse => ladder.send(
+                        PRESS_SPELL,
+                        &ctx,
+                        CastCommit::Item {
+                            bag_index: 0,
+                            slot: 0,
+                            entry: 0x9000,
+                            item_guid: 0x9001,
+                            on_object: None,
+                        },
+                    ),
+                }
+            })
+            .expect("the ladder runs as a one-shot system");
+        crate::frames::cast::PressEdges::run_tails(&mut world);
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        let refusals = crate::frames::action::take_refusals(&mut world);
+        let parked = world
+            .resource::<crate::frames::socket::SpellEnchantConfirm>()
+            .parked;
+        PressOutcome {
+            sent,
+            refusals,
+            parked,
+        }
+    }
+
+    /// The item guid a press sent: `CastSpellItem` or `UseItem`'s `Item` target.
+    fn sent_item_guid(outcome: &PressOutcome) -> Option<u64> {
+        outcome.sent.iter().find_map(|c| match c {
+            ClientCommand::CastSpellItem { item_guid, .. } => Some(*item_guid),
+            ClientCommand::UseItem {
+                target: benilla_protocol::messages::UseItemTarget::Item(guid),
+                ..
+            } => Some(*guid),
+            _ => None,
+        })
+    }
+
+    fn imbue_def(
+        targets: u32,
+        effects: [u32; 3],
+        misc: [i32; 3],
+        class: i32,
+        mask: u32,
+    ) -> benilla_formats::SpellDisplay {
+        benilla_formats::SpellDisplay {
+            targets,
+            attributes: 0x0005_0200,
+            effects,
+            effect_misc_value: misc,
+            equipped_item_class: class,
+            equipped_item_subclass_mask: mask,
+            ..Default::default()
+        }
+    }
+
+    /// One `Targets 0x10` imbue row with effect 54 in slot 0 and misc 5.
+    fn imbue_5() -> benilla_formats::SpellDisplay {
+        imbue_def(0x10, [TEMP_ENCHANT, 0, 0], [5, 0, 0], 2, 0)
+    }
+
+    /// The pick on the press path: bare hands, one enchanted, the matching enchant and its duration, the slot-15 fallback (`0x80c990`-`0x80cadc`).
+    #[test]
+    fn an_imbue_picks_the_hand_12340_picks_on_the_press() {
+        let main = PressHand::weapon(0x4000_0000_0000_0a01, 0x1000);
+        let off = PressHand::weapon(0x4000_0000_0000_0a02, 0x1001);
+        let run = |main, off| press_imbue(imbue_5(), main, off, PressKind::Spell);
+        let guid_of = |outcome: &PressOutcome| {
+            assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+            sent_item_guid(outcome)
+        };
+        assert_eq!(
+            guid_of(&run(Some(main), Some(off))),
+            Some(main.guid),
+            "both enchant slots bare: main"
+        );
+        assert_eq!(
+            guid_of(&run(Some(main.with_enchant(7, 10)), Some(off))),
+            Some(off.guid),
+            "main enchanted, off bare: off"
+        );
+        for (main_dur, off_dur, want) in [
+            (20u32, 10u32, off.guid),
+            (10, 10, main.guid),
+            (10, 20, main.guid),
+            (u32::MAX, 0, main.guid),
+        ] {
+            assert_eq!(
+                guid_of(&run(
+                    Some(main.with_enchant(5, main_dur)),
+                    Some(off.with_enchant(5, off_dur))
+                )),
+                Some(want),
+                "this enchant on both, durations main {main_dur}, off {off_dur}"
+            );
+        }
+        assert_eq!(
+            guid_of(&run(
+                Some(main.with_enchant(5, 10)),
+                Some(off.with_enchant(7, 10))
+            )),
+            Some(main.guid),
+            "this enchant on main alone: main"
+        );
+        assert_eq!(
+            guid_of(&run(
+                Some(main.with_enchant(7, 10)),
+                Some(off.with_enchant(5, 10))
+            )),
+            Some(off.guid),
+            "this enchant on off alone: off"
+        );
+        let both_other = run(
+            Some(main.with_enchant(7, 10)),
+            Some(off.with_enchant(8, 10)),
+        );
+        assert!(both_other.parked.is_none());
+        assert_eq!(
+            guid_of(&both_other),
+            Some(main.guid),
+            "both with another enchant: slot 15 by the fallback"
+        );
+    }
+
+    /// The pick's class and subclass mask, empty hands, the effect order and the mask-0 exemption (`0x80c9c3`-`0x80ca12`, `0x80ca97`).
+    #[test]
+    fn an_imbue_filters_hands_and_walks_each_effect_54() {
+        let main = PressHand::weapon(0x4000_0000_0000_0b01, 0x1100);
+        let off = PressHand::weapon(0x4000_0000_0000_0b02, 0x1101);
+        let weapon_mask = 1u32 << 0;
+        let def = || imbue_def(0x10, [TEMP_ENCHANT, 0, 0], [5, 0, 0], 2, weapon_mask);
+        // The main is enchanted, so an off hand the mask keeps bare would win the pick.
+        for (class, subclass) in [(4u8, 6u8), (4, 0), (2, 15)] {
+            let mismatched =
+                PressHand::weapon(0x4000_0000_0000_0b03, 0x1102).with_class(class, subclass);
+            let outcome = press_imbue(
+                def(),
+                Some(main.with_enchant(5, 10)),
+                Some(mismatched),
+                PressKind::Spell,
+            );
+            assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+            assert_eq!(
+                sent_item_guid(&outcome),
+                Some(main.guid),
+                "an off hand the mask drops (class {class}, subclass {subclass}) leaves the enchanted main"
+            );
+        }
+        let outcome = press_imbue(def(), None, Some(off), PressKind::Spell);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(off.guid),
+            "a fitting off hand with an empty main is picked"
+        );
+        let outcome = press_imbue(def(), None, None, PressKind::Spell);
+        assert!(sent_item_guid(&outcome).is_none(), "{:?}", outcome.sent);
+        assert_eq!(
+            outcome.refusals,
+            vec![CastFail::local(
+                PRESS_SPELL,
+                cast_target::ERR_MAINHAND_EMPTY
+            )],
+            "both hands empty: the weapon-hand-empty refusal"
+        );
+        // Mask 0 drops neither hand, whatever the class: a class-4 main stays the main.
+        let mask_zero = imbue_def(0x10, [TEMP_ENCHANT, 0, 0], [5, 0, 0], 2, 0);
+        let armour = PressHand::weapon(0x4000_0000_0000_0b04, 0x1103).with_class(4, 6);
+        let outcome = press_imbue(mask_zero, Some(armour), Some(off), PressKind::Spell);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(armour.guid),
+            "mask 0 keeps a class-mismatched hand"
+        );
+        // Effect 54 in slot 1 reads slot 1's misc value; slot 0 is no effect 54, though its misc value would match the main hand.
+        let second = imbue_def(0x10, [1, TEMP_ENCHANT, 0], [7, 5, 0], 2, 0);
+        let outcome = press_imbue(
+            second,
+            Some(main.with_enchant(7, 10)),
+            Some(off.with_enchant(5, 10)),
+            PressKind::Spell,
+        );
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(off.guid),
+            "effect 54 in the second slot uses that slot's misc value"
+        );
+        // Two 54 slots: the first matches neither hand; the second matches off.
+        let two = imbue_def(0x10, [TEMP_ENCHANT, TEMP_ENCHANT, 0], [99, 5, 0], 2, 0);
+        let outcome = press_imbue(
+            two,
+            Some(main.with_enchant(7, 10)),
+            Some(off.with_enchant(5, 10)),
+            PressKind::Spell,
+        );
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(off.guid),
+            "two effect-54 slots: only the second matches"
+        );
+    }
+
+    /// A lure from a bag picks the fishing pole; over a sword the slot-15 fallback sends it (`0x80c9d3`-`0x80ca10`, `0x80cae2`-`0x80cb40`).
+    #[test]
+    fn a_lure_from_the_bag_picks_the_pole_and_falls_back_to_the_sword() {
+        let lure = || imbue_def(0x10, [TEMP_ENCHANT, 0, 0], [5, 0, 0], 2, 1 << 20);
+        let pole = PressHand::weapon(0x4000_0000_0000_0c01, 0x1200).with_class(2, 20);
+        let sword = PressHand::weapon(0x4000_0000_0000_0c02, 0x1201).with_class(2, 0);
+        let outcome = press_imbue(lure(), Some(pole), None, PressKind::ItemUse);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(pole.guid),
+            "a lure with a fishing pole lands on the pole"
+        );
+        assert!(matches!(
+            outcome.sent.as_slice(),
+            [ClientCommand::UseItem { .. }]
+        ));
+        // The mask drops the sword in the main hand, so the pole in slot 16 is picked.
+        let outcome = press_imbue(lure(), Some(sword), Some(pole), PressKind::ItemUse);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(pole.guid),
+            "a lure with a sword main and a fishing pole off picks the pole"
+        );
+        assert!(matches!(
+            outcome.sent.as_slice(),
+            [ClientCommand::UseItem { .. }]
+        ));
+        let outcome = press_imbue(lure(), Some(sword), None, PressKind::ItemUse);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(sword.guid),
+            "a lure with a sword sends the sword by the slot-15 fallback"
+        );
+        assert!(matches!(
+            outcome.sent.as_slice(),
+            [ClientCommand::UseItem { .. }]
+        ));
+        // With no effect 54 the spell takes the fallback, so the tradeable sword is not asked about.
+        let no_54 = imbue_def(0x10, [6, 0, 0], [0, 0, 0], 2, 0);
+        let outcome = press_imbue(no_54, Some(sword.tradeable()), None, PressKind::Spell);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            outcome.parked, None,
+            "no effect 54: the fallback asks nothing"
+        );
+        assert_eq!(sent_item_guid(&outcome), Some(sword.guid));
+    }
+
+    /// The `0x80ca9f` trade popup is asked of a picked hand only, never of the slot-15 fallback.
+    #[test]
+    fn the_trade_popup_is_asked_of_a_picked_hand_only() {
+        let main = PressHand::weapon(0x4000_0000_0000_0d01, 0x1300).tradeable();
+        let off = PressHand::weapon(0x4000_0000_0000_0d02, 0x1301);
+        let outcome = press_imbue(imbue_5(), Some(main), None, PressKind::Spell);
+        assert!(outcome.sent.is_empty(), "{:?}", outcome.sent);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            outcome.parked,
+            Some((PRESS_SPELL, main.guid)),
+            "a picked bound-tradeable item parks the cast and asks"
+        );
+        // Both hands enchanted with another id: the fallback is slot 15, and it asks nothing.
+        let outcome = press_imbue(
+            imbue_5(),
+            Some(main.with_enchant(7, 10)),
+            Some(off.with_enchant(8, 10)),
+            PressKind::Spell,
+        );
+        assert_eq!(outcome.parked, None, "the fallback never asks the popup");
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(main.guid),
+            "the fallback sends slot 15's raw guid"
+        );
+    }
+
+    /// The `0x80ca9f` gate: bound (`0x708520`), and not for good (`0x708b40`): flag 0x100, ours, window open.
+    #[test]
+    fn the_trade_popup_reads_bound_from_a_binding_enchant_too() {
+        let binding = PressHand::weapon(0x4000_0000_0000_0d11, 0x1310).with_enchant(99, 10);
+        let outcome = press_imbue(
+            imbue_5(),
+            Some(binding.with_flags(0x100)),
+            None,
+            PressKind::Spell,
+        );
+        assert!(outcome.sent.is_empty(), "{:?}", outcome.sent);
+        assert_eq!(
+            outcome.parked,
+            Some((PRESS_SPELL, binding.guid)),
+            "a binding enchant with flag 0x100 and no bound bit still asks the popup"
+        );
+        let outcome = press_imbue(imbue_5(), Some(binding.tradeable()), None, PressKind::Spell);
+        assert!(outcome.sent.is_empty(), "{:?}", outcome.sent);
+        assert_eq!(
+            outcome.parked,
+            Some((PRESS_SPELL, binding.guid)),
+            "and the bound bit with a binding enchant still asks it"
+        );
+        // Flag 0x100 clear: the item is permanently bound for trade, so no popup.
+        let outcome = press_imbue(
+            imbue_5(),
+            Some(binding.with_flags(0)),
+            None,
+            PressKind::Spell,
+        );
+        assert_eq!(outcome.parked, None, "no 0x100 trade-window flag");
+        assert_eq!(sent_item_guid(&outcome), Some(binding.guid));
+        // Another player's item: permanently bound.
+        let theirs = binding.with_flags(0x100).with_owner(PRESS_ME + 1);
+        let outcome = press_imbue(imbue_5(), Some(theirs), None, PressKind::Spell);
+        assert_eq!(outcome.parked, None, "not ours");
+        assert_eq!(sent_item_guid(&outcome), Some(theirs.guid));
+        // The two-hour window: at exactly 7200 seconds it is shut, one second inside it is open.
+        let shut = binding.with_flags(0x100).with_created(100);
+        let outcome = press_imbue_at(imbue_5(), Some(shut), None, PressKind::Spell, Some(7_300));
+        assert_eq!(outcome.parked, None, "two hours over: permanently bound");
+        assert_eq!(sent_item_guid(&outcome), Some(shut.guid));
+        let open = binding.with_flags(0x100).with_created(101);
+        let outcome = press_imbue_at(imbue_5(), Some(open), None, PressKind::Spell, Some(7_300));
+        assert_eq!(
+            outcome.parked,
+            Some((PRESS_SPELL, open.guid)),
+            "one second inside the window still asks"
+        );
+        // The template's petition flag 0x2000 stops the binding-enchant scan (`0x7073fe`).
+        let mut petition_binding = binding.with_flags(0x100);
+        petition_binding.template_flags = benilla_protocol::messages::ITEM_FLAG_PETITION;
+        let outcome = press_imbue(imbue_5(), Some(petition_binding), None, PressKind::Spell);
+        assert_eq!(
+            outcome.parked, None,
+            "a petition template's enchant does not bind"
+        );
+        assert_eq!(sent_item_guid(&outcome), Some(petition_binding.guid));
+        // A plain enchant (not binding) with flag 0x100 is not bound.
+        let plain = PressHand::weapon(0x4000_0000_0000_0d12, 0x1311).with_enchant(7, 10);
+        let outcome = press_imbue(
+            imbue_5(),
+            Some(plain.with_flags(0x100)),
+            None,
+            PressKind::Spell,
+        );
+        assert_eq!(
+            outcome.parked, None,
+            "neither bound bit nor binding enchant"
+        );
+        assert_eq!(sent_item_guid(&outcome), Some(plain.guid));
+    }
+
+    /// An off-hand guid with no streamed object is no candidate (`0x80c9a9`, `0x80c9b4`).
+    #[test]
+    fn an_unstreamed_off_hand_item_is_no_candidate() {
+        let main = PressHand::weapon(0x4000_0000_0000_0e01, 0x1400);
+        let off = PressHand::weapon(0x4000_0000_0000_0e02, 0x1401)
+            .with_enchant(5, 10)
+            .unstreamed();
+        let outcome = press_imbue(imbue_5(), Some(main), Some(off), PressKind::Spell);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(main.guid),
+            "the unstreamed off hand is ignored, leaving main"
+        );
+        let outcome = press_imbue(imbue_5(), None, Some(off), PressKind::Spell);
+        assert!(sent_item_guid(&outcome).is_none(), "{:?}", outcome.sent);
+        assert_eq!(
+            outcome.refusals,
+            vec![CastFail::local(
+                PRESS_SPELL,
+                cast_target::ERR_MAINHAND_EMPTY
+            )],
+            "no streamed hand and an empty slot 15 refuses"
+        );
+    }
+
+    /// A petition item's readers answer no enchant (`0x518b36`, `0x5e82a5`).
+    #[test]
+    fn a_petition_weapons_enchants_read_zero() {
+        let main = PressHand::weapon(0x4000_0000_0000_0f01, 0x1500).with_enchant(5, 10);
+        let mut petition = PressHand::weapon(0x4000_0000_0000_0f02, 0x1501).with_enchant(5, 10);
+        petition.template_flags = benilla_protocol::messages::ITEM_FLAG_PETITION;
+        let outcome = press_imbue(imbue_5(), Some(main), Some(petition), PressKind::Spell);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(petition.guid),
+            "a petition off hand reads no enchant, so the enchanted main's equal-duration off is bare and picked"
+        );
+    }
+
     // ── The inhibit check's legs (`0x739650`) through the press ──
 
     /// What one press of a leg's spell did.
@@ -10439,15 +11046,15 @@ mod tests {
             )
             .expect("the ladder runs as a one-shot system");
         let lines = world
-            .resource::<crate::windows::cast::PressEdges>()
+            .resource::<crate::frames::cast::PressEdges>()
             .waiting()
             .iter()
             .filter_map(|e| match e {
-                crate::windows::cast::CastBarEdge::Line(line) => Some(line.clone()),
+                crate::frames::cast::CastBarEdge::Line(line) => Some(line.clone()),
                 _ => None,
             })
             .collect();
-        let reasons = crate::windows::action::take_refusals(&mut world)
+        let reasons = crate::frames::action::take_refusals(&mut world)
             .into_iter()
             .map(|f| f.reason)
             .collect();
@@ -10485,7 +11092,7 @@ mod tests {
 
     fn knows(ids: &'static [u32]) -> impl FnOnce(&mut World, Entity) {
         move |world, _| {
-            world.insert_resource(crate::windows::action::PlayerActions {
+            world.insert_resource(crate::frames::action::PlayerActions {
                 spells: ids.iter().copied().collect(),
                 ..Default::default()
             });
@@ -10627,12 +11234,12 @@ mod tests {
                     trivial_high: 0,
                 };
                 let rows = has_row.then_some((TAUGHT, ability));
-                world.insert_resource(crate::windows::spellbook::SkillLines {
+                world.insert_resource(crate::frames::spellbook::SkillLines {
                     catalog: std::sync::Arc::new(
                         benilla_formats::SkillLineCatalog::from_abilities(rows),
                     ),
                 });
-                let mut bar = crate::windows::pet::PetBar::default();
+                let mut bar = crate::frames::pet::PetBar::default();
                 if known {
                     bar.spells.spells =
                         vec![benilla_protocol::messages::PetActionEntry { packed: TAUGHT }];
@@ -10737,7 +11344,7 @@ mod tests {
         };
         let at = |hour, minute| {
             move |world: &mut World, _: Entity| {
-                world.insert_resource(crate::windows::minimap::ClientGameTime::at(
+                world.insert_resource(crate::frames::minimap::ClientGameTime::at(
                     benilla_ui::script::WowTime {
                         minute,
                         hour,
@@ -10847,7 +11454,7 @@ mod tests {
         assert_eq!(
             press_leg(false, def, &flagged, &[], no_seat),
             Pressed {
-                lines: vec![crate::windows::pet::tame_failure_line(2)],
+                lines: vec![crate::frames::pet::tame_failure_line(2)],
                 ..refuses(0x1b)
             }
         );
@@ -10870,7 +11477,7 @@ mod tests {
         };
         let night = |world: &mut World, caster: Entity| {
             on_map(0)(world, caster);
-            world.insert_resource(crate::windows::minimap::ClientGameTime::at(
+            world.insert_resource(crate::frames::minimap::ClientGameTime::at(
                 benilla_ui::script::WowTime::decode(0),
             ));
         };

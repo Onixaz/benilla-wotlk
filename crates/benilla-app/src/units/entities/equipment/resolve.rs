@@ -212,7 +212,7 @@ pub(in crate::units::entities) struct SwapEdges<'w, 's> {
     clears: Option<Res<'w, Messages<crate::units::creature_anim::KitEffectClear>>>,
     lists: Option<Res<'w, Messages<crate::units::creature_anim::UnitEffectClear>>>,
     /// The spells a death clear spares.
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     cursors: Local<
         's,
         (
@@ -303,7 +303,7 @@ fn apply_swap_edges(
     swaps: &mut Option<&mut ItemSwaps>,
     fresh: &mut Option<ItemSwaps>,
     edges: &[SwapEdge],
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
 ) {
     if swaps.is_none() && edges.iter().any(|e| matches!(e, SwapEdge::Begin { .. })) {
         *fresh = Some(ItemSwaps::default());
@@ -456,10 +456,10 @@ pub(in crate::units::entities) fn resolve_equipment(
     // The object lookup and the item entities' change watch, one param under Bevy's limit of 16.
     item_objects: (crate::net::Objects, crate::items::ItemChanges),
     // A miss sends the `CMSG_GUILD_QUERY` whose answer paints the tabard.
-    guilds: Option<Res<crate::windows::guild::GuildCache>>,
-    tabard_design: Option<Res<crate::windows::tabard::TabardDesign>>,
+    guilds: Option<Res<crate::frames::guild::GuildCache>>,
+    tabard_design: Option<Res<crate::frames::tabard::TabardDesign>>,
     (barber, local_worn): (
-        Option<Res<crate::windows::barber::BarberBody>>,
+        Option<Res<crate::frames::barber::BarberBody>>,
         Option<Res<super::LocalWornDisplay>>,
     ),
     mut swap_edges: SwapEdges,
@@ -684,7 +684,7 @@ pub(in crate::units::entities) fn resolve_equipment(
             eq.emblem = guilds
                 .as_deref()
                 .filter(|_| wears_items)
-                .and_then(|g| crate::windows::guild::unit_guild_emblem(s, g, &net));
+                .and_then(|g| crate::frames::guild::unit_guild_emblem(s, g, &net));
             // The designer's preview, our own body only (`[cc+0xc]`).
             if is_self {
                 if let Some(design) = tabard_design.as_deref().and_then(|d| d.preview()) {
@@ -705,7 +705,7 @@ pub(in crate::units::entities) fn resolve_equipment(
                 if wears_items {
                     eq.helm = 0;
                 }
-                eq.bodyslots[7] = crate::windows::barber::BARBER_CAPE_DISPLAY;
+                eq.bodyslots[7] = crate::frames::barber::BARBER_CAPE_DISPLAY;
                 eq.emblem = None;
                 eq.tabard_preview = false;
                 if b.preview.is_some() {
@@ -769,9 +769,10 @@ pub(in crate::units::entities) fn resolve_equipment(
         let mut worn: [Option<(u32, ItemModelKind, i32)>; HELD_SLOTS] = [None; HELD_SLOTS];
         // Pass 1, what each hand holds (the weapon getter with argument 1), all before the disarm
         // ladder.
-        let mut resolved: [Option<(u32, u32, u8, u8, u8, u8)>; HELD_SLOTS] = [None; HELD_SLOTS];
+        let mut resolved: [Option<(u32, u32, u8, u8, u8, u8, u8)>; HELD_SLOTS] = [None; HELD_SLOTS];
         for slot in 0..HELD_SLOTS {
-            // (display id, inventory type, item sheath type, class, subclass, material) per slot.
+            // (display id, inventory type, item sheath type, class, subclass, material, sound
+            // override) per slot.
             resolved[slot] = match net_entity.kind {
                 // The slot's `Item.dbc` row; no row or display 0 wields nothing (`0x725010`).
                 EntityKind::Unit => s
@@ -786,6 +787,7 @@ pub(in crate::units::entities) fn resolve_equipment(
                             r.class,
                             r.subclass,
                             r.material,
+                            r.sound_override,
                         )
                     }),
                 // The record's fields, else the `Item.dbc` row's until it lands (`0x758e50`,
@@ -801,6 +803,7 @@ pub(in crate::units::entities) fn resolve_equipment(
                             t.class as u8,
                             t.subclass as u8,
                             t.material as u8,
+                            t.sound_override, // `0x758fd0`
                         )),
                         None => held.item_dbc.get(&entry).map(|r| {
                             (
@@ -810,17 +813,22 @@ pub(in crate::units::entities) fn resolve_equipment(
                                 r.class,
                                 r.subclass,
                                 r.material,
+                                r.sound_override,
                             )
                         }),
                     })
                     .filter(|r| r.0 != 0),
                 _ => None,
             };
-            let Some((_, inv_type, item_sheath, class, subclass, material)) = resolved[slot] else {
+            let Some((_, inv_type, item_sheath, class, subclass, material, sound)) = resolved[slot]
+            else {
                 continue;
             };
             // The item's Material, the draw and stow sound's only key.
             wielded.materials[slot] = material;
+            if let Some(melee) = wielded.sound_override.get_mut(slot) {
+                *melee = (sound != 0xff).then_some(sound);
+            }
             // The class pair the swing and ready anims select by; the mainhand's sheath type
             // picks the draw and stow anim (Sheath 89 at the back, HipSheath 90 at the hip).
             match slot {
@@ -857,7 +865,7 @@ pub(in crate::units::entities) fn resolve_equipment(
         }
         // Pass 2, the models.
         for slot in 0..HELD_SLOTS {
-            let Some((display, inv_type, item_sheath, _, _, _)) = resolved[slot] else {
+            let Some((display, inv_type, item_sheath, ..)) = resolved[slot] else {
                 continue;
             };
             if !show_hand_items {
@@ -1245,7 +1253,7 @@ pub(in crate::units::entities) fn resolve_corpse_equipment(
     asset_server: Res<AssetServer>,
     net: Res<NetCommands>,
     // A miss sends the `CMSG_GUILD_QUERY` whose answer paints the crest.
-    guilds: Option<Res<crate::windows::guild::GuildCache>>,
+    guilds: Option<Res<crate::frames::guild::GuildCache>>,
     mut last_guild_epoch: Local<Option<u64>>,
 ) {
     let Some(mut held) = held else {
@@ -1282,7 +1290,7 @@ pub(in crate::units::entities) fn resolve_corpse_equipment(
             // display has flag bit 0), through the living body's guild cache.
             eq.emblem = guilds
                 .as_deref()
-                .and_then(|g| crate::windows::guild::corpse_guild_emblem(s, g, &net));
+                .and_then(|g| crate::frames::guild::corpse_guild_emblem(s, g, &net));
         }
         if current != Some(&eq) {
             commands.entity(entity).insert(eq);
@@ -1940,7 +1948,7 @@ mod tests {
             },
         );
         app.insert_resource(creatures);
-        let mut guilds = crate::windows::guild::GuildCache::default();
+        let mut guilds = crate::frames::guild::GuildCache::default();
         guilds.answer_for_tests(&benilla_protocol::messages::GuildQueryResponse {
             guild_id: 7,
             name: "Crest".into(),
@@ -1953,7 +1961,7 @@ mod tests {
         });
         app.insert_resource(guilds);
         if in_chair {
-            app.insert_resource(crate::windows::barber::BarberBody {
+            app.insert_resource(crate::frames::barber::BarberBody {
                 open: true,
                 preview: None,
             });
@@ -2663,6 +2671,7 @@ mod tests {
             display,
             class,
             subclass,
+            sound_override: 0xff,
             material,
             inventory_type,
             sheath,
@@ -2871,6 +2880,94 @@ mod tests {
             "a cleared slot holds nothing"
         );
         assert_eq!(app.world().get::<Wielded>(creature).unwrap().main, None);
+    }
+
+    /// A creature's sound override is its `Item.dbc` row's byte (`0x72508c`), 0xff meaning none.
+    #[test]
+    fn a_creature_s_sound_override_comes_from_its_row() {
+        use crate::units::creature_anim::Wielded;
+        let (mut app, creature) = creature_setup(3167, &[(0, 500), (1, 501)], 1);
+        let mut displays = app.world_mut().resource_mut::<ItemDisplays>();
+        displays.item_dbc.get_mut(&500).unwrap().sound_override = 8;
+        app.update();
+        let w = *app.world().get::<Wielded>(creature).unwrap();
+        assert_eq!(w.sound_override, [Some(8), None]);
+        assert_eq!(w.main, Some((2, 7)), "the subclass stays its own");
+    }
+
+    /// A player's sound override is the template's, and the `Item.dbc` row's until it lands
+    /// (`0x758fd0`); -1 packs to none (`0x6e05ae`).
+    #[test]
+    fn a_player_s_sound_override_comes_from_the_template_else_the_row() {
+        use crate::units::creature_anim::Wielded;
+        let field = benilla_protocol::field::player_visible_item_entry_field;
+        let row = |sound_override| benilla_formats::ItemDbcRow {
+            display: 950,
+            class: 2,
+            subclass: 10,
+            sound_override,
+            ..Default::default()
+        };
+        let template = |sound_override_subclass| ItemInfo {
+            class: 2,
+            subclass: 10,
+            sound_override_subclass,
+            display_info_id: 950,
+            ..crate::items::test_template("Staff")
+        };
+        // The template of each hand, the row of each, what the hands sound as.
+        for (templates, rows, heard) in [
+            ([Some(8), Some(7)], [1, 1], [Some(8), Some(7)]),
+            ([Some(-1), Some(0)], [8, 8], [None, Some(0)]),
+            ([None, None], [8, 0xff], [Some(8), None]),
+        ] {
+            let mut items = Items::default();
+            for (entry, sound) in [500, 501].into_iter().zip(templates) {
+                if let Some(sound) = sound {
+                    items.insert_template(entry, Some(template(sound)));
+                }
+            }
+            let mut displays = ItemDisplays::icons_for_tests(
+                benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
+            );
+            displays.item_dbc = [(500, row(rows[0])), (501, row(rows[1]))].into();
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
+            let (tx, _rx) = crossbeam_channel::unbounded::<ClientCommand>();
+            app.insert_resource(items);
+            app.init_resource::<benilla_session::net::GuidIndex>();
+            app.insert_resource(NetCommands(tx));
+            app.insert_resource(displays);
+            let net = NetEntity {
+                kind: EntityKind::Player,
+                display_id: Some(49),
+                scale: 1.0,
+            };
+            let store = ObjectStore(ObjectFields::from_pairs(&[
+                (BYTES_0, 1 | 1 << 8),
+                (field(15), 500),
+                (field(16), 501),
+            ]));
+            let player = app.world_mut().spawn((net, store)).id();
+            app.add_systems(Update, resolve_equipment);
+            app.update();
+            let w = *app.world().get::<Wielded>(player).expect("hands resolved");
+            assert_eq!(w.sound_override, heard, "{templates:?} {rows:?}");
+        }
+    }
+
+    /// The install's staff 20536 asks for the two-handed sword's sounds (8).
+    #[test]
+    fn the_install_s_staff_20536_sounds_as_a_two_handed_sword() {
+        use crate::units::creature_anim::Wielded;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let rows = benilla_formats::load_item_dbc(&mut chain).expect("Item.dbc");
+        let (mut app, creature) = creature_setup(3167, &[(0, 20536)], 1);
+        app.world_mut().resource_mut::<ItemDisplays>().item_dbc = rows;
+        app.update();
+        let w = *app.world().get::<Wielded>(creature).unwrap();
+        assert_eq!((w.main, w.sound_override[0]), (Some((2, 10)), Some(8)));
     }
 
     #[test]

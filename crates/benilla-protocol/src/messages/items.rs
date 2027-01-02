@@ -12,6 +12,8 @@ use crate::wire::{read_cstring, read_f32_le, read_i32_le, read_u32_le, read_u64_
 pub struct ItemInfo {
     pub class: u32,
     pub subclass: u32,
+    /// The subclass whose impact sounds the item takes, -1 for its own (`ItemRec+0xc`).
+    pub sound_override_subclass: i32,
     pub name: String,
     /// `ItemDisplayInfo.dbc` id, for the icon and model.
     pub display_info_id: u32,
@@ -201,6 +203,8 @@ impl ItemInfo {
 pub const ITEM_FLAG_LOOTABLE: u32 = 0x0000_0004;
 /// Template bit for gift wrapping (`ItemPrototype.h:73`).
 pub const ITEM_FLAG_WRAPPER: u32 = 0x0000_0200;
+/// Template bit for a petition charter: the item readers return no enchant for it (`0x518b36`, `0x707390`).
+pub const ITEM_FLAG_PETITION: u32 = 0x0000_2000;
 /// Instance (`ITEM_FIELD_FLAGS`) bit a lockbox gains once picked or keyed open.
 pub const ITEM_DYNFLAG_UNLOCKED: u32 = 0x0000_0004;
 /// Instance bit on a wrapped gift; opening it swaps the entry back from `character_gifts`.
@@ -294,8 +298,8 @@ fn read_spell_blocks(r: &mut &[u8]) -> io::Result<SpellBlocks> {
 /// adds `SoundOverrideSubclass` after the subclass, `Flags2` after the flags, a `StatsCount` ahead
 /// of a stat run that long, `ScalingStatDistribution` and `ScalingStatValue` after it,
 /// `RandomSuffix` after the random property and a 14-word trailer after the bag family, and it
-/// carries 2 damage blocks, not 5. The added fields other than the two scaling ones have no shared
-/// place and are read past.
+/// carries 2 damage blocks, not 5. The added fields other than the sound override and the two scaling
+/// ones have no shared place and are read past.
 /// Decode an `SMSG_ITEM_QUERY_SINGLE_RESPONSE` body kept by the item cache: the entry, and the
 /// template or `None` for the server's unknown entry.
 pub fn decode_item_query_response(mut body: &[u8]) -> io::Result<(u32, Option<ItemInfo>)> {
@@ -321,7 +325,7 @@ pub(super) fn read_item_query_response_wotlk(r: &mut &[u8]) -> io::Result<(u32, 
     }
     let class = read_u32_le(r)?;
     let subclass = read_u32_le(r)?;
-    let _sound_override_subclass = read_i32_le(r)?;
+    let sound_override_subclass = read_i32_le(r)?;
     let name = read_cstring(r)?;
     for _ in 0..3 {
         let _ = read_cstring(r)?; // name2..name4, always sent empty
@@ -436,6 +440,7 @@ pub(super) fn read_item_query_response_wotlk(r: &mut &[u8]) -> io::Result<(u32, 
         Some(ItemInfo {
             class,
             subclass,
+            sound_override_subclass,
             name,
             display_info_id,
             quality,

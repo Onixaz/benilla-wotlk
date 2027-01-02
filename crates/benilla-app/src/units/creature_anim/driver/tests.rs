@@ -389,7 +389,7 @@ fn a_held_cast_stows_an_attacker_on_a_clip_without_weapon_flags() {
     const SPELL: u32 = 900_001;
     for (attributes, during) in [(0, 0), (0x0004_0000, 1)] {
         let mut app = app();
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays(std::collections::HashMap::from([(
                 SPELL,
                 SpellDisplay {
@@ -397,7 +397,7 @@ fn a_held_cast_stows_an_attacker_on_a_clip_without_weapon_flags() {
                     ..Default::default()
                 },
             )])),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let mut model = caster_model();
         model.clips.push(clip(BATTLE_ROAR, 5, true));
@@ -1565,7 +1565,7 @@ fn the_self_kneel_rides_the_loot_latch_not_the_flag() {
     use benilla_protocol::messages::ObjectFields;
 
     let mut app = app();
-    app.init_resource::<crate::windows::loot::LootKneel>();
+    app.init_resource::<crate::frames::loot::LootKneel>();
     let model = ModelAnimations {
         clips: vec![clip(0, 1, true), clip(50, 2, false), clip(5, 3, true)],
         playable_animation_lookup: Vec::new(),
@@ -1599,14 +1599,14 @@ fn the_self_kneel_rides_the_loot_latch_not_the_flag() {
     );
 
     app.world_mut()
-        .resource_mut::<crate::windows::loot::LootKneel>()
+        .resource_mut::<crate::frames::loot::LootKneel>()
         .0 = true;
     crate::units::creature_anim::repick_ours(app.world_mut());
     app.update();
     assert_eq!(gait(&app), Some(50), "the armed latch kneels the self unit");
 
     app.world_mut()
-        .resource_mut::<crate::windows::loot::LootKneel>()
+        .resource_mut::<crate::frames::loot::LootKneel>()
         .0 = false;
     crate::units::creature_anim::repick_ours(app.world_mut());
     app.update();
@@ -3290,6 +3290,7 @@ fn a_melee_to_ranged_toggle_stows_both_hands_before_it_reaches_for_the_bow() {
                 ranged_sheath: 1,
                 ranged_inv: 0x0f,
                 materials: [1, 6, 2],
+                sound_override: [None; 2],
                 disarmed: false,
                 disarm_offhand: false,
                 disarm_ranged: false,
@@ -4255,7 +4256,7 @@ fn spawn_vendor(app: &mut App) -> (Entity, Vec<u16>) {
 fn the_interaction_face_me_shuffles_its_feet_for_the_whole_turn() {
     let mut app = app();
     app.init_resource::<benilla_session::net::GuidIndex>()
-        .init_resource::<crate::windows::session::InteractTarget>();
+        .init_resource::<crate::frames::session::InteractTarget>();
     app.add_systems(
         Update,
         crate::net::drive_display_facing.before(drive_animations),
@@ -4308,7 +4309,7 @@ fn the_interaction_face_me_shuffles_its_feet_for_the_whole_turn() {
         .0
         .insert(VENDOR, npc);
     app.world_mut()
-        .resource_mut::<crate::windows::session::InteractTarget>()
+        .resource_mut::<crate::frames::session::InteractTarget>()
         .0 = Some(VENDOR);
     let (peak, held) = run(&mut app, 256, 11);
     assert!(held, "the whole turn is ShuffleLeft, got {:?}", gait(&app));
@@ -4340,7 +4341,7 @@ fn the_interaction_face_me_shuffles_its_feet_for_the_whole_turn() {
 
     // Closing it swings the vendor back to its wire facing, shuffling the other way.
     app.world_mut()
-        .resource_mut::<crate::windows::session::InteractTarget>()
+        .resource_mut::<crate::frames::session::InteractTarget>()
         .0 = None;
     let (peak, held) = run(&mut app, 256, 12);
     assert!(held, "the swing back is ShuffleRight, got {:?}", gait(&app));
@@ -5740,8 +5741,8 @@ mod emote_state {
 
     fn app_with_rows() -> App {
         let mut app = app();
-        app.init_resource::<crate::windows::session::InteractTarget>()
-            .init_resource::<crate::windows::session::InteractRange>()
+        app.init_resource::<crate::frames::session::InteractTarget>()
+            .init_resource::<crate::frames::session::InteractRange>()
             .init_resource::<benilla_session::net::GuidIndex>();
         app.insert_resource(EmoteSounds(
             EmoteSoundCatalog::default()
@@ -5781,9 +5782,9 @@ mod emote_state {
                     .resource_mut::<benilla_session::net::GuidIndex>()
                     .0
                     .insert(guid, npc);
-                crate::windows::session::set_interact_target(world, guid);
+                crate::frames::session::set_interact_target(world, guid);
             }
-            None => crate::windows::session::clear_held_interact_target(world),
+            None => crate::frames::session::clear_held_interact_target(world),
         }
         app.update();
     }
@@ -8721,7 +8722,7 @@ fn a_state_kits_anim_holds_for_its_aura_and_drops_at_removal() {
             )]),
         ),
     ));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             SPELL,
             SpellDisplay {
@@ -8729,7 +8730,7 @@ fn a_state_kits_anim_holds_for_its_aura_and_drops_at_removal() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
 
     let (unit, _) = spawn_mortal(&mut app, false, 0);
@@ -8824,7 +8825,7 @@ fn the_channel_hold_adds_the_state_effect_once_and_skips_the_recompute() {
             ]),
         ),
     ));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(HashMap::from([(
             SPELL,
             SpellDisplay {
@@ -8832,7 +8833,7 @@ fn the_channel_hold_adds_the_state_effect_once_and_skips_the_recompute() {
                 ..Default::default()
             },
         )])),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
 
     let (held, _) = spawn_mortal(&mut app, false, 0);
@@ -8962,9 +8963,9 @@ fn pin_state_kit_app(spells: &[PinSpell]) -> App {
     app.insert_resource(crate::units::creature_anim::SpellVisuals(
         SpellVisualCatalog::from_tables(stages, kits),
     ));
-    app.insert_resource(crate::windows::action::Spells {
+    app.insert_resource(crate::frames::action::Spells {
         catalog: SpellCatalog::from_displays(displays),
-        ..crate::windows::action::Spells::empty_for_tests()
+        ..crate::frames::action::Spells::empty_for_tests()
     });
     app
 }
@@ -11477,8 +11478,8 @@ fn a_change_with_no_event_waits_for_the_next_re_pick() {
 fn the_interact_set_and_clear_re_pick_with_no_emote_state() {
     const GUID: u64 = 0xF130_0000_0000_0042;
     let prepare = |app: &mut App, unit: Entity| {
-        app.init_resource::<crate::windows::session::InteractTarget>()
-            .init_resource::<crate::windows::session::InteractRange>()
+        app.init_resource::<crate::frames::session::InteractTarget>()
+            .init_resource::<crate::frames::session::InteractRange>()
             .init_resource::<benilla_session::net::GuidIndex>();
         app.world_mut()
             .resource_mut::<benilla_session::net::GuidIndex>()
@@ -11503,7 +11504,7 @@ fn the_interact_set_and_clear_re_pick_with_no_emote_state() {
         let (unit, nodes) = spawn_submerger(&mut app, false, true);
         prepare(&mut app, unit);
         to_emerge(&mut app, unit);
-        crate::windows::session::set_interact_target(app.world_mut(), GUID);
+        crate::frames::session::set_interact_target(app.world_mut(), GUID);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(0), "the set re-pick cuts Emerge");
         assert!(plays_node(&app, unit, nodes[&0]));
@@ -11520,13 +11521,13 @@ fn the_interact_set_and_clear_re_pick_with_no_emote_state() {
         advance(&mut app, 2500);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(202));
-        crate::windows::session::set_interact_target(app.world_mut(), GUID);
+        crate::frames::session::set_interact_target(app.world_mut(), GUID);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(202), "holding 9 claims the set");
         set_stand_state(&mut app, unit, 0);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(224), "leaving 9 plays Emerge");
-        crate::windows::session::clear_interact_target(app.world_mut(), GUID);
+        crate::frames::session::clear_interact_target(app.world_mut(), GUID);
         app.update();
         assert_eq!(
             gait_of(&app, unit),
@@ -11894,7 +11895,7 @@ fn a_relic_class_never_takes_the_ranged_state() {
         let mut app = app();
         let (tx, rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetCommands(tx));
-        app.insert_resource(crate::host::chr_classes::ChrClassTable(classes.clone()));
+        app.insert_resource(crate::runtime::chr_classes::ChrClassTable(classes.clone()));
         let (unit, _) = spawn_on_clips(&mut app, catalog(), &[(0, true)]);
         app.world_mut()
             .entity_mut(unit)

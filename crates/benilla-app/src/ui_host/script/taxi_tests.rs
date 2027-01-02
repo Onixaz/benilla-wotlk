@@ -1,4 +1,4 @@
-//! The stock taxi map (`TaxiFrame.xml`) fed a two-node snapshot shaped as `crate::windows::taxi`'s
+//! The stock taxi map (`TaxiFrame.xml`) fed a two-node snapshot shaped as `crate::frames::taxi`'s
 //! setup lists it: `TAXIMAP_OPENED` shows it and builds the node buttons, a click takes the node,
 //! and `TAXIMAP_CLOSED` hides it.
 
@@ -41,7 +41,7 @@ fn seat_flight_master(s: &mut UiScript, name: &str) {
 }
 
 /// Stormwind (Current) and the Sentinel Hill hop (Reachable, 110 copper, one route), as
-/// `windows::taxi`'s `build_nodes` builds them.
+/// `frames::taxi`'s `build_nodes` builds them.
 fn menu() -> TaxiUiState {
     TaxiUiState {
         art: "Interface\\TaxiFrame\\TAXIMAP0".into(),

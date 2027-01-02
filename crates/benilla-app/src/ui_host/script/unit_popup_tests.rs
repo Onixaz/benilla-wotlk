@@ -3,7 +3,9 @@
 //! `SetItemRef`'s player branch to the FRIEND dropdown in `FriendsFrame.xml`.
 
 use super::test_live::PetAnswersExt;
-use benilla_ui::script::{FollowRequest, PartyRequest, ScriptCall, UiScript, UnitState};
+use benilla_ui::script::{
+    FollowRequest, GroupQuery, PartyRequest, ScriptCall, UiScript, UnitState,
+};
 
 use super::test_ui::load_ui as load_xml;
 
@@ -87,7 +89,7 @@ fn bake_strings(s: &UiScript) {
 #[test]
 fn chat_name_menu_and_the_party_slash_commands_queue_the_3_3_5a_verbs() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, failures) =
@@ -127,7 +129,11 @@ fn chat_name_menu_and_the_party_slash_commands_queue_the_3_3_5a_verbs() {
                 unit: "Bob".into(),
                 reason: String::new()
             },
-            PartyRequest::PromoteToLeader("Bob".into()),
+            PartyRequest::PromoteToLeader(GroupQuery {
+                name: "Bob".into(),
+                exact: false,
+                token: None,
+            }),
         ]
     );
 
@@ -798,7 +804,7 @@ fn click_frame(s: &mut UiScript, name: &str) {
 /// for the `PVPTeamDetails` `UnitPopup_OnUpdate` reads. The load's own errors are returned.
 fn load_target_menu_335(s: &mut UiScript) -> Vec<String> {
     let mut errors = Vec::new();
-    s.register_cvars(crate::host::cvars::registered_pairs());
+    s.register_cvars(crate::runtime::cvars::registered_pairs());
     for entry in super::test_ui::production_order(&[&[
         r"Interface\FrameXML\GlobalStrings.lua",
         r"Interface\FrameXML\Fonts.xml",

@@ -16,9 +16,9 @@ use benilla_protocol::messages::{ItemSpellEntry, ItemUseSpell, ObjectType};
 use benilla_protocol::{ItemInfo, ObjectFields};
 use benilla_ui::script::UiScript;
 
+use crate::frames::action::Spells;
 use crate::items::{Enchants, Items};
 use crate::spell::Cooldowns;
-use crate::windows::action::Spells;
 use benilla_session::net::{Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 /// Our player.
@@ -151,7 +151,7 @@ impl Rig {
             .init_resource::<GuidIndex>()
             .init_resource::<crate::units::names::NameCache>()
             .init_resource::<Cooldowns>()
-            .init_resource::<crate::windows::inspect::InspectGuid>()
+            .init_resource::<crate::frames::inspect::InspectGuid>()
             .init_resource::<crate::target::Selection>()
             .insert_resource(spells)
             .insert_resource(Enchants(enchants, GemPropertiesCatalog::default()))
@@ -194,6 +194,19 @@ impl Rig {
             .insert(ObjectStore(player_fields(ME, slot, item)));
     }
 
+    /// The pending-bind tables that a move or an equip step reads, for the tests that place items.
+    pub(super) fn ready_moves(&mut self) {
+        self.app
+            .init_resource::<crate::frames::bind_confirm::PendingEquips>()
+            .init_resource::<crate::frames::bind_confirm::PendingBindOnUse>();
+    }
+
+    /// A banker set, as the bank window's open sets it (`0xbeb9a0`).
+    pub(super) fn open_bank(&mut self) {
+        self.app
+            .insert_non_send_resource(crate::frames::bank::BankOpen { banker: Some(0x30) });
+    }
+
     fn target(&mut self, guid: u64) {
         let entity = self
             .app
@@ -215,7 +228,7 @@ impl Rig {
     fn inspect(&mut self, guid: u64) {
         self.app
             .world_mut()
-            .resource_mut::<crate::windows::inspect::InspectGuid>()
+            .resource_mut::<crate::frames::inspect::InspectGuid>()
             .set(guid);
     }
 
@@ -537,7 +550,7 @@ fn a_bank_slot_reads_only_with_the_bank_open() {
     rig.arm(SPELL);
     assert_eq!(rig.read("'player', 40"), (3, 0.0, 0), "bank closed");
     rig.app
-        .insert_non_send_resource(crate::windows::bank::BankOpen { banker: Some(0x30) });
+        .insert_non_send_resource(crate::frames::bank::BankOpen { banker: Some(0x30) });
     assert_eq!(rig.read("'player', 40"), (3, 30.0, 1), "bank open");
 }
 
@@ -613,4 +626,162 @@ fn get_item_cooldown_reads_a_worn_copy_with_no_use_spell_cold() {
     );
     gcd(&mut rig);
     assert_eq!(item_cooldown(&mut rig), (0.0, 0), "not worn");
+}
+
+/// `call`'s answer with the world lent, as [`Rig::values`] gives it, and the live views the call
+/// built.
+fn views(rig: &mut Rig, call: &str) -> ((i64, f64, i64), u32) {
+    use crate::frames::lua_api::live::VIEW_BUILDS;
+    rig.app
+        .init_resource::<crate::items::pending_item_ops::PendingItemOps>();
+    let (values, built) = crate::ui_host::script::live::with_live_world(rig.app.world_mut(), |s| {
+        VIEW_BUILDS.with(|n| n.set(0));
+        let values = s
+            .eval::<mlua::Variadic<mlua::Value>>(&format!("return {call}"))
+            .unwrap();
+        (values, VIEW_BUILDS.with(std::cell::Cell::get))
+    })
+    .expect("the VM");
+    let num = |v: Option<&mlua::Value>| match v {
+        Some(mlua::Value::Number(n)) => *n,
+        Some(mlua::Value::Integer(n)) => *n as f64,
+        _ => -1.0,
+    };
+    let answer = (
+        values.len() as i64,
+        num(values.get(1)),
+        num(values.get(2)) as i64,
+    );
+    (answer, built)
+}
+
+/// `GetItemCooldown` chooses what it reads in one live view (the template, then the worn copy
+/// through all of doll ids 1..=19) and reads the history in one more: two views where it built
+/// one per slot and per record, up to 23 with the copy in the last doll id. An uncached template
+/// with no worn copy asks in the second; nothing to read builds only the one. `GetItemSpell`'s
+/// worn copy, the use enchant's stand-in, takes one view for the whole search too. The answers
+/// are 12340's (`0x510fc0`, `0x5a86b0`, `0x8090c0`): the tabard's doll id is searched, the first
+/// equipped bag's is not.
+#[test]
+fn get_item_cooldown_chooses_in_one_view() {
+    let cooldown = format!("GetItemCooldown({ENTRY})");
+    const ON: (i64, f64, i64) = (3, 30.0, 1);
+    const COLD: (i64, f64, i64) = (3, 0.0, 1);
+    const OFF: (i64, f64, i64) = (3, 0.0, 0);
+
+    // The template's on-use spell, armed.
+    let mut rig = Rig::new(
+        ME,
+        TRINKET_SLOT,
+        Some(template(0, SPELL, 0, 0)),
+        item_fields(&[], &[]),
+    );
+    rig.arm(SPELL);
+    assert_eq!(
+        views(&mut rig, &cooldown),
+        (ON, 2),
+        "the on-use spell's history"
+    );
+
+    // No on-use spell: the worn copy's use enchant, cold, then armed.
+    let fields = || item_fields(&[], &[(0, ENCHANT, 1)]);
+    let mut rig = Rig::new(ME, TRINKET_SLOT, Some(template(0, 0, 0, 0)), fields());
+    assert_eq!(
+        views(&mut rig, &cooldown),
+        (COLD, 2),
+        "the use enchant's, cold"
+    );
+    rig.arm(ENCHANT_SPELL);
+    assert_eq!(
+        views(&mut rig, &cooldown),
+        (ON, 2),
+        "the use enchant's cooldown"
+    );
+
+    // The copy in the tabard's slot (doll id 19) is found; in the first bag slot (20) it is not.
+    let mut rig = Rig::new(ME, 18, Some(template(0, 0, 0, 0)), fields());
+    rig.arm(ENCHANT_SPELL);
+    assert_eq!(
+        views(&mut rig, &cooldown),
+        (ON, 2),
+        "worn in the last doll id searched"
+    );
+    let mut rig = Rig::new(ME, 19, Some(template(0, 0, 0, 0)), fields());
+    rig.arm(ENCHANT_SPELL);
+    assert_eq!(
+        views(&mut rig, &cooldown),
+        (OFF, 1),
+        "an equipped bag's slot is not searched"
+    );
+
+    // Not worn: nothing read; with no template cached, the record is asked for.
+    let mut rig = Rig::new(OTHER, TRINKET_SLOT, Some(template(0, 0, 0, 0)), fields());
+    assert_eq!(views(&mut rig, &cooldown), (OFF, 1), "not worn, cached");
+    let mut rig = Rig::new(OTHER, TRINKET_SLOT, None, fields());
+    assert_eq!(
+        views(&mut rig, &cooldown),
+        (OFF, 2),
+        "not worn, uncached: the ask"
+    );
+
+    // Id 0 reads nothing.
+    let mut rig = Rig::new(ME, TRINKET_SLOT, Some(template(0, 0, 0, 0)), fields());
+    assert_eq!(views(&mut rig, "GetItemCooldown(0)"), (OFF, 1), "id 0");
+
+    // `GetItemSpell`: the template's record, then the worn copy's search in one view.
+    let (_, built) = views(&mut rig, &format!("GetItemSpell({ENTRY})"));
+    assert_eq!(built, 2, "GetItemSpell's record and worn copy");
+}
+
+/// The worn-copy search in its one view still reads every doll id 1..=19 in order, as the walk it
+/// replaced did, so the slot reads ask for each uncached worn item's template as before: one worn
+/// before the copy and one after it, in doll order, and nothing else.
+#[test]
+fn the_worn_copy_search_asks_as_before() {
+    let mut rig = Rig::new(
+        ME,
+        TRINKET_SLOT,
+        Some(template(0, 0, 0, 0)),
+        item_fields(&[], &[(0, ENCHANT, 1)]),
+    );
+    let (tx, rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(NetCommands(tx));
+    let world = rig.app.world_mut();
+    let me = world.resource::<GuidIndex>().0[&ME];
+    for (slot, entry) in [(2u8, 30_002u32), (15, 30_015)] {
+        let guid = ITEM + 0x100 + u64::from(slot);
+        crate::items::test_spawn_item(
+            world,
+            guid,
+            ObjectFields::from_pairs(&[(FIELD_OBJECT_ENTRY, entry)]),
+            false,
+        );
+        let f = FIELD_PLAYER_INV_SLOT_HEAD + 2 * u16::from(slot);
+        world
+            .get_mut::<ObjectStore>(me)
+            .expect("our player")
+            .0
+            .merge(ObjectFields::from_pairs(&[
+                (f, guid as u32),
+                (f + 1, (guid >> 32) as u32),
+            ]));
+    }
+    rig.arm(ENCHANT_SPELL);
+    assert_eq!(
+        item_cooldown(&mut rig),
+        (30.0, 1),
+        "the use enchant's cooldown"
+    );
+    let asked: Vec<u32> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            benilla_session::net::ClientCommand::ItemQuery { entry, .. } => Some(entry),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        vec![30_002, 30_015],
+        "each uncached worn item, in doll order"
+    );
 }

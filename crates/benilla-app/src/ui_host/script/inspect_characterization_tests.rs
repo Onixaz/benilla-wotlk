@@ -77,7 +77,7 @@ fn inspecting() -> Option<Rig> {
         .resource_mut::<crate::target::Selection>()
         .guid = Some(OTHER);
     rig.run(2);
-    super::live::with_world_view(rig.app.world_mut(), |l| l.notify_inspect(OTHER));
+    crate::frames::lua_api::live::with_world_view(rig.app.world_mut(), |l| l.notify_inspect(OTHER));
     Some(rig)
 }
 
@@ -129,7 +129,7 @@ fn an_inspected_slot_reads_the_unit_and_the_tagged_item_table() {
         tagged.contains(&format!("item:{HELM}:0:0:0:0:0:-39:200")),
         "the table's roll and seed: {tagged}"
     );
-    super::live::with_world_view(rig.app.world_mut(), |l| l.notify_inspect(0x99));
+    crate::frames::lua_api::live::with_world_view(rig.app.world_mut(), |l| l.notify_inspect(0x99));
     assert_eq!(
         eval(&mut rig, link),
         "nil",

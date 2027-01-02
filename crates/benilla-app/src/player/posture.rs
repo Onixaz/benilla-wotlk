@@ -30,7 +30,7 @@ pub(super) struct SetterUnit<'w, 's> {
         ),
         With<SelfPlayer>,
     >,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
 }
 
 impl SetterUnit<'_, '_> {
@@ -162,7 +162,7 @@ fn toggle_sheath_pick(
     player: Option<Res<Player>>,
     body: BodyQuery,
     anim_data: Option<Res<crate::units::creature_anim::AnimData>>,
-    classes: Option<Res<crate::host::chr_classes::ChrClassTable>>,
+    classes: Option<Res<crate::runtime::chr_classes::ChrClassTable>>,
 ) -> Option<(Entity, u8)> {
     let player = player?;
     let Ok((e, _, _, Some(drv), store, engaged, _, _, wielded, _, _)) = body.single() else {
@@ -390,7 +390,7 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
     } else {
         crate::ui_host::script_calls::in_call_step(
             world,
-            crate::windows::loot::close_on_move_start_now,
+            crate::frames::loot::close_on_move_start_now,
         );
         if crate::spell::auto_combat::attack_target_set(world) {
             crate::spell::auto_combat::teardown_ours(world);
@@ -403,8 +403,8 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
         world
             .run_system_cached_with(
                 |In((s, facing)): In<(u8, f32)>,
-                 mut barber: crate::windows::barber::BarberStand,
-                 mut view: crate::windows::barber::BarberViewRestore| {
+                 mut barber: crate::frames::barber::BarberStand,
+                 mut view: crate::frames::barber::BarberViewRestore| {
                     barber.stand_state_set(s, &mut view, facing)
                 },
                 (s, facing),
@@ -423,7 +423,7 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
             .get_resource::<benilla_session::net::SelfGuid>()
             .and_then(|g| g.0)
         {
-            crate::windows::focus::stand_state_died(world, me);
+            crate::frames::focus::stand_state_died(world, me);
         }
     }
     // The change's own play follows its tail (`0x73f083`, `0x73f1ad`).
@@ -532,9 +532,9 @@ mod refusal_tests {
                 };
                 (id, row)
             });
-        world.insert_resource(crate::windows::action::Spells {
+        world.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(channels.into()),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let mut all = vec![(FIELD_UNIT_HEALTH, 100)];
         all.extend_from_slice(fields);

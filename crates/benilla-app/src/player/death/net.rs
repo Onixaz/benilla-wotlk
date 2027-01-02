@@ -3,7 +3,7 @@
 //! forward for our own mover and the corpse-guid latch's hooks on the object lifecycle, called
 //! from the drain's object arms.
 
-use crate::windows::chat::ChatSink as _;
+use crate::frames::chat::ChatSink as _;
 use benilla_protocol::{EntityKind, MoveMode, ObjectFields, SessionEvent, SessionEventKind};
 use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
@@ -48,7 +48,7 @@ fn on_corpse_query(
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     mut death_net: ResMut<DeathNet>,
     mut ui: ResMut<UiEvents>,
-    arena: crate::windows::arena::ArenaInstance,
+    arena: crate::frames::arena::ArenaInstance,
 ) {
     if let SessionEvent::CorpseQuery {
         found,
@@ -127,7 +127,7 @@ fn on_corpse_not_in_instance(
     mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let SessionEvent::CorpseNotInInstance = ev {
-        crate::windows::action::signals::SignalSink::line(
+        crate::frames::action::signals::SignalSink::line(
             &mut *ui,
             benilla_ui::frames::action::errors::UiError::key("ERR_CORPSE_IS_NOT_IN_INSTANCE"),
         );
@@ -413,7 +413,7 @@ fn death_release_loc(map: i32, position: [f32; 3], ghost: Option<bool>, death_ne
 /// `SMSG_DURABILITY_DAMAGE_DEATH` (`0x50c810`), the 10% death durability loss: a
 /// `CHAT_MSG_COMBAT_MISC_INFO` line with no arguments, not an error; the body is ignored.
 fn durability_damage_death(log: &mut crate::ui_host::script::live::UiEvents) {
-    use crate::windows::chat::combat;
+    use crate::frames::chat::combat;
     log.push_combat(combat::ready(
         benilla_ui::frames::chat::event::ChatEventKind::CombatMiscInfo,
         combat::DURABILITYDAMAGE_DEATH,

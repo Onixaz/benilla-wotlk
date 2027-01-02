@@ -134,7 +134,7 @@ fn close_battlefield_drops_the_battlemaster_in_the_call() {
     let held = |rig: &Rig| {
         rig.app
             .world()
-            .resource::<crate::windows::battlefield::Battlefield>()
+            .resource::<crate::frames::battlefield::Battlefield>()
             .battlemaster()
     };
     assert_eq!(held(&rig), Some(BATTLEMASTER));
@@ -182,7 +182,7 @@ fn the_arena_roster_ask_goes_out_in_the_call_and_arms_its_throttle() {
     };
     *rig.app
         .world_mut()
-        .resource_mut::<crate::windows::arena_team::RosterThrottle>() = Default::default();
+        .resource_mut::<crate::frames::arena_team::RosterThrottle>() = Default::default();
     let rx = tap(&mut rig);
     call(&mut rig, "ArenaTeamRoster(1) return ''");
     assert_eq!(sent(&rx), ["ArenaTeam(Roster { team_id: 7 })"]);
@@ -283,7 +283,7 @@ fn the_client_timers_due_in_one_frame_run_earliest_first() {
 
 /// The countdown's timer, as the event timers hold it.
 fn countdown_due(rig: &Rig) -> Option<f64> {
-    crate::windows::duel::countdown_due(rig.app.world())
+    crate::frames::duel::countdown_due(rig.app.world())
 }
 
 /// The system lines one packet adds in its frame.
@@ -425,7 +425,7 @@ fn a_sandbox_ready_check_arms_the_initiators_timer_and_closes() {
     rig.packets(vec![party_we_lead()], 1);
     rig.app
         .world_mut()
-        .resource_mut::<crate::windows::party::GroupState>()
+        .resource_mut::<crate::frames::party::GroupState>()
         .test = true;
     rig.take();
     let rx = tap(&mut rig);
@@ -495,7 +495,7 @@ fn start_duel_casts_at_its_match_in_the_call_and_stores_it() {
     let stored = rig
         .app
         .world_mut()
-        .resource_mut::<crate::windows::duel::DuelState>()
+        .resource_mut::<crate::frames::duel::DuelState>()
         .take_challenger();
     assert_eq!(stored, Some(BOB));
 }

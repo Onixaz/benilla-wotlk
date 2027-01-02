@@ -362,8 +362,7 @@ fn frame_type(s: &str) -> Option<FrameType> {
     Some(FrameType { kind, factory })
 }
 
-/// [`as_f32`] in `f64`, for `ColorSelect:SetColorRGB`, whose quantizer an `f32` detour could push
-/// across a rounding boundary.
+/// [`as_f32`](crate::script::binding_abi::as_f32) in `f64`.
 pub(super) fn as_f64(v: &Value) -> f64 {
     match v {
         Value::Number(n) => *n,
@@ -464,7 +463,11 @@ pub(super) fn install_in_game(lua: &Lua) -> mlua::Result<()> {
                     .expect("model");
                 fullscreen_scale(model.screen.width() / model.screen.height())
             };
-            frame.call_method::<()>("SetScale", scale)
+            // A window of no width gives 0, which the scale set leaves without raising (`0x48f580`).
+            if scale > 0.0 {
+                frame.call_method::<()>("SetScale", scale)?;
+            }
+            Ok(())
         })?,
     )?;
 
@@ -836,6 +839,9 @@ mod fullscreen_scale_tests {
             .unwrap();
         assert!((s.eval::<f64>("return f:GetScale()").unwrap() - 0.9375).abs() < 1e-6);
         s.set_screen_size(1600.0, 900.0);
+        s.run("SetupFullscreenScale(f)").unwrap();
+        assert_eq!(s.eval::<f64>("return f:GetScale()").unwrap(), 1.0);
+        s.set_screen_size(0.0, 768.0);
         s.run("SetupFullscreenScale(f)").unwrap();
         assert_eq!(s.eval::<f64>("return f:GetScale()").unwrap(), 1.0);
         for (call, needle) in [

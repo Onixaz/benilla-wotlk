@@ -69,7 +69,7 @@ fn seat_clock(rig: &mut Rig) {
     now.add_days(0, true);
     rig.app
         .world_mut()
-        .insert_resource(crate::windows::minimap::ClientGameTime::at(now));
+        .insert_resource(crate::frames::minimap::ClientGameTime::at(now));
 }
 
 /// `OpenCalendar()` (`0x5bd7e0`) sends `CMSG_CALENDAR_GET_CALENDAR` inside its call, once: the

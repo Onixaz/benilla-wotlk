@@ -64,6 +64,9 @@ pub(crate) struct UnitBody {
     pub(crate) snap_owed: bool,
     /// The swim decision its last block of movement owes, until the world answers.
     pub(crate) swim_owed: SwimOwed,
+    /// The last update moved it, so its swim is decided on where that left it (`0x6f0bba`), the
+    /// update that took it off the movers list included.
+    pub(crate) walked: bool,
     /// The events and landings its moves ran, told to its cue by the frame's update.
     pub(crate) repick: Repicks,
     /// The matrix of the GameObject transport the block rides, its heading, pitch and roll, as its
@@ -72,8 +75,8 @@ pub(crate) struct UnitBody {
     pub(crate) deck: Option<Matrix>,
 }
 
-/// The swim decision a unit's movement owes as it arrives; past it only a listed body is decided,
-/// by the frame's update (`0x6f0bba`).
+/// The swim decision a unit's movement owes as it arrives; past it only a body the frame's update
+/// moved is decided (`0x6f0bba`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SwimOwed {
     #[default]
@@ -1121,6 +1124,7 @@ pub(in crate::net) fn move_spline_units(
         let stepped = body.listed;
         if stepped {
             moved += 1;
+            body.walked = true;
             if let Some(s) = speeds {
                 take_speeds(&mut body.block, &s.0);
             }

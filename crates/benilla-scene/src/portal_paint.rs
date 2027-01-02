@@ -137,7 +137,6 @@ pub(crate) fn paint_portal_views(
             raster_bias: 0,
             raster_slope: 0.0,
             cam_relative: true,
-            no_depth_test: false,
             main_entity: cam,
             light: None,
             clip: None,
