@@ -86,10 +86,10 @@ impl Roster {
         self.pending_row().map(|c| c.map)
     }
 
-    /// The pending pick's level: the reference suppresses the loading tip when it arrived as 0 in
-    /// `SMSG_CHAR_ENUM` (it sets `[selChar+0x10a]`); vmangos always sends a real level.
-    pub fn pending_level(&self) -> Option<u8> {
-        self.pending_row().map(|c| c.level)
+    /// Whether the pending pick's first-login byte in `SMSG_CHAR_ENUM` was nonzero: the reference
+    /// skips the world entry's loading tip and its cursor advance on that entry (`0x4d9dfb`).
+    pub fn pending_first_login(&self) -> Option<bool> {
+        self.pending_row().map(|c| c.first_login != 0)
     }
 
     /// The picked character's `(map, wow xyz)`, a round trip before `SMSG_LOGIN_VERIFY_WORLD`; the
