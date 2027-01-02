@@ -225,15 +225,17 @@ enum WrapperAt {
     Elsewhere,
 }
 
-/// A frame's text and kind.
+/// A frame's text and kind, from one read of each field (`lua_getinfo` `S`, `l` and `n`).
 fn described(d: &mlua::Debug, names_by: FrameNames) -> (String, FrameKind) {
-    (traceback_frame(d, names_by), frame_kind(d))
+    let src = d.source();
+    let current_line = d.current_line();
+    let text = traceback_frame(&src, &d.names(), current_line, names_by);
+    (text, frame_kind(&src, current_line))
 }
 
-fn frame_kind(d: &mlua::Debug) -> FrameKind {
-    let src = d.source();
+fn frame_kind(src: &mlua::DebugSource, current_line: Option<usize>) -> FrameKind {
     if src.source.as_deref() == Some(PCALL_CHUNK) {
-        let at = (src.line_defined.unwrap_or(0), d.current_line().unwrap_or(0));
+        let at = (src.line_defined.unwrap_or(0), current_line.unwrap_or(0));
         return FrameKind::Wrapper(if XPCALL_DIRECT.contains(&at) {
             WrapperAt::Xpcall
         } else if XPCALL_THUNK.contains(&at) {
@@ -1170,21 +1172,25 @@ enum FrameNames {
 /// One `debugstack` frame, `short_src ":" [currentline ":"] DESC`, the caller pushing its `\n`.
 /// DESC is `` in function `%s' `` for a named frame (``), else by `what`: `" in main
 /// chunk"` (``), `" ?"` for C or a tail call (``), or `" in function <%s:%d>"` (``).
-fn traceback_frame(d: &mlua::Debug, names_by: FrameNames) -> String {
-    let src = d.source();
-    let names = d.names();
+fn traceback_frame(
+    src: &mlua::DebugSource,
+    names: &mlua::DebugNames,
+    current_line: Option<usize>,
+    names_by: FrameNames,
+) -> String {
+    use std::fmt::Write as _;
     let short = src
         .source
         .as_deref()
         .map(chunk_id)
         .or_else(|| src.short_src.as_deref().map(str::to_owned))
         .unwrap_or_else(|| "?".to_string());
-    let mut line = String::with_capacity(short.len() + 32);
+    // Room for `short` twice, as the `<%s:%d>` arm prints it again.
+    let mut line = String::with_capacity(2 * short.len() + 32);
     line.push_str(&short);
     line.push(':');
-    if let Some(n) = d.current_line() {
-        line.push_str(&n.to_string());
-        line.push(':');
+    if let Some(n) = current_line {
+        let _ = write!(line, "{n}:");
     }
     // A tail call has nothing to name it from and takes the `" ?"` arm, known by its `what` or as
     // the `(tail call)` pseudo-frame.
@@ -1206,9 +1212,7 @@ fn traceback_frame(d: &mlua::Debug, names_by: FrameNames) -> String {
         _ => {
             line.push_str(" in function <");
             line.push_str(&short);
-            line.push(':');
-            line.push_str(&src.line_defined.unwrap_or(0).to_string());
-            line.push('>');
+            let _ = write!(line, ":{}>", src.line_defined.unwrap_or(0));
         }
     }
     line
