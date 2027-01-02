@@ -25,7 +25,7 @@ The stock interface, its Lua functions, text, and what the interface draws.
 
 | What | 12340 | benilla |
 |---|---|---|
-| `date`, calendar times and screenshot names (`crates/benilla-ui/src/civil.rs`) | use the computer's local time | use UTC |
+| `date`, `time` of a date table, calendar times and screenshot names (`crates/benilla-ui/src/civil.rs`) | use the computer's local time | use UTC |
 | `OnSizeChanged` (`crates/benilla-ui/src/script/object/layout_methods.rs`) | fires as the layout is applied, inside the call that asked for it | fires at the next layout pass |
 | `OnHide` during a `SetParent` (`crates/benilla-ui/src/widget/propagation.rs`) | runs with the frame already out of the old parent's children | runs with it still in them |
 | `RegisterAllEvents` (`crates/benilla-ui/src/script/model.rs`) | joins each event's list, in order of time, and `UnregisterEvent` can take one out | is called after the event's own list, and only `UnregisterAllEvents` ends it |
