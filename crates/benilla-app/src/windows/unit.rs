@@ -472,6 +472,7 @@ pub(crate) struct SnapshotTables<'w> {
     classes: Option<Res<'w, crate::host::chr_classes::ChrClassTable>>,
     spells: Option<Res<'w, crate::windows::action::Spells>>,
     loot_lists: Option<Res<'w, crate::windows::loot::LootLists>>,
+    areas: Option<Res<'w, crate::game_world::area::AreaTableRes>>,
 }
 
 impl SnapshotTables<'_> {
@@ -483,6 +484,11 @@ impl SnapshotTables<'_> {
     /// `ChrClasses.dbc`; without it no class has a relic slot, the reference's bounds leg.
     pub(crate) fn classes(&self) -> Option<&ChrClasses> {
         self.classes.as_deref().map(|t| &t.0)
+    }
+
+    /// `AreaTable.dbc`, an unheld member's zone name.
+    pub(crate) fn areas(&self) -> Option<&benilla_formats::AreaTableCatalog> {
+        self.areas.as_deref().map(|t| &t.0)
     }
 
     /// The creature-type resolver's sources: the name cache and the form table.
@@ -888,6 +894,7 @@ fn target_tail_writes(
         viewer: tail.viewer.colour_store(),
         classes: tail.tables.classes(),
         types: tail.tables.types(&tail.names),
+        areas: tail.tables.areas(),
         loot_lists: tail.tables.loot_lists(),
         arena: tail.instance.active(),
         ask: true,
