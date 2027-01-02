@@ -53,7 +53,7 @@ pub(super) fn container(num_slots: u32, slots: &[(u32, ContainerSlot)]) -> Optio
 #[test]
 fn the_stock_bank_shows_28_slots_and_seven_bags() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = load("bank7");

@@ -163,7 +163,9 @@ impl super::UiScript {
     }
 }
 
-/// The verbs' shared argument read: a number is a line id, else a name and an optional text.
+/// The verbs' shared argument read: a number is a line id, chopped to a qword and its low dword
+/// kept (`0x500cbf`, `0x50ed3f`), so 2^63 or more is line 0, any line; else a name and an optional
+/// text.
 fn record_args(
     lua: &Lua,
     first: Value,
@@ -171,7 +173,7 @@ fn record_args(
     usage: &'static str,
 ) -> mlua::Result<(Option<String>, Option<String>, u32)> {
     if let Some(n) = lua.coerce_number(first.clone())? {
-        return Ok((None, None, n as i64 as u32));
+        return Ok((None, None, super::binding_abi::chop(n) as u32));
     }
     let Some(name) = super::binding_abi::optional_string(lua, &first) else {
         return Err(mlua::Error::runtime(usage));
@@ -307,5 +309,25 @@ mod tests {
         assert_eq!(can, None);
         assert!(s.eval::<()>("CanComplainChat()").is_err());
         assert!(s.eval::<()>("ComplainChat()").is_err());
+    }
+
+    /// 12340 chops a numeric line id to a qword and keeps its low dword (`0x500cbf`, `0x50ed3f`):
+    /// 2^32 + 5 is line 5, and 2^63 or more line 0, which matches any line.
+    #[test]
+    fn the_line_id_takes_12340s_chop() {
+        let lua = mlua::Lua::new();
+        let id_of = |v: f64| {
+            record_args(&lua, mlua::Value::Number(v), mlua::Value::Nil, "usage")
+                .unwrap()
+                .2
+        };
+        assert_eq!(id_of(4_294_967_301.0), 5);
+        assert_eq!(id_of(9_223_372_036_854_775_808.0), 0);
+        assert_eq!(id_of(f64::INFINITY), 0);
+        assert_eq!(id_of(f64::NAN), 0);
+        assert_eq!(id_of(-1.0), u32::MAX);
+        let mut records = ChatRecords::default();
+        records.record(line(0x01, 7, "Bob", "hi", 3), 1);
+        assert_eq!(records.find(None, None, 0).map(|(r, _)| r.line_id), Some(3));
     }
 }

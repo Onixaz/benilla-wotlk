@@ -1,5 +1,5 @@
 //! The instance-lockout verbs and their one stock caller, the SELF menu's reset row and its
-//! confirm. The family's chat lines have no Lua; `crate::windows::instance` composes and tests
+//! confirm. The family's chat lines have no Lua; `crate::frames::instance` composes and tests
 //! them.
 
 use benilla_ui::script::{MapRecordView, UiScript};

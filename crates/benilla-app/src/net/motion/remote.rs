@@ -1240,25 +1240,49 @@ fn decide_swim(
     point: &benilla_world::world_point::WorldPoint,
     facets: &benilla_world::terrain_stream::WorldFacets,
     modes: Option<&mut Mut<'_, super::UnitMoveModes>>,
+    dry: &mut Vec<crate::player::DryDecision>,
 ) -> Option<bool> {
     if super::spline::held_swim(b.flags, b.flags2).is_some() {
         return Some(false);
     }
     let was = b.flags & mf::SWIMMING != 0;
-    let swims = if b.transport != 0 {
-        false
-    } else {
-        let unit_flags = unit_flags?;
+    // The depth over the feet, `None` over no liquid, once the unit's room and the ground there
+    // are known; `Err` until then.
+    let depth = || {
         let at = [b.position.x, b.position.y, b.position.z];
         let claim = point.claim_at(benilla_world::world_point::Subject::Unit(e), at);
         if claim == benilla_world::liquid::LiquidClaim::Unknown
             || !facets.map().loaded_at(at[0], at[1])
         {
-            return None;
+            return Err(());
         }
-        let depth = point
+        Ok(point
             .liquid_at_claimed(claim, at)
-            .map(|hit| hit.surface_z - at[2]);
+            .map(|hit| hit.surface_z - at[2]))
+    };
+    // The dry branch's splash line (`0x730ded`), which runs whatever the start test said.
+    let mut splash = |depth: Option<f32>, h: f32| {
+        if !was {
+            dry.push(crate::player::DryDecision {
+                unit: crate::player::Decided::Unit(e),
+                depth: depth.unwrap_or(0.0),
+                h,
+                create: false,
+            });
+        }
+    };
+    let swims = if b.transport != 0 {
+        // A rider may not swim; its splash line runs once the world can answer it.
+        if let Ok(depth) = depth() {
+            splash(depth, b.collision_height);
+        }
+        false
+    } else {
+        let unit_flags = unit_flags?;
+        let Ok(depth) = depth() else {
+            return None;
+        };
+        splash(depth, b.collision_height);
         super::spline::block_swims(b, depth, b.collision_height, unit_flags)
     };
     if swims == was {
@@ -1317,6 +1341,8 @@ pub(in crate::net) fn move_remote_units(
         With<crate::game_world::transport::Transport>,
     >,
     index: Res<benilla_session::net::GuidIndex>,
+    // The dry decisions, for the splash line (`sound::water`); absent where nothing splashes.
+    mut dry: Option<ResMut<crate::player::DryDecisions>>,
 ) {
     use crate::units::creature_anim::{ease_strafe_yaw, strafe_body_offset, wrap_pi};
     let dt = time.delta_secs();
@@ -1393,9 +1419,19 @@ pub(in crate::net) fn move_remote_units(
                 ..
             } = body;
             let unit_flags = store.map(|s| s.0.unit_flags());
-            let mut decide =
-                |b: &mut MoveBlock| decide_swim(b, e, unit_flags, &point, &facets, modes.as_mut());
-            move_body(
+            let mut dried = Vec::new();
+            let mut decide = |b: &mut MoveBlock| {
+                decide_swim(
+                    b,
+                    e,
+                    unit_flags,
+                    &point,
+                    &facets,
+                    modes.as_mut(),
+                    &mut dried,
+                )
+            };
+            let moved = move_body(
                 block,
                 lists,
                 &mut rm.pending,
@@ -1411,7 +1447,11 @@ pub(in crate::net) fn move_remote_units(
                 &mut boarding,
                 &mut facets.source(),
                 applies.then(|| guid.map_or(0, |g| g.0)),
-            )
+            );
+            if let Some(dry) = dry.as_mut().filter(|_| !dried.is_empty()) {
+                dry.0.append(&mut dried);
+            }
+            moved
         };
         if let Some(found) = repick.take() {
             cue.tell(found);

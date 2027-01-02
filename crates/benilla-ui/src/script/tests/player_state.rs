@@ -129,6 +129,26 @@ fn each_modifier_side_reads_its_own_key() {
     assert!(flag(&s, "IsControlKeyDown()"));
 }
 
+/// 12340 reads the index through `_ftol2` (`0x514bbe`): past the i32 range or NaN it is
+/// 0x8000_0000, `UNKNOWN`, where the old read kept the low dword (2^32 + 1 was `LeftButton`).
+#[test]
+fn mouse_button_names_take_12340s_ftol() {
+    let s = UiScript::new().unwrap();
+    for arg in ["4294967297", "-4294967295", "0/0", "2^63", "2^31"] {
+        assert_eq!(
+            s.eval::<String>(&format!("return GetMouseButtonName({arg})"))
+                .unwrap(),
+            "UNKNOWN",
+            "GetMouseButtonName({arg})"
+        );
+    }
+    assert_eq!(
+        s.eval::<String>("return GetMouseButtonName('0x2')")
+            .unwrap(),
+        "RightButton"
+    );
+}
+
 #[test]
 fn mouse_button_names_follow_the_reference_index() {
     let s = UiScript::new().unwrap();

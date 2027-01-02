@@ -71,6 +71,9 @@ pub struct PetBookState {
     /// FrameXML looks up as `PET_TYPE_<token>`; `None` only while there is no book.
     pub token: Option<String>,
     pub slots: Vec<SpellSlotView>,
+    /// The pet bar's type 8-17 spell words, which `SMSG_PET_SPELLS` names (`0x5d6c6c`) for the
+    /// name lookup; no book index reaches them.
+    pub unlisted: Vec<SpellSlotView>,
 }
 
 /// The player's book: the skill-line tabs and the flat slot list they index into.
@@ -260,12 +263,12 @@ impl super::UiScript {
         super::live::set_test_pet_book(state)
     }
 
-    /// Take the `CastSpell(id, "pet")` calls out of the call stream as `(spell id, onSelf)`: each
-    /// is a `CMSG_PET_ACTION` with a type-1 word, not a player cast.
+    /// Take the pet spell casts out of the call stream as `(spell id, target)`: each goes to the
+    /// pet, not a player cast.
     #[cfg(any(test, feature = "fixtures"))]
-    pub fn take_pet_spell_casts(&mut self) -> Vec<(u32, bool)> {
+    pub fn take_pet_spell_casts(&mut self) -> Vec<(u32, CastAt)> {
         self.take_calls_where(|c| match c {
-            ScriptCall::CastPetSpell { spell_id, on_self } => Some((*spell_id, *on_self)),
+            ScriptCall::CastPetSpell { spell_id, at, .. } => Some((*spell_id, at.clone())),
             _ => None,
         })
     }
@@ -507,6 +510,7 @@ pub fn resolve_spell_by_name_with_pet(
     }
     pet.slots
         .iter()
+        .chain(&pet.unlisted)
         .filter(|s| !s.passive && s.name.eq_ignore_ascii_case(name))
         .filter(|s| match subtext {
             Some(want) => s
@@ -703,11 +707,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetKnownSlotFromHighestRankSlot(slot) -> the 1-based full-book slot holding the spell at
     // `slot` of [`HighestRankView`], 0 when `slot` is past it or the spell left the book
     // (`0x53b650`: `0x53b691` then `inc`). One number on every path. The argument is a bare
-    // `lua_tointeger` (`0x84e070`) with no usage check, so a non-number reads as 0 and answers 0.
+    // `lua_tointeger` (`0x84e070`, called at `0x53b65b`) with no usage check, so a non-number
+    // reads as 0 and answers 0, and so do NaN and anything past the i32 range.
     g.set(
         "GetKnownSlotFromHighestRankSlot",
         lua.create_function(|lua, slot: Option<Value>| {
-            let slot = super::binding_abi::coerced_number(lua, slot).round_ties_even() as i64;
+            let slot = i64::from(super::binding_abi::tointeger(
+                super::binding_abi::coerced_number(lua, slot),
+            ));
             let book = live_book();
             let known = usize::try_from(slot - 1)
                 .ok()
@@ -887,9 +894,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 live_spell_cooldown(lua, spell_id)
             };
             let (start, duration, enable) = match cooldown {
-                Some((start_ms, duration_ms, enabled)) => {
-                    let (start, duration) =
-                        (start_ms as f64 / 1000.0, f64::from(duration_ms) / 1000.0);
+                Some(read) => {
+                    let (start, duration, enabled) = super::clock::ms_triple(read);
                     if start + duration > now || !enabled {
                         (start, duration, i64::from(enabled))
                     } else {
@@ -946,14 +952,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if let Some(slot) = book_slot(&model, id, book_type) {
                     if !slot.passive {
                         let spell_id = slot.spell_id;
-                        call = Some(if is_pet_book(book_type) {
-                            ScriptCall::CastPetSpell { spell_id, on_self }
+                        let at = if on_self {
+                            CastAt::Player
                         } else {
-                            let at = if on_self {
-                                CastAt::Player
-                            } else {
-                                CastAt::Selection
-                            };
+                            CastAt::Selection
+                        };
+                        call = Some(if is_pet_book(book_type) {
+                            ScriptCall::CastPetSpell {
+                                spell_id,
+                                at,
+                                via_book: true,
+                            }
+                        } else {
                             ScriptCall::CastSpell {
                                 spell_id,
                                 at,
@@ -1050,9 +1060,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // CastSpellByName(name [, target]) (`0x540310`), what `SlashCmdList["CAST"]` and the secure
     // `spell` action call: the name is a string or `Usage:` (`0x54032c`), the target a unit token
-    // ([`super::calls::cast_at_arg`], `0x54037b`). A name the resolver finds casts through the
-    // book's dispatcher, as `CastSpell` does; `!name` casts past its cancel forks (`0x5403b0`), so
-    // a re-press never toggles the spell off.
+    // ([`super::calls::cast_at_arg`], `0x54037b`). A name found in the player's book, then the
+    // pet's (`0x540200`), casts through that book's dispatcher, as `CastSpell` does; `!name` casts
+    // past it (`0x5403b0`), so a re-press never toggles the spell off.
     g.set(
         "CastSpellByName",
         lua.create_function(|lua, (name, rest): (Value, MultiValue)| {
@@ -1070,14 +1080,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(at) = super::calls::cast_at_arg(lua, rest.front()) else {
                 return Ok(());
             };
-            let spell_id = resolve_spell_by_name(&live_book().book, &name).map(|s| s.spell_id);
-            if let Some(spell_id) = spell_id {
+            let found = {
+                let pet = live_pet_book(&crate::script::model_mut_of(lua));
+                resolve_spell_by_name_with_pet(&live_book().book, Some(&pet), &name)
+            };
+            if let Some((spell_id, pet_book)) = found {
+                let via_book = !name.starts_with('!');
                 super::calls::make(
                     lua,
-                    ScriptCall::CastSpell {
-                        spell_id,
-                        at,
-                        via_book: !name.starts_with('!'),
+                    if pet_book {
+                        ScriptCall::CastPetSpell {
+                            spell_id,
+                            at,
+                            via_book,
+                        }
+                    } else {
+                        ScriptCall::CastSpell {
+                            spell_id,
+                            at,
+                            via_book,
+                        }
                     },
                 );
             }
@@ -1340,6 +1362,7 @@ mod tests {
                 ..Default::default()
             };
             let _book = s.set_pet_book(PetBookState {
+                unlisted: Vec::new(),
                 token: Some("PET".into()),
                 slots: vec![slot(133, false), slot(17253, true)],
             });
@@ -1892,7 +1915,14 @@ mod tests {
                 s.run(&format!("CastSpell(1, BOOKTYPE_PET{arg})")).unwrap();
                 assert_eq!(
                     s.take_pet_spell_casts(),
-                    vec![(2649, on_self)],
+                    vec![(
+                        2649,
+                        if on_self {
+                            CastAt::Player
+                        } else {
+                            CastAt::Selection
+                        }
+                    )],
                     "CastSpell(1, BOOKTYPE_PET{arg})"
                 );
             }
@@ -1936,6 +1966,7 @@ mod tests {
     /// Avoidance (a passive, no autocast, `ACT_PASSIVE` 0x01).
     fn pet_book() -> PetBookState {
         PetBookState {
+            unlisted: Vec::new(),
             token: Some("PET".into()),
             slots: vec![
                 SpellSlotView {
@@ -1968,6 +1999,66 @@ mod tests {
                 },
             ],
         }
+    }
+
+    /// `CastSpellByName` and the `SPELL ` command search the player's book, then the pet's
+    /// (`0x540200`); a name in the pet bar alone has no book index for the command (`0x540650`).
+    #[test]
+    fn a_name_finds_the_pets_spell_after_the_players() {
+        crate::script::live::lending(&mut crate::script::live::TestView::default(), || {
+            let mut s = UiScript::new().unwrap();
+            s.set_spellbook(book());
+            let named = |id, name: &str| SpellSlotView {
+                spell_id: id,
+                name: name.into(),
+                ..Default::default()
+            };
+            let mut pet = pet_book();
+            // The player's book has Fireball too.
+            pet.slots.push(named(9001, "Fireball"));
+            pet.unlisted.push(named(9002, "Hurl"));
+            let _book = s.set_pet_book(pet);
+            let casts = |s: &mut UiScript, lua: &str| {
+                s.run(lua).unwrap();
+                (s.take_spell_casts(), s.take_pet_spell_casts())
+            };
+            let pet_at = |id, at| (Vec::new(), vec![(id, at)]);
+            let none = (Vec::new(), Vec::new());
+
+            assert_eq!(
+                casts(&mut s, r#"CastSpellByName("growl")"#),
+                pet_at(2649, CastAt::Selection)
+            );
+            assert_eq!(
+                casts(&mut s, r#"CastSpellByName("!Growl(Rank 1)", "player")"#),
+                pet_at(2649, CastAt::Unit("player".into()))
+            );
+            assert_eq!(casts(&mut s, r#"CastSpellByName("Growl(Rank 2)")"#), none);
+            assert_eq!(casts(&mut s, r#"CastSpellByName("Avoidance")"#), none);
+            assert_eq!(
+                casts(&mut s, r#"CastSpellByName("Hurl")"#),
+                pet_at(9002, CastAt::Selection)
+            );
+            assert_eq!(
+                casts(&mut s, r#"CastSpellByName("Fireball")"#).1,
+                Vec::new(),
+                "a name in both books stays the player's"
+            );
+
+            s.execute_binding("SPELL Growl", false).unwrap();
+            assert_eq!(
+                (s.take_spell_casts(), s.take_pet_spell_casts()),
+                pet_at(2649, CastAt::Selection)
+            );
+            s.execute_binding("SPELL Hurl", false).unwrap();
+            assert_eq!((s.take_spell_casts(), s.take_pet_spell_casts()), none);
+
+            // No pet.
+            let _book = s.set_pet_book(PetBookState::default());
+            assert_eq!(casts(&mut s, r#"CastSpellByName("Growl")"#), none);
+            s.execute_binding("SPELL Growl", false).unwrap();
+            assert_eq!((s.take_spell_casts(), s.take_pet_spell_casts()), none);
+        });
     }
 
     #[test]
@@ -2128,7 +2219,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 s.take_pet_spell_casts(),
-                vec![(2649, false)],
+                vec![(2649, CastAt::Selection)],
                 "the passive refused"
             );
             assert_eq!(s.take_spell_casts(), vec![(133, CastAt::Selection)]);
@@ -2423,6 +2514,28 @@ mod tests {
                 .unwrap(),
             3
         );
+    }
+
+    /// The slot is `lua_tointeger` less one (`0x53b65b`), checked unsigned against the view:
+    /// half rounds to even, and NaN and every number past the i32 range answer 0, -2^63 and below
+    /// as well, where a 64-bit conversion less one overflowed.
+    #[test]
+    fn the_known_slot_takes_12340s_tointeger() {
+        let mut s = UiScript::new().unwrap();
+        s.set_spellbook(ranked_book());
+        for (arg, want) in [
+            ("1.5", 4),
+            ("2.5", 4),
+            ("-1 / 0", 0),
+            ("-2 ^ 63", 0),
+            ("-1e19", 0),
+            ("1 / 0", 0),
+            ("0 / 0", 0),
+            ("2 ^ 32 + 1", 0),
+        ] {
+            let call = format!("return GetKnownSlotFromHighestRankSlot({arg})");
+            assert_eq!(s.eval::<i64>(&call).unwrap(), want, "{call}");
+        }
     }
 
     /// The fold stops at the tab edge (the deviation on [`HighestRankView`]): a tab's last spell

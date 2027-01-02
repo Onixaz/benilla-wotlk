@@ -182,7 +182,9 @@ impl Plugin for CameraShakePlugin {
                         .in_set(WorldStage::Present)
                         .before(crate::sound::EmitterPump),
                 )
-                    .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
+                    .run_if(not(resource_exists::<
+                        crate::runtime::run_mode::CaptureMode,
+                    >)),
             );
     }
 }

@@ -199,9 +199,12 @@ fn load_town(lua: &Lua, town: Option<usize>) {
     super::live::unique_signal(&mut super::model_mut_of(lua), "MINIMAP_UPDATE_TRACKING");
 }
 
-/// A number argument truncated toward zero, as `lua_tonumber` feeds the `int64` cast.
+/// A number argument chopped to a qword, its low dword kept as an unsigned row number (`0x57f1e0`,
+/// `0x57f3c3`, then less one against the row count unsigned): 2^32 + 1 is row 1, a negative none.
 fn index_arg(lua: &Lua, v: &Value) -> mlua::Result<Option<i64>> {
-    Ok(lua.coerce_number(v.clone())?.map(|n| n as i64))
+    Ok(lua
+        .coerce_number(v.clone())?
+        .map(|n| i64::from(super::binding_abi::chop(n) as u32)))
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
