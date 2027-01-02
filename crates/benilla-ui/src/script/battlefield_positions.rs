@@ -1,6 +1,7 @@
 //! The battleground position verbs `WorldMapFrame.lua` and `Blizzard_BattlefieldMinimap.lua` poll
 //! to place teammates and the flag carriers (`MSG_BATTLEGROUND_PLAYER_POSITIONS`, `0x54b3f0`), each
-//! read through the live view when called and projected onto the displayed map here.
+//! read through the live view when called and projected onto the displayed map here; and the
+//! battlefield vehicle verbs they poll beside them (`0x54a140`, `0x54c4d0`).
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -25,6 +26,24 @@ pub struct BattlefieldFlagLive {
     pub packet: WorldMapPoint,
     /// `"AllianceFlag"` or `"HordeFlag"` (`0x54d010`).
     pub token: Option<&'static str>,
+}
+
+/// A listed vehicle as `GetBattlefieldVehicleInfo` reads it (`0x54c4d0`).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct BattlefieldVehicleLive {
+    /// The unit's position on the current map.
+    pub at: WorldMapPoint,
+    /// The unit name, `None` while asked.
+    pub name: Option<String>,
+    /// `UNIT_FLAG_POSSESSED`.
+    pub possessed: bool,
+    /// The row's type (`0xad6b14`), `None` for a row not tracked.
+    pub kind: Option<&'static str>,
+    /// The world facing, radians.
+    pub facing: f32,
+    /// The client controls the unit (`0x714ac0`).
+    pub is_player: bool,
+    pub alive: bool,
 }
 
 fn three(lua: &Lua, uv: (f32, f32), third: Option<&str>) -> mlua::Result<MultiValue> {
@@ -112,12 +131,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetNumBattlefieldVehicles() (`0x54a140`) counts the vehicle list `0x549740` gathers from the
-    // map's vehicle units, and GetBattlefieldVehicleInfo(i) (`0x54c4d0`) answers nothing past it.
-    // benilla models no vehicle (#235), so the list is empty.
     g.set(
         "GetNumBattlefieldVehicles",
-        lua.create_function(|_, ()| Ok(0))?,
+        lua.create_function(|_, ()| {
+            Ok(read(|l| l.battlefield_vehicle_count()).unwrap_or(0) as i64)
+        })?,
     )?;
     // GetNumArenaOpponents() (`0x54a2c0`): the leading slots holding an opponent or a pet (`0x549630`), 0 without them.
     g.set(
@@ -126,11 +144,36 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(super::live::read_live(|l| l.arena_opponent_count()).unwrap_or(0) as i64)
         })?,
     )?;
+    // Eight values, or none: past the end, not held or off the displayed map (`0x54c6cc`).
     g.set(
         "GetBattlefieldVehicleInfo",
         lua.create_function(|lua, index: Value| {
-            chop_arg(lua, index, "Usage: GetBattlefieldVehicleInfo(index)")?;
-            Ok(MultiValue::new())
+            let index = chop_arg(lua, index, "Usage: GetBattlefieldVehicleInfo(index)")?;
+            let Some(row) =
+                index0(index).and_then(|i| read(|l| l.battlefield_vehicle(i)).flatten())
+            else {
+                return Ok(MultiValue::new());
+            };
+            let Some((x, y)) = super::worldmap::with_map(lua, |wm| wm.vehicle_point(row.at)) else {
+                return Ok(MultiValue::new());
+            };
+            let name = row
+                .name
+                .unwrap_or_else(|| super::get_text::unknown_being(lua));
+            let kind = match row.kind {
+                Some(kind) => Value::String(lua.create_string(kind)?),
+                None => Value::Nil,
+            };
+            Ok(MultiValue::from_vec(vec![
+                Value::Number(f64::from(x)),
+                Value::Number(f64::from(y)),
+                Value::String(lua.create_string(name)?),
+                Value::Boolean(row.possessed),
+                kind,
+                Value::Number(f64::from(row.facing)),
+                Value::Boolean(row.is_player),
+                Value::Boolean(row.alive),
+            ]))
         })?,
     )?;
     Ok(())
@@ -150,6 +193,7 @@ mod tests {
         flags: Vec<BattlefieldFlagLive>,
         requests: Cell<u32>,
         arena: usize,
+        vehicles: Vec<BattlefieldVehicleLive>,
     }
 
     impl LiveState for View {
@@ -188,6 +232,12 @@ mod tests {
         }
         fn arena_opponent_count(&self) -> usize {
             self.arena
+        }
+        fn battlefield_vehicle_count(&self) -> usize {
+            self.vehicles.len()
+        }
+        fn battlefield_vehicle(&self, index: usize) -> Option<BattlefieldVehicleLive> {
+            self.vehicles.get(index).cloned()
         }
     }
 
@@ -306,5 +356,41 @@ mod tests {
         s.with_live(&mut view, |s| {
             assert_eq!(s.eval::<i64>("return GetNumArenaOpponents()").unwrap(), 3);
         });
+    }
+
+    /// The count reads the view; a row off the displayed map, past the end or before it answers
+    /// nothing (`0x54c6cc`), and a non-number raises (`0x54c4e9`).
+    #[test]
+    fn the_vehicle_verbs_answer_nothing_without_a_point() {
+        let mut s = UiScript::new().unwrap();
+        assert_eq!(
+            s.eval::<i64>("return GetNumBattlefieldVehicles()").unwrap(),
+            0
+        );
+        let mut view = View {
+            vehicles: vec![BattlefieldVehicleLive {
+                at: WorldMapPoint::flat(489, 1000.0, 1400.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        s.with_live(&mut view, |s| {
+            assert_eq!(
+                s.eval::<i64>("return GetNumBattlefieldVehicles()").unwrap(),
+                1
+            );
+            for i in ["1", "'1.9'", "0", "2", "-1"] {
+                let got = s.arity(&format!("GetBattlefieldVehicleInfo({i})")).unwrap();
+                assert_eq!(got, 0, "index {i}");
+            }
+        });
+        let err = s
+            .run("GetBattlefieldVehicleInfo('q')")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("Usage: GetBattlefieldVehicleInfo(index)"),
+            "{err}"
+        );
     }
 }

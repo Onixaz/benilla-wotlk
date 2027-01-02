@@ -6,9 +6,9 @@
 
 use bevy::prelude::*;
 
-use crate::entities::MissileSound;
-use crate::net::ActiveMover;
+use crate::units::entities::MissileSound;
 use benilla_assets::WorldAssets;
+use benilla_session::net::ActiveMover;
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{let_go, play_kit_ext, KitRef, PlayExtras, Priority, SoundCategory, SoundKits};

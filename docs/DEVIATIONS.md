@@ -53,7 +53,7 @@ addon calls (#399).
   friend, invite, conversation or block row, and with every count at 0 no such row exists.
 - **The console screen.** benilla has no drop-down console: a console line comes in through
   `/console` and its output is a system line in chat. Of the console's own fourteen commands
-  (`0x766240`-`0x766265`) only `repeat` is built (`crates/benilla-app/src/console.rs`); the
+  (`0x766240`-`0x766265`) only `repeat` is built (`crates/benilla-app/src/host/console.rs`); the
   thirteen that set the screen's look, size, font and history act on a screen benilla does not
   draw and are not registered.
 - **Knowledge base.** The help frame downloads its articles over HTTP from a Blizzard web
@@ -209,7 +209,7 @@ issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 | `SoundSamplePreferences` | 12340 loads it and never reads it |
 | `SoundWaterType` | 12340 loads it and never reads it |
 | `UISoundLookups` | 12340 loads it and never reads it |
-| `VideoHardware` | the graphics defaults by video card (`0x76ba30`). Its newest cards are from about 2006 and cannot run benilla, so every card that can takes the fallback row, 693, whose values the CVar table already holds (`crates/benilla-app/src/cvars/table.rs`). 12340 also keeps the last run's row in the Windows registry and asks "Hardware changed. Reload default settings?" when it differs (`0x76b620`); here it never would, so benilla keeps no such record and never asks |
+| `VideoHardware` | the graphics defaults by video card (`0x76ba30`). Its newest cards are from about 2006 and cannot run benilla, so every card that can takes the fallback row, 693, whose values the CVar table already holds (`crates/benilla-app/src/host/cvars/table.rs`). 12340 also keeps the last run's row in the Windows registry and asks "Hardware changed. Reload default settings?" when it differs (`0x76b620`); here it never would, so benilla keeps no such record and never asks |
 | `WorldChunkSounds` | the per-chunk zone sound override (`0x4cd870` builds it, `0x4c68e0` reads it on each location update) looks up a table that has no rows in 3.3.5a, so it never overrides anything |
 | `WorldSafeLocs` | read only by the admin `worldport` console command (`0x407210`), not planned (#1119); the graveyard branch of `GetMapLandmarkInfo` (`0x545a30`) never runs, since the landmark builder (`0x546310`) never sets its flag |
 
@@ -218,7 +218,7 @@ issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 On macOS benilla answers as the Mac build of 12340: `IsMacClient()` is 1, the `platform="mac"` rows
 of a binding file register, and the Mac build's own 23 verbs and 12 CVars exist
 (`crates/benilla-ui/src/script/mac_client.rs`, `REGISTERED_MAC` in
-`crates/benilla-app/src/cvars/table.rs`). What those verbs drive is left out, and the UI layer
+`crates/benilla-app/src/host/cvars/table.rs`). What those verbs drive is left out, and the UI layer
 (`crates/benilla-app/assets/ui/FrameXMLFixes.xml`) hides `GameMenuButtonMacOptions` and restores
 `GameMenuFrame`'s height and `GameMenuButtonUIOptions`'s anchor so the game menu is the same on
 every platform. The addresses in this table are the Mac build's.
@@ -241,7 +241,7 @@ macOS's IOKit power manager table instead, as `sysinfo` reports none there.
 - **12340:** A `<Model>` widget draws its model in the UI pass at its pane's rect, with no cap on
   how many panes draw at once (`0x960240` queues `0x95fc30` for each).
 - **benilla:** at most 32 panes draw at once (`UI_MODEL_FRAMES` in
-  `crates/benilla-app/src/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
+  `crates/benilla-app/src/ui_host/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
   frame camera is spawned up front on a render layer of its own, so the pool is fixed.
 
 ## Mouse look
@@ -292,7 +292,7 @@ set animating.
 | Static doodads (`crates/benilla-scene/src/static_gx/cull.rs`) | tests each placement's sphere (`0x799980`) | bakes a 133 yd cell into one draw and tests the cell's box, so a kept cell draws the placements 12340 would have culled |
 | Terrain (`crates/benilla-scene/src/scene_draw/terrain.rs`) | draws each chunk of the render-chunk list by itself (`0x799e80`-`0x799ee2`) | draws a cell of 4 by 4 chunks as one mesh when the list names any of them |
 | A kept model's batches (`crates/benilla-scene/src/scene_draw/views.rs`) | draws them all (`0x821c7f`) | drops the ones whose own box is off screen |
-| A culled rig (`crates/benilla-app/src/creature_anim/lod.rs`) | unlinks the model at once (`0x823f10`) | stops posing it after half a second out of the list, so a camera swing costs no table moves |
+| A culled rig (`crates/benilla-app/src/units/creature_anim/lod.rs`) | unlinks the model at once (`0x823f10`) | stops posing it after half a second out of the list, so a camera swing costs no table moves |
 | A hidden batch, or one of a unit or GameObject the culls left out (`crates/benilla-world/src/model_render/park.rs`) | leaves it in place (`0x793205` moves the model alone) | puts its mesh down after 30 frames undrawn, which takes it out of every per-mesh pass, and takes it up on the frame it is drawn again |
 | A left-out doodad's batches (`crates/benilla-scene/src/model_visibility/mod.rs`) | not reached at all (`0x821a20` walks the linked models) | one walk in 32 tests each for range, fade and window, so the hidden ones put their meshes down |
 | A culled body's shade (`crates/benilla-world/src/entity_shade.rs`) | samples it in every world object update (`0x7a06a0` at `0x7a1e44`) | keeps the sample running and writes the parts on the frame a cull keeps the body |
@@ -482,6 +482,16 @@ means and records the difference here.
   while any loot window is open.
 - **benilla:** shows it on every tooltip built with a zero requester; a held token, whose requester
   is the player (`0x630789`), still shows none.
+
+### Item tooltip: the charges of an item seen before you own it
+
+- **12340:** A tooltip source that holds no item object passes the builder a cleared block, whose
+  charges start at -1 (`0x50f5ef`, `0x50f611`), and the charges line prints the block's number without
+  its sign (`0x62c2f6`, `0x62c333`). The loot window and a recipe's product put the template's number
+  there first (`0x62e61d`, `0x62ec12`). A quest's items (`0x62e72f`), a loot roll (`0x630141`), an
+  inspected unit's gear (`0x62e41f`), a dungeon reward (`0x630b35`, `0x630c22`) and a recipe's reagent
+  (`0x62ed01`) do not, so an item with 5 charges reads "1 Charge" there and "5 Charges" in the bag.
+- **benilla:** prints the template's number for all of them.
 
 ### GameObject tooltip: a drop item's late name
 
@@ -943,6 +953,19 @@ means and records the difference here.
 - **benilla:** stands it where the old transport carried it, and writes no place or facing of the
   new one's; a refused start or stop does not move it. A unit whose first move is such a status, with
   no transport to leave, stands at the packet's own world place.
+
+### A unit that changes transport on its path: the path's end and its final facing
+
+- **12340:** A unit that boards, changes or leaves a transport with a path under way takes the path
+  into the new frame (`0x98b96b` -> `0x98b770`). That carries the path's points, but not the end
+  point kept beside them (`+0x1f8`), where the unit is put when the path runs out (`0x6eb10d`). It
+  also puts the field of the final facing (`+0x10`) through the matrix as a point and then adds the
+  turn to its first number as if it were an angle (`0x98b78d`, `0x98b7a4`), whatever the field
+  holds: an angle, a point to look at or an object's guid. So the unit walks the right way and then
+  jumps to the end's numbers read in the wrong frame, on a ship's deck far from the deck, and faces
+  a wrong way.
+- **benilla:** carries the end point with the path, turns an angle by the turn, carries a point
+  through the matrix and leaves a guid alone.
 
 ### Scene cull: the invisible stalker in a building
 

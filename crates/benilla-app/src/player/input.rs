@@ -17,7 +17,7 @@ pub(super) struct LookInput {
 /// The mouse terms come from [`camera::WorldMouse`], never the device: the reference's mouse bits
 /// are bindings, so a press the UI took sets neither.
 pub(super) fn look_input(
-    binds: &crate::bindings::BindingsState,
+    binds: &crate::host::bindings::BindingsState,
     player: &Player,
     rig: &CameraControl,
 ) -> LookInput {
@@ -41,27 +41,27 @@ pub(super) fn look_input(
             bit::LEFT_MOUSE,
         );
         set(
-            binds.pressed(crate::bindings::Input::MoveForward),
+            binds.pressed(crate::host::bindings::Input::MoveForward),
             bit::FORWARD,
         );
         set(
-            binds.pressed(crate::bindings::Input::MoveBackward),
+            binds.pressed(crate::host::bindings::Input::MoveBackward),
             bit::BACKWARD,
         );
         set(
-            binds.pressed(crate::bindings::Input::StrafeLeft),
+            binds.pressed(crate::host::bindings::Input::StrafeLeft),
             bit::STRAFE_LEFT,
         );
         set(
-            binds.pressed(crate::bindings::Input::StrafeRight),
+            binds.pressed(crate::host::bindings::Input::StrafeRight),
             bit::STRAFE_RIGHT,
         );
         set(
-            binds.pressed(crate::bindings::Input::TurnLeft),
+            binds.pressed(crate::host::bindings::Input::TurnLeft),
             bit::TURN_LEFT,
         );
         set(
-            binds.pressed(crate::bindings::Input::TurnRight),
+            binds.pressed(crate::host::bindings::Input::TurnRight),
             bit::TURN_RIGHT,
         );
         set(player.autorun, bit::AUTORUN);
@@ -108,7 +108,7 @@ mod tests {
 
     fn word(player: &Player) -> u32 {
         look_input(
-            &crate::bindings::BindingsState::default(),
+            &crate::host::bindings::BindingsState::default(),
             player,
             &CameraControl::default(),
         )

@@ -14,9 +14,9 @@ use kira::sound::FromFileError;
 
 use benilla_formats::{AreaSoundCatalog, Chain};
 
-use crate::net::{ServerSoundKind, ServerSoundMessage};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
+use benilla_session::net::{ServerSoundKind, ServerSoundMessage};
 use benilla_world::lighting::GameClock;
 
 use super::advanced::AdvancedSounds;
@@ -267,9 +267,9 @@ pub(super) fn zone_audio(
     real: Res<Time<bevy::time::Real>>,
     world: benilla_world::world_point::WorldPoint,
     mut slots: ResMut<ZoneSoundSlots>,
-    screen_effect: Res<crate::death::screen_effect::ActiveScreenEffect>,
-    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
-    ids: Option<Res<crate::area::ZoneIds>>,
+    screen_effect: Res<crate::player::death::screen_effect::ActiveScreenEffect>,
+    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
+    ids: Option<Res<crate::game_world::area::ZoneIds>>,
 ) {
     let (Some(areas), Some(mut kits), Some(assets)) = (areas, kits, assets) else {
         return;
@@ -295,7 +295,9 @@ pub(super) fn zone_audio(
     }
 
     // The area the zone update resolved at its step (`0x78f020`), never the per-frame world state.
-    zone.area = ids.as_deref().and_then(crate::area::ZoneIds::sound_area);
+    zone.area = ids
+        .as_deref()
+        .and_then(crate::game_world::area::ZoneIds::sound_area);
 
     // The idle writes the time of day when it moved (`0x4c9933`), then selects.
     if slots.time_of_day != phase {
@@ -1039,11 +1041,11 @@ fn stop_zone_ambience(zone: &mut ZoneAudio) {
 /// group muted (all sound off, the group off or a movie playing) stops its streams before the set
 /// returns (`0x4d15e2`, `0x4d1582`).
 pub(super) fn on_enable_cvar(
-    ev: On<crate::cvars::CvarChanged>,
+    ev: On<crate::host::cvars::CvarChanged>,
     zone: Option<NonSendMut<ZoneAudio>>,
     mut slots: Option<ResMut<ZoneSoundSlots>>,
     config: Res<SoundConfig>,
-    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
+    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
     time: Res<Time>,
 ) {
     let music = ev.is("Sound_EnableMusic");
@@ -1468,7 +1470,7 @@ fn play_music(
     out: Option<NonSendMut<SoundOutput>>,
     assets: Option<Res<WorldAssets>>,
     config: Option<Res<SoundConfig>>,
-    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
+    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
     mut slots: Option<ResMut<ZoneSoundSlots>>,
 ) {
     let (Some(mut zone), Some(mut out), Some(config)) = (zone, out, config) else {
@@ -1546,8 +1548,8 @@ fn server_sounds(
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
     transforms: Query<&Transform, Without<Camera3d>>,
-    movers: Query<(), With<crate::net::ActiveMover>>,
-    net_objects: Query<&crate::net::NetEntity>,
+    movers: Query<(), With<benilla_session::net::ActiveMover>>,
+    net_objects: Query<&benilla_session::net::NetEntity>,
 ) {
     if msgs.is_empty() {
         return;
@@ -1633,23 +1635,41 @@ fn server_sound_extras(
     }
 }
 
-/// `OnExit(InWorld)`: the world soundscape stops on a 250 ms declick, not the musical fades.
-fn leave_world(
-    mut zone: NonSendMut<ZoneAudio>,
-    mut slots: ResMut<ZoneSoundSlots>,
-    time: Res<Time>,
-    config: Option<Res<SoundConfig>>,
-    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
-) {
-    let cx =
-        zone_slots::music_context(time.elapsed_secs_f64(), config.as_deref(), movie.as_deref());
-    stop_world_soundscape(&mut zone, &mut slots, "left world", cx);
-    // The Lua slot only here: a loading cover stops it at its end (`0x409605` -> `0x4c93b0`).
-    drop_lua_music(&mut zone);
-    // The game's destroy clears the screen effect (`0x406616`).
-    slots.set_screen_effect_sounds(None, 0, 0, cx);
-    // 12340 clears the kit at the next game's init (`0x40557d`), with no zone update between.
-    slots.set_weather_kit(-1);
+/// The music selection's inputs at this step.
+fn music_context_of(world: &World) -> zone_slots::MusicContext {
+    zone_slots::music_context(
+        world
+            .get_resource::<Time>()
+            .map_or(0.0, |t| t.elapsed_secs_f64()),
+        world.get_resource::<SoundConfig>(),
+        world.get_resource::<crate::windows::movie::MoviePlaying>(),
+    )
+}
+
+/// The game's destroy clears the screen effect (`0x406616`), and its sounds with it.
+pub(crate) fn clear_screen_effect(world: &mut World) {
+    let cx = music_context_of(world);
+    if let Some(mut slots) = world.get_resource_mut::<ZoneSoundSlots>() {
+        slots.set_screen_effect_sounds(None, 0, 0, cx);
+    }
+}
+
+/// The zone sounds' shutdown (`0x4c9bf0`): the world soundscape stops on a 250 ms declick, not the
+/// musical fades.
+pub(crate) fn leave_world(world: &mut World) {
+    let cx = music_context_of(world);
+    if !world.contains_resource::<ZoneSoundSlots>() {
+        return;
+    }
+    world.resource_scope(|world, mut slots: Mut<ZoneSoundSlots>| {
+        if let Some(mut zone) = world.get_non_send_resource_mut::<ZoneAudio>() {
+            stop_world_soundscape(&mut zone, &mut slots, "left world", cx);
+            // The Lua slot only here: a loading cover stops it at its end (`0x409605` -> `0x4c93b0`).
+            drop_lua_music(&mut zone);
+        }
+        // 12340 clears the kit at the next game's init (`0x40557d`), with no zone update between.
+        slots.set_weather_kit(-1);
+    });
 }
 
 /// A new world's load clears the screen effect (`0x403bb7`) and weather kit (`0x403be9`) sounds.
@@ -1746,7 +1766,7 @@ pub(super) fn stop_for_restart(world: &mut World) {
         .map_or(0.0, |t| t.elapsed_secs_f64());
     let cx = {
         let config = world.get_resource::<SoundConfig>();
-        let movie = world.get_resource::<crate::ui_movie::MoviePlaying>();
+        let movie = world.get_resource::<crate::windows::movie::MoviePlaying>();
         zone_slots::music_context(now, config, movie)
     };
     if let Some(mut slots) = world.get_resource_mut::<ZoneSoundSlots>() {
@@ -1873,12 +1893,8 @@ pub(super) fn plugin(app: &mut App) {
                 .in_set(crate::game_loop::NetStep::Startup),
         )
         .add_systems(
-            OnEnter(crate::char_select::ClientState::InWorld),
+            OnEnter(benilla_session::char_select::ClientState::InWorld),
             reset_intro_cooldowns,
-        )
-        .add_systems(
-            OnExit(crate::char_select::ClientState::InWorld),
-            leave_world,
         );
 }
 
@@ -1961,10 +1977,10 @@ mod tests {
         reap_stopped_bed, server_sound_extras, slot_holds, start_bed, stop_lua_music,
         stop_world_soundscape, OpenedBed, ZoneAudio,
     };
-    use crate::net::{ServerSoundKind, ServerSoundMessage};
     use crate::sound::kit::{placement, SoundKits};
     use crate::sound::mixer;
     use crate::sound::zone_slots::{DesiredMusic, ZoneSoundSlots};
+    use benilla_session::net::{ServerSoundKind, ServerSoundMessage};
     use bevy::prelude::{Vec3, World};
     use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
     use kira::sound::{FromFileError, PlaybackState};
@@ -3003,7 +3019,7 @@ mod tests {
                 ambience: [7, 8],
                 reverb: 9,
             };
-            world.insert_resource(crate::loading_screen::LoadingScreen::test_covering());
+            world.insert_resource(crate::glue::loading_screen::LoadingScreen::test_covering());
         }
         app.world_mut()
             .run_system_cached(crate::sound::feed_world_hold)
@@ -3024,7 +3040,7 @@ mod tests {
         );
 
         app.world_mut()
-            .insert_resource(crate::loading_screen::LoadingScreen::default());
+            .insert_resource(crate::glue::loading_screen::LoadingScreen::default());
         app.world_mut()
             .run_system_cached(crate::sound::feed_world_hold)
             .expect("runs");
@@ -3102,7 +3118,7 @@ mod tests {
     }
 
     fn set(app: &mut bevy::prelude::App, name: &str, new: &str) {
-        app.world_mut().trigger(crate::cvars::CvarChanged {
+        app.world_mut().trigger(crate::host::cvars::CvarChanged {
             name: name.into(),
             old: String::new(),
             new: new.into(),
@@ -4612,7 +4628,7 @@ mod tests {
     /// (`0x4c93d1`, `0x4c93dc`). Timed on the mock device's own clock.
     #[test]
     fn the_loading_screen_keeps_the_streams_and_its_drop_stops_them() {
-        use crate::loading_screen::LoadingScreen;
+        use crate::glue::loading_screen::LoadingScreen;
         let (mut device, mut app) = enable_rig();
         app.insert_resource(LoadingScreen::test_covering())
             .add_systems(bevy::prelude::PreUpdate, crate::sound::feed_world_hold);
@@ -4938,7 +4954,7 @@ mod tests {
     /// The drop stops what the screen covered, never a `PlayMusic` of the frame it drops in or later.
     #[test]
     fn a_play_after_the_loading_screens_drop_is_not_stopped() {
-        use crate::loading_screen::LoadingScreen;
+        use crate::glue::loading_screen::LoadingScreen;
         let mut app = bevy::prelude::App::new();
         app.insert_resource(bevy::prelude::Time::<()>::default())
             .init_resource::<crate::sound::SoundConfig>()

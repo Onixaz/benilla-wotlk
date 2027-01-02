@@ -8,6 +8,9 @@ use bevy::ecs::schedule::{InternedSystemSet, NodeId, ScheduleLabel, SystemKey};
 
 use super::*;
 
+/// The schedules around the loop's pass, and the messages that cross into its next one.
+mod edges;
+
 /// Every slot a system can sit in, in run order; `Paint`, its world update and its render only
 /// through their steps.
 pub(crate) fn slots() -> Vec<(&'static str, InternedSystemSet)> {
@@ -227,36 +230,38 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::game_loop::", "Timers"),
     // The input pass (`0x480410`): every key and click, in arrival order, its UI handlers then its
     // binding (`bindings::run_input_pass`).
-    ("benilla_app::bindings::", "Input"),
+    ("benilla_app::host::bindings::", "Input"),
     ("benilla_app::sound::toggle_mute", "Input"),
-    ("benilla_app::debug_panel::", "Input"),
-    ("benilla_app::ui_chat::", "Input"),
-    ("benilla_app::ui_pet::", "Input"),
-    ("benilla_app::ui_tradeskill::", "Input"),
+    ("benilla_app::dev::debug_panel::", "Input"),
+    ("benilla_app::windows::chat::", "Input"),
+    ("benilla_app::windows::tradeskill::", "Input"),
+    // The window's minimize and restore, its own message there (`0x690319`).
+    ("benilla_app::host::video::watch_minimized", "Input"),
     // The dev instruments that drive the client as a player does ([`Probe::Act`]).
-    ("benilla_app::capture::", "Input"),
-    ("benilla_app::train::", "Input"),
+    ("benilla_app::dev::capture::", "Input"),
+    ("benilla_app::dev::train::", "Input"),
     // The network poll (`0x47dc20`): each packet's handler, and what the world drops on a leave.
-    ("benilla_app::char_select::", "Net"),
+    ("benilla_app::glue::char_select::", "Net"),
     // The ghost bit's and the auras' handlers pick the screen effect's row (`0x6df769`, `0x71ea17`).
-    ("benilla_app::death::screen_effect::", "Net"),
-    ("benilla_app::entities::model_scale::", "Net"),
-    ("benilla_app::entities::collision_height::", "Net"),
-    ("benilla_app::entities::stamp_arrivals", "Net"),
-    ("benilla_app::entities::publish_world_units", "Net"),
+    ("benilla_app::player::death::screen_effect::", "Net"),
+    ("benilla_app::units::entities::model_scale::", "Net"),
+    ("benilla_app::units::entities::collision_height::", "Net"),
+    ("benilla_app::units::entities::stamp_arrivals", "Net"),
+    ("benilla_app::units::entities::publish_world_units", "Net"),
     // A game object's state, sequence and door collision change in the values update's field
     // handler (`0x711050` -> `0x70d690` at `0x7110a4`) and the GameObject packets' handlers.
-    ("benilla_app::go_anim::", "Net"),
-    ("benilla_app::facet_objects::set_door_solid_bits", "Net"),
-    ("benilla_app::nameplates::", "Net"),
+    ("benilla_app::game_world::go_anim::", "Net"),
+    (
+        "benilla_app::game_world::facet_objects::set_door_solid_bits",
+        "Net",
+    ),
+    ("benilla_app::units::nameplates::", "Net"),
     ("benilla_app::net::", "Net"),
-    ("benilla_app::poi_marker::", "Net"),
-    ("benilla_app::probe_shield::", "Net"),
-    ("benilla_app::query_cache::", "Net"),
-    ("benilla_app::quest_markers::query::", "Net"),
-    ("benilla_app::screenshot::", "Net"),
+    ("benilla_app::game_world::poi_marker::", "Net"),
+    ("benilla_app::dev::probe_shield::", "Net"),
+    ("benilla_app::units::quest_markers::query::", "Net"),
+    ("benilla_app::host::screenshot::", "Net"),
     ("benilla_app::sound::engine::", "Net"),
-    ("benilla_app::sound::money::", "Net"),
     // The sound engine's heartbeat on the poll (`0x87c9be` registers `0x87c4b0`): the device, the
     // glue music, the voice budget, the kit cache and the instruments that play through it.
     ("benilla_app::sound::apply_focus_gate", "Net"),
@@ -267,88 +272,86 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::kit::evict_kit_cache", "Net"),
     ("benilla_app::sound::probe::", "Net"),
     ("benilla_app::sound::zone::report_stream_voices", "Net"),
-    // The game's destroy drops the movement's state (`0x4065e6`), here off the session's end.
-    (
-        "benilla_app::player::wire_in::release_on_session_end",
-        "Net",
-    ),
     ("benilla_app::spell::group_relation::", "Net"),
     ("benilla_app::spell::mods::", "Net"),
-    ("benilla_app::swing_refusal::", "Net"),
-    ("benilla_app::tutorial::", "Net"),
-    ("benilla_app::ui_action::ranks::", "Net"),
-    ("benilla_app::ui_action::track_learned_abilities", "Net"),
-    ("benilla_app::ui_instance::", "Net"),
-    ("benilla_app::ui_items::", "Net"),
-    ("benilla_app::ui_loot::", "Net"),
-    ("benilla_app::ui_party::", "Net"),
-    ("benilla_app::ui_script::lifecycle::", "Net"),
-    ("benilla_app::vehicle::passenger::", "Net"),
+    ("benilla_app::windows::tutorial::", "Net"),
+    ("benilla_app::windows::action::ranks::", "Net"),
+    (
+        "benilla_app::windows::action::track_learned_abilities",
+        "Net",
+    ),
+    ("benilla_app::windows::items::", "Net"),
+    ("benilla_app::windows::loot::", "Net"),
+    ("benilla_app::ui_host::script::lifecycle::", "Net"),
+    ("benilla_app::units::vehicle::passenger::", "Net"),
     // The mover's vehicle rig facts after the packet stream: the legal facing range (`0x6eaa50`,
     // read by the key turn clamp `0x6f0f70` and the free-look sync `0x6023d0` through `0x71c1e0`)
     // and the fixed rendered facing (`0x73dab0`), for the movement idle and the gait.
-    ("benilla_app::vehicle::refresh_vehicle_rig", "Net"),
-    ("benilla_world::terrain_stream::release_world", "Net"),
+    ("benilla_app::units::vehicle::refresh_vehicle_rig", "Net"),
+    ("benilla_session::", "Net"),
     ("benilla_world::view::", "Net"),
-    ("benilla_world::wdl::", "Net"),
     ("benilla_world::world_map::", "Net"),
     // The idle's handler list (`0x47dbc0` -> `0x480ad0`), then the binding and world-mouse edges'
     // end, once every handler that reads them ran.
     ("benilla_app::game_loop::run_idle", "Idle"),
     // A held `/reload`'s next slice, in the walk's place (`0x52b043`, inside the UI idle).
     (
-        "benilla_app::ui_script::lifecycle::continue_reload_load",
+        "benilla_app::ui_host::script::lifecycle::continue_reload_load",
         "Idle",
     ),
     // The UI's layer update (`0x495810`): the frames' updates and the Lua they run.
-    ("benilla_app::cursor::", "Paint/LayerUpdate"),
-    ("benilla_app::cvars::", "Paint/LayerUpdate"),
-    ("benilla_app::debug_panel::inspect::", "Paint/LayerUpdate"),
+    ("benilla_app::ui_host::cursor::", "Paint/LayerUpdate"),
+    ("benilla_app::host::cvars::", "Paint/LayerUpdate"),
     (
-        "benilla_app::screenshot::ask_for_captures",
+        "benilla_app::dev::debug_panel::inspect::",
         "Paint/LayerUpdate",
     ),
-    ("benilla_app::sound::ui::", "Paint/LayerUpdate"),
+    (
+        "benilla_app::host::screenshot::ask_for_captures",
+        "Paint/LayerUpdate",
+    ),
     ("benilla_app::target::", "Paint/LayerUpdate"),
     (
-        "benilla_app::ui_action::drain::attack_nearest_probe",
+        "benilla_app::windows::action::drain::attack_nearest_probe",
         "Paint/LayerUpdate",
     ),
-    ("benilla_app::ui_barber::", "Paint/LayerUpdate"),
-    ("benilla_app::ui_loot::drain_loot", "Paint/LayerUpdate"),
-    ("benilla_app::ui_script::extract::", "Paint/LayerUpdate"),
-    ("benilla_app::ui_world_map::", "Paint/LayerUpdate"),
+    ("benilla_app::windows::barber::", "Paint/LayerUpdate"),
+    (
+        "benilla_app::ui_host::script::extract::",
+        "Paint/LayerUpdate",
+    ),
+    ("benilla_app::windows::world_map::", "Paint/LayerUpdate"),
     // The world update (`0x4fa5f0`), by its steps ([`WorldStep`]).
     // The far sight's leg (`0x4fa70d`-`0x4fa76c`), ahead of the passengers' walk.
     (
-        "benilla_app::far_sight::world_update_leg",
+        "benilla_app::player::far_sight::world_update_leg",
         "World/Passengers",
     ),
     // The passengers' walk (`0x74b130`).
     (
-        "benilla_app::vehicle::passenger::walk_passengers",
+        "benilla_app::units::vehicle::passenger::walk_passengers",
         "World/Passengers",
     ),
     // Each passenger's own frame through its vehicle's, which the camera reads.
     (
-        "benilla_app::vehicle::ride::follow_vehicles",
+        "benilla_app::units::vehicle::ride::follow_vehicles",
         "World/Passengers",
     ),
     // The camera (`0x607b00`) and its projection.
     (
-        "benilla_app::camera_shake::apply_camera_shake",
+        "benilla_app::player::camera_shake::apply_camera_shake",
         "World/Camera",
     ),
-    ("benilla_app::cinematic::", "World/Camera"),
+    ("benilla_app::game_world::cinematic::", "World/Camera"),
     ("benilla_app::player::controller::seat", "World/Camera"),
     ("benilla_app::player::camera_view::", "World/Camera"),
-    ("benilla_app::vehicle::camera::", "World/Camera"),
+    ("benilla_app::units::vehicle::camera::", "World/Camera"),
     (
         "benilla_world::camera_step::set_world_camera",
         "World/Camera",
     ),
     (
-        "benilla_app::world_backdrop::world_frame::size_world_view",
+        "benilla_app::ui_host::world_backdrop::world_frame::size_world_view",
         "World/Camera",
     ),
     // The sound listener (`0x4c5b20`).
@@ -361,10 +364,10 @@ const CENSUS: &[(&str, &str)] = &[
         "World/Listener",
     ),
     // Every visible object's display (`0x4d4b30`), then the effect and missile lists.
-    ("benilla_app::blob_shadow::", "World/Objects"),
-    ("benilla_app::capture::fxview::", "World/Objects"),
-    ("benilla_app::creature_anim::", "World/Objects"),
-    ("benilla_app::entities::", "World/Objects"),
+    ("benilla_app::units::blob_shadow::", "World/Objects"),
+    ("benilla_app::dev::capture::fxview::", "World/Objects"),
+    ("benilla_app::units::creature_anim::", "World/Objects"),
+    ("benilla_app::units::entities::", "World/Objects"),
     // The missiles placed at their flight step (`0x701cdb`).
     (
         "benilla_world::rig_anim::place::place_movers",
@@ -372,24 +375,42 @@ const CENSUS: &[(&str, &str)] = &[
     ),
     // A game object's model-loaded arm (`0x713f50`): its state at `0x714015`, its deferred one-shot
     // at `0x71407a`, where its model attaches.
-    ("benilla_app::go_anim::drive_go_anim", "World/Objects"),
-    ("benilla_app::go_anim::arm_spawn_anim", "World/Objects"),
-    ("benilla_app::go_anim::seed_go_state", "World/Objects"),
+    (
+        "benilla_app::game_world::go_anim::drive_go_anim",
+        "World/Objects",
+    ),
+    (
+        "benilla_app::game_world::go_anim::arm_spawn_anim",
+        "World/Objects",
+    ),
+    (
+        "benilla_app::game_world::go_anim::seed_go_state",
+        "World/Objects",
+    ),
     // A game object's display update (`0x70d040` at `0x4f69ca`): its type's leg at `0x70d058`.
-    ("benilla_app::go_difficulty::", "World/Objects"),
-    ("benilla_app::quest_markers::", "World/Objects"),
-    ("benilla_app::ui_loot::resolve_loot_kneel", "World/Objects"),
-    ("benilla_app::vehicle::", "World/Objects"),
-    ("benilla_app::weapon_trail::", "World/Objects"),
+    ("benilla_app::game_world::go_difficulty::", "World/Objects"),
+    ("benilla_app::units::quest_markers::", "World/Objects"),
+    (
+        "benilla_app::windows::loot::resolve_loot_kneel",
+        "World/Objects",
+    ),
+    ("benilla_app::units::vehicle::", "World/Objects"),
+    ("benilla_app::units::weapon_trail::", "World/Objects"),
     // The effect and missile lists (`0x6fa450`, `0x703b00`): the missed arrivals' log.
-    ("benilla_app::combat_log::", "World/Lists"),
+    ("benilla_app::spell::combat_log::", "World/Lists"),
     // The world's update at the camera (`0x7831a0`), its head: the frame time, the area of
     // interest, the map's prepare and the viewer's locate.
-    ("benilla_app::facet_objects::", "World/Stream"),
-    ("benilla_app::entities::scope_entity_art", "World/Stream"),
+    ("benilla_app::game_world::facet_objects::", "World/Stream"),
+    (
+        "benilla_app::units::entities::scope_entity_art",
+        "World/Stream",
+    ),
     ("benilla_app::player::world_focus::", "World/Stream"),
     ("benilla_app::sound::vocal::", "World/Stream"),
-    ("benilla_app::ui_script::record_frame_time", "World/Stream"),
+    (
+        "benilla_app::ui_host::script::record_frame_time",
+        "World/Stream",
+    ),
     ("benilla_world::model_forms::", "World/Stream"),
     // The art scope follows the focus the stream publishes, ahead of every cache it sweeps.
     ("benilla_world::art_scope::", "World/Stream"),
@@ -407,8 +428,8 @@ const CENSUS: &[(&str, &str)] = &[
     // Its weather (`0x78d170`).
     ("benilla_world::weather::", "World/Weather"),
     // The rest of it: the characters' ambient (`0x782560`), the scene the render draws.
-    ("benilla_app::area::", "World/World"),
-    ("benilla_app::aura_visual::", "World/World"),
+    ("benilla_app::game_world::area::", "World/World"),
+    ("benilla_app::spell::aura_visual::", "World/World"),
     ("benilla_world::assets::", "World/World"),
     ("benilla_world::card_store::", "World/World"),
     ("benilla_world::clutter::", "World/World"),
@@ -433,25 +454,25 @@ const CENSUS: &[(&str, &str)] = &[
     // The taxi mount's call (`0x4d0110` at `0x4fab78`), ahead of the tail's trajectory.
     ("benilla_app::sound::creature::taxi_calls", "World/Tail"),
     // The tail's trajectory update (`0x6fe7e0`), and the world state UI timers (`0x5488f0`).
-    ("benilla_app::vehicle::shot::", "World/Tail"),
-    ("benilla_app::vehicle::targeting::", "World/Tail"),
+    ("benilla_app::units::vehicle::shot::", "World/Tail"),
+    ("benilla_app::units::vehicle::targeting::", "World/Tail"),
     // The units' display facing (`0x739630` at `0x4fabb7`).
     (
         "benilla_app::net::motion::facing::drive_display_facing",
         "World/Facing",
     ),
-    ("benilla_app::ui_notices::", "World/StateTimers"),
+    ("benilla_app::windows::notices::", "World/StateTimers"),
     // The phase stamps close a span at each slot boundary, between slots, not in one.
-    ("benilla_app::perf::phases::", "Between"),
+    ("benilla_app::host::perf::phases::", "Between"),
     (
-        "benilla_app::capture::probes::act::fire_probe_glue_lua",
+        "benilla_app::dev::capture::probes::act::fire_probe_glue_lua",
         "Paint/LayerUpdate",
     ),
     // The capture's stand-ins for the server, in the poll.
-    ("benilla_app::capture::glue_create::", "Net"),
-    ("benilla_app::capture::realm_list::", "Net"),
-    ("benilla_app::capture::subject::", "Net"),
-    ("benilla_app::capture::waterfx::", "Net"),
+    ("benilla_app::dev::capture::glue_create::", "Net"),
+    ("benilla_app::dev::capture::realm_list::", "Net"),
+    ("benilla_app::dev::capture::subject::", "Net"),
+    ("benilla_app::dev::capture::waterfx::", "Net"),
     // Engine systems: another crate's system takes no set from outside its plugin, so these run
     // in `Update` unslotted. None is 12340 work.
     // the terminal's Ctrl-C exit flag.
@@ -473,11 +494,11 @@ const CENSUS: &[(&str, &str)] = &[
 const POST_CENSUS: &[(&str, &str)] = &[
     // The world's target, where the world render sets its viewport ahead of its scene (`0x681f60` at
     // `0x4f905a`), and the UI layer's projection (`0x4bee60` at `0x495431`).
-    ("benilla_app::world_backdrop::", "Post/Scene"),
+    ("benilla_app::ui_host::world_backdrop::", "Post/Scene"),
     ("benilla_world::camera_step::set_window_views", "Post/Scene"),
     // The test harnesses' frame-end check's marker, after the scene and before the render.
     (
-        "benilla_app::drawn_frame::frame_check::mark_passes",
+        "benilla_app::dev::drawn_frame::frame_check::mark_passes",
         "Between",
     ),
     // The doodads' animate gate, whose culls the scene render's cull half links ahead of the time
@@ -495,7 +516,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
     // and cull, the joints, the cards and effects on them, the camera-anchored sky, then the
     // models' draw callbacks and the visuals' lines (`0x823cb0` at `0x4f911d`, `0x7f9ec0` at
     // `0x4f91d9`).
-    ("benilla_app::entities::", "Post/Scene"),
+    ("benilla_app::units::entities::", "Post/Scene"),
     (
         "benilla_app::player::camera::apply_self_model_fade",
         "Post/Scene",
@@ -510,17 +531,23 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "benilla_world::terrain_stream::rescatter_clutter",
         "Post/Scene",
     ),
-    ("benilla_app::aura_visual::", "Post/Scene"),
-    ("benilla_app::creature_anim::", "Post/Scene"),
-    ("benilla_app::quest_markers::", "Post/Scene"),
+    ("benilla_app::spell::aura_visual::", "Post/Scene"),
+    ("benilla_app::units::creature_anim::", "Post/Scene"),
+    ("benilla_app::spell::swing_refusal::", "Post/Scene"),
+    (
+        "benilla_app::units::vehicle::passenger::answer_vehicle_keys",
+        "Post/Scene",
+    ),
+    ("benilla_app::units::footstep_spray::", "Post/Scene"),
+    ("benilla_app::units::quest_markers::", "Post/Scene"),
     ("benilla_scene::liquid_cull::", "Post/Scene"),
     ("benilla_scene::wdl_cull::cull_horizon_areas", "Post/Scene"),
     ("benilla_scene::model_visibility::", "Post/Scene"),
     ("benilla_world::rig_anim::", "Post/Scene"),
-    ("benilla_app::bowstring::", "Post/Scene"),
-    ("benilla_app::fishing_line::", "Post/Scene"),
+    ("benilla_app::units::bowstring::", "Post/Scene"),
+    ("benilla_app::units::fishing_line::", "Post/Scene"),
     ("benilla_app::target::highlight::", "Post/Scene"),
-    ("benilla_app::weapon_trail::", "Post/Scene"),
+    ("benilla_app::units::weapon_trail::", "Post/Scene"),
     ("benilla_world::billboard::", "Post/Scene"),
     ("benilla_world::clouds::", "Post/Scene"),
     ("benilla_world::ground_fx::", "Post/Scene"),
@@ -531,7 +558,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_world::sky::", "Post/Scene"),
     ("benilla_world::skybox::", "Post/Scene"),
     ("benilla_world::sun::", "Post/Scene"),
-    ("benilla_app::entities::chain_beam::", "Post/Scene"),
+    ("benilla_app::units::entities::chain_beam::", "Post/Scene"),
     // The scene render's animate (`0x821a20` at `0x79ac13`) after the time advance's keys: the
     // materials' animation, and the instruments that read the cull.
     (
@@ -577,19 +604,22 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ),
     // The world render's inputs (`0x4f8ea0`): the shadow, the lights, the static pass, the plates'
     // and marks' seats.
-    ("benilla_app::blob_shadow::", "Render/World"),
-    ("benilla_app::nameplates::", "Render/World"),
-    ("benilla_app::raid_marks::place_raid_marks", "Render/World"),
+    ("benilla_app::units::blob_shadow::", "Render/World"),
+    ("benilla_app::units::nameplates::", "Render/World"),
     (
-        "benilla_app::perf::census::transform_census",
+        "benilla_app::units::raid_marks::place_raid_marks",
+        "Render/World",
+    ),
+    (
+        "benilla_app::host::perf::census::transform_census",
         "Post/WorldUpdate",
     ),
     (
-        "benilla_app::perf::census::transform_census_by_archetype",
+        "benilla_app::host::perf::census::transform_census_by_archetype",
         "Post/WorldUpdate",
     ),
     ("benilla_app::target::", "Render/World"),
-    ("benilla_app::vehicle::", "Render/World"),
+    ("benilla_app::units::vehicle::", "Render/World"),
     ("benilla_assets::", "Render/World"),
     ("benilla_world::ext_shadow::", "Render/World"),
     ("benilla_world::far_wall::", "Render/World"),
@@ -607,33 +637,34 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_world::zfill::", "Render/World"),
     // The render's head: work 12340 runs ahead of the paint, held here until it moves (#1683,
     // #1796), and the font engine's build.
-    ("benilla_app::ui_text::", "Render/Ahead"),
+    ("benilla_app::ui_host::text::", "Render/Ahead"),
     // The world frame's render (`0x4faf90`): the name text (`0x7e6480`), the world render
     // (`0x4f8ea0`), the sounds and shakes its scene's keys play, and its target.
-    ("benilla_app::camera_shake::", "Render/World"),
-    ("benilla_app::footprints::", "Render/World"),
-    ("benilla_app::footstep_spray::", "Render/World"),
-    ("benilla_app::unit_liquid::", "Render/World"),
-    ("benilla_app::pipe_warm::", "Render/World"),
+    ("benilla_app::player::camera_shake::", "Render/World"),
+    ("benilla_app::units::footprints::", "Render/World"),
+    ("benilla_app::units::unit_liquid::", "Render/World"),
+    ("benilla_app::host::pipe_warm::", "Render/World"),
     // The scene render (`0x79a870`): the kit play's shakes from the world update ahead of the
     // time advance (`0x73b140` at `0x73b4f7`), the time advance's key walk (`0x81c9c0` at
     // `0x79ac08`), the units' pre-animate ahead of it (`0x71fa90` at `0x73dadc`), and the keys'
     // handlers inside it: the ranged prop's flex, the release keys' latch, the nock latch, the
     // breath's puff and the swing impacts.
-    ("benilla_app::camera_shake::fire_kit_shakes", "Post/Scene"),
+    (
+        "benilla_app::player::camera_shake::fire_kit_shakes",
+        "Post/Scene",
+    ),
     // (Their `creature_anim` and `entities` systems take those modules' rows.)
     ("benilla_scene::occlusion::", "Post/Scene"),
     ("benilla_scene::scene_cull::", "Post/Scene"),
-    ("benilla_app::scene_keys::", "Post/Scene"),
+    ("benilla_app::units::scene_keys::", "Post/Scene"),
     // A GameObject model's completion callback and its re-arm, called inside the time advance
     // (`0x832415`).
-    ("benilla_app::go_anim::", "Post/Scene"),
-    ("benilla_app::ranged_flex::", "Post/Scene"),
+    ("benilla_app::game_world::go_anim::", "Post/Scene"),
+    ("benilla_app::units::ranged_flex::", "Post/Scene"),
     ("benilla_app::sound::", "Render/World"),
-    ("benilla_app::ui_session::", "Render/World"),
-    ("benilla_app::ui_title::", "Render/World"),
+    ("benilla_app::windows::title::", "Render/World"),
     (
-        "benilla_app::world_backdrop::claim_backdrop",
+        "benilla_app::ui_host::world_backdrop::claim_backdrop",
         "Render/World",
     ),
     (
@@ -643,116 +674,149 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_world::rig_palette::", "Render/World"),
     ("benilla_scene::static_gx::", "Render/World"),
     ("benilla_world::water_fx::", "Render/World"),
-    ("benilla_app::capture::pin_scene", "Render/World"),
+    ("benilla_app::dev::capture::pin_scene", "Render/World"),
     // The UI's batches built (`0x494ee0`): the plates seated, the frames', the panes' and the
     // minimap's draws.
-    ("benilla_app::vplates::", "Render/UiBatches"),
+    ("benilla_app::units::vplates::", "Render/UiBatches"),
     (
-        "benilla_app::ui_script::extract::paint_script",
+        "benilla_app::ui_host::script::extract::paint_script",
         "Render/UiBatches",
     ),
-    ("benilla_app::ui_models::sync_tiles", "Render/UiBatches"),
     (
-        "benilla_app::ui_pass::clear_ui_overlays",
+        "benilla_app::ui_host::models::sync_tiles",
         "Render/UiBatches",
     ),
-    ("benilla_app::minimap::", "Render/UiBatches"),
+    (
+        "benilla_app::ui_host::pass::clear_ui_overlays",
+        "Render/UiBatches",
+    ),
+    ("benilla_app::windows::minimap::", "Render/UiBatches"),
     // The batches rendered (`0x494f30`): the append lane, the plates and marks, the model booths.
-    ("benilla_app::chat_bubble::", "Render/UiRender"),
-    ("benilla_app::combat_text::", "Render/UiRender"),
-    ("benilla_app::minimap::composite::", "Render/UiRender"),
+    ("benilla_app::units::chat_bubble::", "Render/UiRender"),
+    ("benilla_app::units::combat_text::", "Render/UiRender"),
     (
-        "benilla_app::nameplates::drive_nameplates",
+        "benilla_app::windows::minimap::composite::",
         "Render/UiRender",
     ),
-    ("benilla_app::perf::hud::pill_quads", "Render/UiRender"),
     (
-        "benilla_app::pipe_warm::warm_ui_quad_lane",
+        "benilla_app::units::nameplates::drive_nameplates",
         "Render/UiRender",
     ),
-    ("benilla_app::portrait::", "Render/UiRender"),
+    (
+        "benilla_app::host::perf::hud::pill_quads",
+        "Render/UiRender",
+    ),
+    (
+        "benilla_app::host::pipe_warm::warm_ui_quad_lane",
+        "Render/UiRender",
+    ),
+    ("benilla_app::ui_host::portrait::", "Render/UiRender"),
     // The glue screens' units, between the glue feed and the booth (`GlueUnitsPublish`).
     (
-        "benilla_app::entities::attach::preview::build_glue_units",
+        "benilla_app::units::entities::attach::preview::build_glue_units",
         "Render/UiRender",
     ),
-    ("benilla_app::raid_marks::", "Render/UiRender"),
-    ("benilla_app::ui_char::", "Render/UiRender"),
-    ("benilla_app::ui_companion::", "Render/UiRender"),
-    ("benilla_app::ui_dressup::", "Render/UiRender"),
-    ("benilla_app::ui_gamma::", "Render/UiRender"),
-    ("benilla_app::ui_models::", "Render/UiRender"),
-    ("benilla_app::ui_pet_doll::", "Render/UiRender"),
-    ("benilla_app::ui_stable::", "Render/UiRender"),
-    ("benilla_app::ui_script::glue_scene::", "Render/UiRender"),
+    ("benilla_app::units::raid_marks::", "Render/UiRender"),
+    ("benilla_app::windows::char::", "Render/UiRender"),
+    ("benilla_app::windows::companion::", "Render/UiRender"),
+    ("benilla_app::windows::dressup::", "Render/UiRender"),
+    ("benilla_app::ui_host::gamma::", "Render/UiRender"),
+    ("benilla_app::ui_host::models::", "Render/UiRender"),
+    ("benilla_app::windows::pet_doll::", "Render/UiRender"),
+    ("benilla_app::windows::stable::", "Render/UiRender"),
+    (
+        "benilla_app::ui_host::script::glue_scene::",
+        "Render/UiRender",
+    ),
     // The connection's status moves, after the glue scene's read; 12340's is the glue idle's poll
     // (`0x4dacd1`), whose move is #1787.
-    ("benilla_app::login::", "Render/UiRender"),
-    ("benilla_app::ui_tabard::", "Render/UiRender"),
+    ("benilla_app::glue::login::", "Render/UiRender"),
+    ("benilla_app::windows::tabard::", "Render/UiRender"),
     // The movie frame's render callback, the batches' last (`0x95f340` -> `0x95f2e0`).
-    ("benilla_app::ui_movie::", "Render/Layers"),
+    ("benilla_app::windows::movie::", "Render/Layers"),
     // The layers over the UI's: the loading screen's (z 9.0) and its tip, the fading screen's
     // (z 10.0) with the cinematic's begin and edges (`0x5ed429`), then the camera's switch and the
     // cursor; every layer's quads packed after their paints (`0x4a8720`).
-    ("benilla_app::ui_pass::rebuild_ui_mesh", "Render/Layers"),
-    ("benilla_app::loading_screen::", "Render/Layers"),
-    ("benilla_app::game_tip::", "Render/Layers"),
-    ("benilla_app::screen_fade::", "Render/Layers"),
-    ("benilla_app::cinematic::feed_ui", "Render/Layers"),
-    ("benilla_app::cinematic::start_pending", "Render/Layers"),
+    (
+        "benilla_app::ui_host::pass::rebuild_ui_mesh",
+        "Render/Layers",
+    ),
+    ("benilla_app::glue::loading_screen::", "Render/Layers"),
+    ("benilla_app::glue::game_tip::", "Render/Layers"),
+    ("benilla_app::ui_host::screen_fade::", "Render/Layers"),
+    (
+        "benilla_app::game_world::cinematic::feed_ui",
+        "Render/Layers",
+    ),
+    (
+        "benilla_app::game_world::cinematic::start_pending",
+        "Render/Layers",
+    ),
     ("benilla_app::player::setup::", "Render/Layers"),
     #[cfg(not(target_os = "macos"))]
     (
-        "benilla_app::cursor::other::place_software_cursor",
+        "benilla_app::ui_host::cursor::other::place_software_cursor",
         "Render/Layers",
     ),
     // The macOS cursor's set, the frame's last word on the pointer.
     #[cfg(target_os = "macos")]
-    ("benilla_app::cursor::macos::", "Render/Layers"),
+    ("benilla_app::ui_host::cursor::macos::", "Render/Layers"),
     // The instruments that read the drawn frame ([`Probe::Read`]).
-    ("benilla_app::debug_panel::", "Render/Read"),
-    ("benilla_app::perf::", "Render/Read"),
-    ("benilla_app::preflight::", "Render/Read"),
-    ("benilla_app::portrait::log_booth_pose", "Render/Read"),
+    ("benilla_app::dev::debug_panel::", "Render/Read"),
+    ("benilla_app::host::perf::", "Render/Read"),
+    ("benilla_app::dev::preflight::", "Render/Read"),
     (
-        "benilla_app::portrait::test_bake::dump_booth_target",
-        "Render/Read",
-    ),
-    ("benilla_app::capture::depth_probe::", "Render/Read"),
-    ("benilla_app::capture::live_shot::", "Render/Read"),
-    ("benilla_app::capture::phase_probe::", "Render/Read"),
-    ("benilla_app::capture::probes::same_frame::", "Render/Read"),
-    ("benilla_app::capture::pick_probe::", "Render/Read"),
-    (
-        "benilla_app::capture::probes::dress_census::",
-        "Render/Read",
-    ),
-    ("benilla_app::capture::probes::lift_census::", "Render/Read"),
-    ("benilla_app::capture::probes::live_fps::", "Render/Read"),
-    (
-        "benilla_app::capture::probes::particle_census::",
+        "benilla_app::ui_host::portrait::log_booth_pose",
         "Render/Read",
     ),
     (
-        "benilla_app::capture::probes::sched_census::",
+        "benilla_app::ui_host::portrait::test_bake::dump_booth_target",
+        "Render/Read",
+    ),
+    ("benilla_app::dev::capture::depth_probe::", "Render/Read"),
+    ("benilla_app::dev::capture::live_shot::", "Render/Read"),
+    ("benilla_app::dev::capture::phase_probe::", "Render/Read"),
+    (
+        "benilla_app::dev::capture::probes::same_frame::",
+        "Render/Read",
+    ),
+    ("benilla_app::dev::capture::pick_probe::", "Render/Read"),
+    (
+        "benilla_app::dev::capture::probes::dress_census::",
         "Render/Read",
     ),
     (
-        "benilla_app::capture::probes::trail_census::",
+        "benilla_app::dev::capture::probes::lift_census::",
         "Render/Read",
     ),
     (
-        "benilla_app::capture::probes::visual_census::",
+        "benilla_app::dev::capture::probes::live_fps::",
         "Render/Read",
     ),
     (
-        "benilla_app::capture::probes::world_census::",
+        "benilla_app::dev::capture::probes::particle_census::",
+        "Render/Read",
+    ),
+    (
+        "benilla_app::dev::capture::probes::sched_census::",
+        "Render/Read",
+    ),
+    (
+        "benilla_app::dev::capture::probes::trail_census::",
+        "Render/Read",
+    ),
+    (
+        "benilla_app::dev::capture::probes::visual_census::",
+        "Render/Read",
+    ),
+    (
+        "benilla_app::dev::capture::probes::world_census::",
         "Render/Read",
     ),
     // The present (`0x682a00`): the glyph sheet's hand-off, then Bevy's asset flush again, for
     // what the render changed.
     (
-        "benilla_app::ui_text::engine::gpu::publish_sheet",
+        "benilla_app::ui_host::text::engine::gpu::publish_sheet",
         "Post/Present",
     ),
     ("benilla_app::game_loop::flush_at_present", "Post/Present"),
@@ -773,10 +837,16 @@ const POST_CENSUS: &[(&str, &str)] = &[
 
 /// The idle handlers' work, by a suffix of each system's name.
 const IDLE_WORK: &[(&str, IdleHandler)] = &[
-    ("::transport::tick_transports", IdleHandler::Movement),
-    ("::transport::stamp_ride_frames", IdleHandler::Movement),
     (
-        "::entities::destructible::defs::tend_building_defs",
+        "::game_world::transport::tick_transports",
+        IdleHandler::Movement,
+    ),
+    (
+        "::game_world::transport::stamp_ride_frames",
+        IdleHandler::Movement,
+    ),
+    (
+        "::units::entities::destructible::defs::tend_building_defs",
         IdleHandler::Movement,
     ),
     (
@@ -802,17 +872,23 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         "::player::mover_sync::sync_tracking_bits",
         IdleHandler::WorldFrame,
     ),
-    ("::ui_script::glue_mgr::drive_glue_mgr", IdleHandler::Glue),
-    ("::login::to_select_on_auth", IdleHandler::Glue),
-    ("::ui_script::lifecycle::send_owed_login", IdleHandler::Glue),
     (
-        "::ui_script::lifecycle::run_pending_entry_load",
+        "::ui_host::script::glue_mgr::drive_glue_mgr",
+        IdleHandler::Glue,
+    ),
+    ("::glue::login::to_select_on_auth", IdleHandler::Glue),
+    (
+        "::ui_host::script::lifecycle::send_owed_login",
+        IdleHandler::Glue,
+    ),
+    (
+        "::ui_host::script::lifecycle::run_pending_entry_load",
         IdleHandler::Glue,
     ),
     // The client idle (`0x403340`): the game time's tick at `0x40334a`, the zone update at
     // `0x403352`.
-    ("::minimap::tick_game_clock", IdleHandler::Client),
-    ("::area::feed_zone_events", IdleHandler::Client),
+    ("::windows::minimap::tick_game_clock", IdleHandler::Client),
+    ("::game_world::area::feed_zone_events", IdleHandler::Client),
     // The zone sounds' idle (`0x4c9910`, registered at `0x4c9bd7`), with the Lua music's loop and
     // the server's plays ahead of the scheduler.
     ("::sound::zone::lua_music", IdleHandler::ZoneSounds),
@@ -824,26 +900,29 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         "::sound::liquid_loop::drive_liquid_loop",
         IdleHandler::WaterSounds,
     ),
-    ("::console::console_idle", IdleHandler::Console),
+    ("::host::console::console_idle", IdleHandler::Console),
     (
-        "::ui_script::lifecycle::run_pending_reload",
+        "::ui_host::script::lifecycle::run_pending_reload",
         IdleHandler::Ui,
     ),
-    ("::ui_rune::tick_runes", IdleHandler::Ui),
+    ("::windows::rune::tick_runes", IdleHandler::Ui),
     (
-        "::ui_chat::input::throttle::drain_queued_lines",
+        "::windows::chat::input::throttle::drain_queued_lines",
         IdleHandler::Ui,
     ),
-    ("::ui_macro::bind::update_dynamic", IdleHandler::Ui),
-    ("::ui_script::live::flush_unique_signals", IdleHandler::Ui),
-    ("::ui_chat::idle::idle_handler", IdleHandler::Ui),
+    ("::windows::macros::bind::update_dynamic", IdleHandler::Ui),
+    (
+        "::ui_host::script::live::flush_unique_signals",
+        IdleHandler::Ui,
+    ),
+    ("::windows::chat::idle::idle_handler", IdleHandler::Ui),
 ];
 
 /// The world frame's own update ([`WorldFrameWork`], run in its walk slot inside the tick), in its
 /// order (`0x4fa057`, `0x4fa0c8`, `0x4fa1e5`, `0x4fa13a`, `0x4fa314`, `0x4fa329`, `0x4fa33c`,
 /// `0x4fa34a`, `0x4fa34f`, `0x4fa354`, `0x4fa360`), by a suffix of each system's name.
 const WORLD_FRAME_WORK: &[&str] = &[
-    "::chat_bubble::update_bubbles",
+    "::units::chat_bubble::update_bubbles",
     "::spell::targeting::pick::publish_unit_pick",
     "::target::hover::pick_focus_frame_unit",
     "::target::hover::update_pick_occlusion",
@@ -851,14 +930,14 @@ const WORLD_FRAME_WORK: &[&str] = &[
     "::target::cursor_mode::classify_cursor",
     "::spell::targeting::cursor::drive_targeting_cursor",
     "::target::reticle::update_reticle",
-    "::cursor::write_world_cursor",
-    "::ui_tooltip::drive_mouseover_tooltip",
-    "::vehicle::report_vehicle_aim_angle",
-    "::ui_session::update_interact_target",
-    "::death::resolve_corpse_position",
-    "::death::update_corpse_distance",
-    "::ui_dialog_verbs::poll_area_spirit_healer",
-    "::ui_mail::update_pending_mail",
+    "::ui_host::cursor::write_world_cursor",
+    "::windows::tooltip::drive_mouseover_tooltip",
+    "::units::vehicle::report_vehicle_aim_angle",
+    "::windows::session::update_interact_target",
+    "::player::death::resolve_corpse_position",
+    "::player::death::update_corpse_distance",
+    "::windows::dialog_verbs::poll_area_spirit_healer",
+    "::windows::mail::update_pending_mail",
 ];
 
 /// The census row that takes `name`: the longest that matches it.
@@ -927,10 +1006,10 @@ fn live_census(f: &Frame, rows: &[(&str, &str)]) -> Vec<String> {
 fn census_client() -> App {
     crate::game_plugins::schedule_tests::headless_client_with(|app| {
         app.add_plugins(crate::dev::DevToolsPlugin)
-            .add_plugins(crate::perf::FpsJournalPlugin)
-            .add_plugins(crate::perf::EveryCounterPlugin)
+            .add_plugins(crate::host::perf::FpsJournalPlugin)
+            .add_plugins(crate::host::perf::EveryCounterPlugin)
             .add_plugins(crate::dev::EveryProbePlugin);
-        crate::drawn_frame::frame_check::install(app);
+        crate::dev::drawn_frame::frame_check::install(app);
     })
 }
 
@@ -1054,26 +1133,26 @@ fn the_world_update_runs_in_its_call_order() {
     };
     // Each step's systems, in the step's order; inside a step the plugin orders its own.
     let steps: [&[&str]; 12] = [
-        &["benilla_app::ui_script::extract::tick_script"],
+        &["benilla_app::ui_host::script::extract::tick_script"],
         &[
-            "benilla_app::vehicle::passenger::walk_passengers",
-            "benilla_app::vehicle::ride::follow_vehicles",
+            "benilla_app::units::vehicle::passenger::walk_passengers",
+            "benilla_app::units::vehicle::ride::follow_vehicles",
         ],
         &[
-            "benilla_app::vehicle::camera::feed_vehicle_camera",
+            "benilla_app::units::vehicle::camera::feed_vehicle_camera",
             "benilla_app::player::controller::seat",
-            "benilla_app::cinematic::drive",
+            "benilla_app::game_world::cinematic::drive",
         ],
         &["benilla_app::sound::update_audio_listener"],
         &[
-            "benilla_app::entities::evict_display_caches",
-            "benilla_app::creature_anim::driver::drive_animations",
-            "benilla_app::entities::update_display_models",
-            "benilla_app::entities::attach::attach_entity_visuals",
-            "benilla_app::entities::mount::reseat_mounts",
+            "benilla_app::units::entities::evict_display_caches",
+            "benilla_app::units::creature_anim::driver::drive_animations",
+            "benilla_app::units::entities::update_display_models",
+            "benilla_app::units::entities::attach::attach_entity_visuals",
+            "benilla_app::units::entities::mount::reseat_mounts",
         ],
         &[
-            "benilla_app::ui_script::record_frame_time",
+            "benilla_app::ui_host::script::record_frame_time",
             "benilla_world::terrain_stream::stream_terrain",
             "benilla_world::terrain_stream::queries::update_current_area",
             "benilla_world::art_scope::track_art_scope",
@@ -1087,10 +1166,10 @@ fn the_world_update_runs_in_its_call_order() {
             "benilla_world::sky::apply_sky_visibility",
         ],
         &["benilla_world::weather::weather_tick"],
-        &["benilla_app::area::world_area_step"],
-        &["benilla_app::vehicle::shot::send_trajectory_casts"],
+        &["benilla_app::game_world::area::world_area_step"],
+        &["benilla_app::units::vehicle::shot::send_trajectory_casts"],
         &["benilla_app::net::motion::facing::drive_display_facing"],
-        &["benilla_app::ui_notices::world_state_ui_timers"],
+        &["benilla_app::windows::notices::world_state_ui_timers"],
     ];
     let spans: Vec<(usize, usize)> = steps
         .iter()
@@ -1137,7 +1216,7 @@ fn sits_in(app: &mut App, label: impl ScheduleLabel, path: &str, set: InternedSy
 /// the frame time (`0x7831bc`) and before the viewer's locate (`0x795d40` at `0x783381`).
 #[test]
 fn the_facet_map_follows_the_streamed_terrain_in_the_area_of_interest() {
-    let objects = "benilla_app::facet_objects::publish_facet_objects";
+    let objects = "benilla_app::game_world::facet_objects::publish_facet_objects";
     let feed = "benilla_world::terrain_stream::facets::feed_facet_map";
     let mut app = census_client();
     let f = frame(&mut census_client(), Update);
@@ -1158,7 +1237,7 @@ fn the_facet_map_follows_the_streamed_terrain_in_the_area_of_interest() {
             .unwrap_or_else(|| panic!("{path} runs"))
     };
     let order = [
-        "benilla_app::ui_script::record_frame_time",
+        "benilla_app::ui_host::script::record_frame_time",
         objects,
         "benilla_world::terrain_stream::stream_terrain",
         feed,
@@ -1192,9 +1271,9 @@ fn a_part_attached_this_frame_takes_this_frames_interior_light() {
     };
     let classify = at("benilla_world::interior::classify_entity_interior");
     for display in [
-        "benilla_app::entities::attach::attach_entity_visuals",
-        "benilla_app::entities::equipment::spawn::attach_held_items",
-        "benilla_app::entities::spell_fx::attach_spell_fx",
+        "benilla_app::units::entities::attach::attach_entity_visuals",
+        "benilla_app::units::entities::equipment::spawn::attach_held_items",
+        "benilla_app::units::entities::spell_fx::attach_spell_fx",
     ] {
         assert!(at(display) < classify, "{display} runs ahead of the light");
     }
@@ -1295,7 +1374,7 @@ fn a_game_objects_state_arms_in_the_poll_ahead_of_the_movement_idle() {
             .unwrap_or_else(|| panic!("{path} runs"))
     };
     let idle = at("benilla_app::game_loop::run_idle");
-    let system = "benilla_app::facet_objects::set_door_solid_bits";
+    let system = "benilla_app::game_world::facet_objects::set_door_solid_bits";
     assert!(
         at(system) < idle,
         "{system} runs after the movement idle that reads its door"
@@ -1365,7 +1444,7 @@ fn the_input_pass_has_no_undeclared_order() {
 #[test]
 fn the_taxi_tables_load_at_the_clients_init() {
     let mut app = census_client();
-    let load = "benilla_app::ui_taxi::routing::load_taxi_catalogs";
+    let load = "benilla_app::windows::taxi::routing::load_taxi_catalogs";
     let update = frame(&mut app, Update);
     if !named(&update) {
         eprintln!("skipped: this build carries no system names");
@@ -1397,19 +1476,23 @@ fn a_cinematic_begins_in_the_fade_layers_paint_after_the_ui_render() {
     }
     let post = census(&mut app, bevy::app::PostUpdate, SyncPoints::Declared);
     let frame = [&update, &post];
-    let begin = "::cinematic::start_pending";
+    let begin = "::game_world::cinematic::start_pending";
     assert!(runs_before(
         &frame,
-        "::ui_script::extract::tick_script",
+        "::ui_host::script::extract::tick_script",
         begin
     ));
-    assert!(runs_before(&frame, "::cinematic::drive", begin));
+    assert!(runs_before(&frame, "::game_world::cinematic::drive", begin));
     assert!(runs_before(
         &frame,
-        "::ui_script::extract::paint_script",
+        "::ui_host::script::extract::paint_script",
         begin
     ));
-    assert!(runs_before(&frame, begin, "::cinematic::feed_ui"));
+    assert!(runs_before(
+        &frame,
+        begin,
+        "::game_world::cinematic::feed_ui"
+    ));
 }
 
 /// The world frame's own update runs in its order inside [`WorldFrameWork`], and only there: no
@@ -1491,13 +1574,13 @@ fn the_model_tiles_draw_behind_the_paints_walk() {
     let frame = [&update, &post];
     assert!(runs_before(
         &frame,
-        "::ui_script::extract::paint_script",
-        "::ui_models::sync_tiles"
+        "::ui_host::script::extract::paint_script",
+        "::ui_host::models::sync_tiles"
     ));
     assert!(runs_before(
         &frame,
-        "::ui_models::sync_tiles",
-        "::ui_models::compose_tiles"
+        "::ui_host::models::sync_tiles",
+        "::ui_host::models::compose_tiles"
     ));
 }
 
@@ -1601,10 +1684,10 @@ fn the_sound_idles_are_their_own_handlers_in_registration_order() {
     world.init_resource::<IdleList>();
     world.insert_resource(crate::run_mode::CaptureMode);
     world.insert_resource(bevy::prelude::State::new(
-        crate::char_select::ClientState::InWorld,
+        benilla_session::char_select::ClientState::InWorld,
     ));
-    world.insert_resource(crate::ui_script::PendingEntryUiLoad);
-    crate::ui_script::run_pending_entry_load(&mut world);
+    world.insert_resource(crate::ui_host::script::PendingEntryUiLoad);
+    crate::ui_host::script::run_pending_entry_load(&mut world);
     assert_eq!(
         world.resource::<IdleList>().order(),
         [
@@ -1624,9 +1707,8 @@ fn the_sound_idles_are_their_own_handlers_in_registration_order() {
 /// and the WMO claims before the locate's readers (`0x795d40` at `0x783381`), the breath ahead of
 /// the keys (`0x71fa90` at `0x73dadc`), the rides on the swapped rig (`0x74b130` at `0x4fa7ae`),
 /// the beams after the missiles (`0x703b00` at `0x4faa88`), the materials' animation after the
-/// alphas (`0x821a20` at `0x79ac13`), the loot sounds after the drain that writes them (`0x58907f`
-/// in `0x588f90`), a freeze's rate (`0x6f80b0`) before the tint (`0x720db0` at `0x73dc1a`) before
-/// the fade (`0x744030` at `0x73dc4e`), the cast's dest bursts (`0x80e1b0`) before the in-transit
+/// alphas (`0x821a20` at `0x79ac13`), a freeze's rate (`0x6f80b0`) before the tint (`0x720db0` at
+/// `0x73dc1a`) before the fade (`0x744030` at `0x73dc4e`), the cast's dest bursts (`0x80e1b0`) before the in-transit
 /// list (`0x804c10` at `0x4faa9b`), the missiles' models before the dest casts' (`0x703b00` at
 /// `0x4faa88`, `0x804d20` at `0x4faa93`), a model's keys before its completion (`0x830fb0` at
 /// `0x8323bf`, `0x82e790` at `0x8323dc`), a ground effect's arming before its first tick (`0x704f60`
@@ -1651,88 +1733,89 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         // fires the units' keys after both, and their impacts raise `UNIT_COMBAT` in it (`0x4f8ea0`
         // at `0x4fb03d`, `0x81c9c0` at `0x79ac08`).
         (
-            "::combat_log::log_missile_misses",
-            "::ui_notices::world_state_ui_timers",
+            "::spell::combat_log::log_missile_misses",
+            "::windows::notices::world_state_ui_timers",
         ),
         (
-            "::ui_notices::world_state_ui_timers",
-            "::scene_keys::fire_scene_anim_keys",
+            "::windows::notices::world_state_ui_timers",
+            "::units::scene_keys::fire_scene_anim_keys",
         ),
         (
-            "::scene_keys::fire_scene_anim_keys",
-            "::creature_anim::impact::route_swing_impacts",
+            "::units::scene_keys::fire_scene_anim_keys",
+            "::units::creature_anim::impact::route_swing_impacts",
+        ),
+        // The refusal's line (`0x6d5eb0`) shows ahead of what the units' keys raise.
+        (
+            "::spell::swing_refusal::show_swing_refusal",
+            "::units::creature_anim::impact::route_swing_impacts",
         ),
         // The pre-animate's breath (`0x71fa90` at `0x73dadc`) reads the area this frame's world
         // update located (`0x795d40` at `0x783381`), ahead of the keys.
         (
             "::terrain_stream::queries::update_current_area",
-            "::creature_anim::breath::classify_breath",
+            "::units::creature_anim::breath::classify_breath",
         ),
         // A unit's keys fire on this frame's room walk (`0x793270` at `0x79a30b`), whose views the
         // world update's locate set.
         (
             "::portal_walk::compute_wmo_pvs",
-            "::scene_keys::fire_scene_anim_keys",
+            "::units::scene_keys::fire_scene_anim_keys",
         ),
         (
-            "::creature_anim::breath::classify_breath",
-            "::scene_keys::fire_scene_anim_keys",
+            "::units::creature_anim::breath::classify_breath",
+            "::units::scene_keys::fire_scene_anim_keys",
         ),
         (
-            "::scene_keys::fire_scene_anim_keys",
-            "::creature_anim::drive_nock_latch",
+            "::units::scene_keys::fire_scene_anim_keys",
+            "::units::creature_anim::drive_nock_latch",
         ),
         // The trajectory update (`0x6fe7e0` at `0x4fabb2`) sends on the release keys the last
         // frame's render fired: it runs ahead of this frame's.
         (
-            "::vehicle::shot::send_trajectory_casts",
-            "::scene_keys::fire_scene_anim_keys",
+            "::units::vehicle::shot::send_trajectory_casts",
+            "::units::scene_keys::fire_scene_anim_keys",
         ),
         (
-            "::scene_keys::fire_scene_anim_keys",
-            "::creature_anim::breath::fire_breath",
+            "::units::scene_keys::fire_scene_anim_keys",
+            "::units::creature_anim::breath::fire_breath",
         ),
         (
-            "::scene_keys::fire_scene_anim_keys",
-            "::ranged_flex::flex_ranged_props",
+            "::units::scene_keys::fire_scene_anim_keys",
+            "::units::ranged_flex::flex_ranged_props",
         ),
         // A release key latches its position inside its handler (`0x715a50` at `0x732e00`,
         // `0x732f49`): after the `$BWR` prop arm (`0x732f28`), ahead of the ammo detach
         // (`0x732f66`).
         (
-            "::scene_keys::fire_scene_anim_keys",
-            "::entities::missile::latch_release_keys",
+            "::units::scene_keys::fire_scene_anim_keys",
+            "::units::entities::missile::latch_release_keys",
         ),
         (
-            "::ranged_flex::flex_ranged_props",
-            "::entities::missile::latch_release_keys",
+            "::units::ranged_flex::flex_ranged_props",
+            "::units::entities::missile::latch_release_keys",
         ),
         (
-            "::entities::missile::latch_release_keys",
-            "::creature_anim::drive_nock_latch",
+            "::units::entities::missile::latch_release_keys",
+            "::units::creature_anim::drive_nock_latch",
         ),
         // The unit's display update launches a latch from the frame before (`0x72df00` at
         // `0x7343f7` in `0x734390`, from the objects pass `0x4d4b30` at `0x4faa74`), after the
         // wire's queue.
         (
-            "::entities::missile::spawn_missiles",
-            "::entities::missile::release_missiles",
+            "::units::entities::missile::spawn_missiles",
+            "::units::entities::missile::release_missiles",
         ),
         (
-            "::entities::missile::release_missiles",
-            "::scene_keys::fire_scene_anim_keys",
+            "::units::entities::missile::release_missiles",
+            "::units::scene_keys::fire_scene_anim_keys",
         ),
         (
             "::player::controller::seat",
             "::camera_step::set_world_camera",
         ),
         (
-            "::ui_loot::drain_loot",
-            "::sound::ui::play_loot_pickup_sounds",
-        ),
-        (
             "::art_scope::track_art_scope",
-            "::entities::scope_entity_art",
+            "::units::entities::scope_entity_art",
         ),
         (
             "::wmo_portal::interior::track_current_interior",
@@ -1754,33 +1837,33 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
             "::rig_anim::player::advance_anim_clock",
         ),
         (
-            "::aura_visual::apply_aura_alpha",
+            "::spell::aura_visual::apply_aura_alpha",
             "::doodad_anim::mat_anim::tick_anim_materials",
         ),
         (
-            "::entities::live_display::refresh_live_display",
-            "::vehicle::ride::ride_seats",
+            "::units::entities::live_display::refresh_live_display",
+            "::units::vehicle::ride::ride_seats",
         ),
         (
-            "::entities::missile::move_missiles",
-            "::entities::chain_beam::spawn_chain_beams",
+            "::units::entities::missile::move_missiles",
+            "::units::entities::chain_beam::spawn_chain_beams",
         ),
         // A missile's room is found where its flight step put it (`0x701cdb`).
         (
-            "::entities::missile::move_missiles",
-            "::entities::missile::StuckMissile>)>>",
+            "::units::entities::missile::move_missiles",
+            "::units::entities::missile::StuckMissile>)>>",
         ),
         (
-            "::entities::missile::StuckMissile>)>>",
+            "::units::entities::missile::StuckMissile>)>>",
             "::wmo_portal::interior::track_unit_interiors",
         ),
         (
-            "::aura_visual::apply_aura_anim_rate",
-            "::aura_visual::apply_aura_tint",
+            "::spell::aura_visual::apply_aura_anim_rate",
+            "::spell::aura_visual::apply_aura_tint",
         ),
         (
-            "::aura_visual::apply_aura_tint",
-            "::aura_visual::apply_aura_alpha",
+            "::spell::aura_visual::apply_aura_tint",
+            "::spell::aura_visual::apply_aura_alpha",
         ),
         (
             "::dest_fx::spawn_ground_bursts",
@@ -1847,7 +1930,7 @@ fn the_scene_runs_in_its_render_order() {
     let order = [
         (
             "::ext_shadow::aim_shadow_light",
-            "::creature_anim::lod::gate_rig_animation",
+            "::units::creature_anim::lod::gate_rig_animation",
         ),
         (
             "::model_fade::publish_model_alpha",
@@ -1855,18 +1938,18 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "::ext_shadow::aim_shadow_light",
-            "::entities::conform::conform_units",
+            "::units::entities::conform::conform_units",
         ),
         (
-            "::creature_anim::lod::gate_rig_animation",
+            "::units::creature_anim::lod::gate_rig_animation",
             "::rig_anim::player::advance_anim_clock",
         ),
         (
-            "::entities::conform::conform_units",
+            "::units::entities::conform::conform_units",
             "::rig_anim::player::advance_anim_clock",
         ),
         (
-            "::world_backdrop::retarget_world_camera",
+            "::ui_host::world_backdrop::retarget_world_camera",
             "::doodad_anim::gate_doodad_anim",
         ),
         (
@@ -1883,19 +1966,19 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "::rig_anim::global_seq::apply_global_sequences",
-            "::creature_anim::twist::apply_body_twist",
+            "::units::creature_anim::twist::apply_body_twist",
         ),
         (
             "::rig_anim::global_seq::apply_global_sequences",
-            "::creature_anim::wheels::spin_wheels",
+            "::units::creature_anim::wheels::spin_wheels",
         ),
         // A wound off an effect's key, behind the clocks' step and ahead of the pose (`0x81c9cd`).
         (
             "::rig_anim::player::advance_anim_clock",
-            "::creature_anim::driver::wound::play_key_wounds",
+            "::units::creature_anim::driver::wound::play_key_wounds",
         ),
         (
-            "::creature_anim::driver::wound::play_key_wounds",
+            "::units::creature_anim::driver::wound::play_key_wounds",
             "::rig_anim::pose::evaluate_rig_poses",
         ),
         // The movers' places, then the culls and keys that read them, then the animate, which
@@ -1905,7 +1988,7 @@ fn the_scene_runs_in_its_render_order() {
             "::scene_cull::cull_scene_anim_list",
         ),
         (
-            "::scene_keys::fire_scene_anim_keys",
+            "::units::scene_keys::fire_scene_anim_keys",
             "::rig_anim::animate::animate_models",
         ),
         (
@@ -1929,7 +2012,7 @@ fn the_scene_runs_in_its_render_order() {
             "::rig_anim::pose::evaluate_rig_poses",
         ),
         (
-            "::quest_markers::re_seat_cards",
+            "::units::quest_markers::re_seat_cards",
             "::billboard::face_billboards",
         ),
         (
@@ -1965,14 +2048,17 @@ fn the_scene_runs_in_its_render_order() {
             "::clouds::layer::follow_cloud_dome",
             "::skybox::follow_camera",
         ),
-        ("::skybox::follow_camera", "::bowstring::draw_bowstrings"),
         (
             "::skybox::follow_camera",
-            "::fishing_line::draw_fishing_lines",
+            "::units::bowstring::draw_bowstrings",
         ),
         (
             "::skybox::follow_camera",
-            "::weapon_trail::draw_weapon_trails",
+            "::units::fishing_line::draw_fishing_lines",
+        ),
+        (
+            "::skybox::follow_camera",
+            "::units::weapon_trail::draw_weapon_trails",
         ),
         (
             "::skybox::follow_camera",
@@ -1985,12 +2071,12 @@ fn the_scene_runs_in_its_render_order() {
         // The unit's pre-animate tint and the scene render's head refill run ahead of the advance
         // (`0x720db0` at `0x73dc1a`, `0x7b2a80` at `0x79a946`).
         (
-            "::aura_visual::apply_aura_tint",
+            "::spell::aura_visual::apply_aura_tint",
             "::rig_anim::player::advance_anim_clock",
         ),
         (
             "::terrain_stream::rescatter_clutter",
-            "::entities::conform::conform_units",
+            "::units::entities::conform::conform_units",
         ),
         (
             "::terrain_stream::rescatter_clutter",
@@ -2004,11 +2090,11 @@ fn the_scene_runs_in_its_render_order() {
             "::doodad_anim::mat_anim::sample_mat_anim",
         ),
         (
-            "::scene_keys::fire_scene_anim_keys",
+            "::units::scene_keys::fire_scene_anim_keys",
             "::doodad_anim::mat_anim::sample_mat_anim",
         ),
         (
-            "::ranged_flex::flex_ranged_props",
+            "::units::ranged_flex::flex_ranged_props",
             "::doodad_anim::mat_anim::sample_mat_anim",
         ),
         (
@@ -2025,18 +2111,18 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "::model_fade::apply_render_fade",
-            "::entities::apply_unit_mat_alpha",
+            "::units::entities::apply_unit_mat_alpha",
         ),
         (
             "::model_render::classify_water_side",
             "::model_visibility::apply_model_visibility",
         ),
         (
-            "::entities::apply_unit_mat_alpha",
-            "::aura_visual::apply_aura_alpha",
+            "::units::entities::apply_unit_mat_alpha",
+            "::spell::aura_visual::apply_aura_alpha",
         ),
         (
-            "::aura_visual::apply_aura_alpha",
+            "::spell::aura_visual::apply_aura_alpha",
             "::player::camera::apply_self_model_fade",
         ),
         (
@@ -2102,62 +2188,108 @@ fn the_key_walk_runs_before_the_animate_and_the_draws() {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let keys = "::scene_keys::fire_scene_anim_keys";
+    let keys = "::units::scene_keys::fire_scene_anim_keys";
     let order = [
         (
-            "::creature_anim::lod::gate_rig_animation",
-            "::creature_anim::breath::classify_breath",
+            "::units::creature_anim::lod::gate_rig_animation",
+            "::units::creature_anim::breath::classify_breath",
         ),
         (
-            "::entities::conform::conform_units",
-            "::creature_anim::breath::classify_breath",
+            "::units::entities::conform::conform_units",
+            "::units::creature_anim::breath::classify_breath",
         ),
         (
-            "::creature_anim::breath::classify_breath",
+            "::units::creature_anim::breath::classify_breath",
             "::rig_anim::player::advance_anim_clock",
         ),
         ("::rig_anim::player::advance_anim_clock", keys),
-        ("::camera_shake::fire_kit_shakes", keys),
-        (keys, "::ranged_flex::flex_ranged_props"),
+        ("::player::camera_shake::fire_kit_shakes", keys),
+        (keys, "::units::ranged_flex::flex_ranged_props"),
         (
-            "::ranged_flex::flex_ranged_props",
-            "::entities::missile::latch_release_keys",
+            "::units::ranged_flex::flex_ranged_props",
+            "::units::entities::missile::latch_release_keys",
         ),
         (
-            "::entities::missile::latch_release_keys",
-            "::creature_anim::drive_nock_latch",
+            "::units::entities::missile::latch_release_keys",
+            "::units::creature_anim::drive_nock_latch",
         ),
         (
-            "::creature_anim::drive_nock_latch",
-            "::ranged_flex::reset_ranged_props_on_unnock",
+            "::units::creature_anim::drive_nock_latch",
+            "::units::ranged_flex::reset_ranged_props_on_unnock",
         ),
         (
-            "::ranged_flex::reset_ranged_props_on_unnock",
+            "::units::ranged_flex::reset_ranged_props_on_unnock",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        // The units' key handlers run their effects whole (`0x732650`): what each starts is posed by
+        // the animate behind the walk (`0x821a20` at `0x79ac13`).
+        (
+            "::units::vehicle::passenger::answer_vehicle_keys",
+            "::units::creature_anim::driver::play_keys",
+        ),
+        (
+            "::units::creature_anim::impact::route_swing_impacts",
+            "::units::creature_anim::driver::play_keys",
+        ),
+        (
+            "::units::creature_anim::driver::play_keys",
+            "::units::creature_anim::blood::blood_spurts",
+        ),
+        (
+            "::units::creature_anim::blood::blood_spurts",
+            "::units::entities::spell_fx::play_key_fx",
+        ),
+        (
+            "::units::creature_anim::breath::fire_breath",
+            "::units::entities::spell_fx::play_key_fx",
+        ),
+        (
+            "::units::entities::spell_fx::play_key_fx",
+            "::units::entities::spell_fx::attach_key_fx",
+        ),
+        (
+            "::units::entities::spell_fx::attach_key_fx",
+            "::units::entities::spell_fx::fire_key_fx_starts",
+        ),
+        (
+            "::units::footstep_spray::spray_footsteps",
+            "::units::entities::dest_fx::spawn_key_bursts",
+        ),
+        (
+            "::units::entities::dest_fx::spawn_key_bursts",
+            "::units::entities::dest_fx::attach_key_bursts",
+        ),
+        (
+            "::units::entities::spell_fx::fire_key_fx_starts",
             "::rig_anim::pose::evaluate_rig_poses",
         ),
         (
-            "::creature_anim::impact::route_swing_impacts",
+            "::units::entities::dest_fx::attach_key_bursts",
             "::rig_anim::pose::evaluate_rig_poses",
         ),
         (
-            "::creature_anim::drive_nock_latch",
-            "::bowstring::draw_bowstrings",
+            "::units::creature_anim::driver::play_keys",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::units::creature_anim::drive_nock_latch",
+            "::units::bowstring::draw_bowstrings",
         ),
         // A model's completion is queued behind its keys (`0x8323dc` after `0x8323bf`) and called
         // in the advance (`0x832415`), the re-arm ahead of the animate.
-        (keys, "::go_anim::retire_transient_anim"),
+        (keys, "::game_world::go_anim::retire_transient_anim"),
         (
-            "::go_anim::retire_transient_anim",
-            "::go_anim::drive_go_anim",
+            "::game_world::go_anim::retire_transient_anim",
+            "::game_world::go_anim::drive_go_anim",
         ),
         (
-            "::go_anim::drive_go_anim",
+            "::game_world::go_anim::drive_go_anim",
             "::rig_anim::pose::evaluate_rig_poses",
         ),
-        (keys, "::bowstring::draw_bowstrings"),
-        (keys, "::fishing_line::draw_fishing_lines"),
-        (keys, "::weapon_trail::draw_weapon_trails"),
-        (keys, "::camera_shake::fire_shakes"),
+        (keys, "::units::bowstring::draw_bowstrings"),
+        (keys, "::units::fishing_line::draw_fishing_lines"),
+        (keys, "::units::weapon_trail::draw_weapon_trails"),
+        (keys, "::player::camera_shake::fire_shakes"),
         (keys, "::sound::footsteps::footstep_sounds"),
     ];
     let mut missing: Vec<String> = order
@@ -2191,36 +2323,40 @@ fn the_render_runs_in_its_sub_order() {
     }
     let update_order = [
         (
-            "::scene_keys::fire_scene_anim_keys",
+            "::units::scene_keys::fire_scene_anim_keys",
             "::sound::anim_events::route_anim_events",
         ),
         (
-            "::scene_keys::fire_scene_anim_keys",
-            "::camera_shake::fire_shakes",
+            "::units::scene_keys::fire_scene_anim_keys",
+            "::player::camera_shake::fire_shakes",
         ),
         (
-            "::camera_shake::fire_kit_shakes",
-            "::camera_shake::fire_shakes",
+            "::player::camera_shake::fire_kit_shakes",
+            "::player::camera_shake::fire_shakes",
         ),
         (
-            "::scene_keys::fire_scene_anim_keys",
+            "::units::scene_keys::fire_scene_anim_keys",
             "::sound::anim_events::route_anim_events",
         ),
         (
-            "::scene_keys::fire_scene_anim_keys",
+            "::units::scene_keys::fire_scene_anim_keys",
             "::sound::footsteps::footstep_sounds",
         ),
         (
-            "::scene_keys::fire_scene_anim_keys",
-            "::camera_shake::fire_shakes",
+            "::units::scene_keys::fire_scene_anim_keys",
+            "::player::camera_shake::fire_shakes",
         ),
         (
-            "::scene_keys::fire_scene_anim_keys",
-            "::footprints::spawn_footprints",
+            "::units::scene_keys::fire_scene_anim_keys",
+            "::units::footprints::spawn_footprints",
         ),
         (
-            "::scene_keys::fire_scene_anim_keys",
-            "::footstep_spray::spray_footsteps",
+            "::units::scene_keys::fire_scene_anim_keys",
+            "::units::footstep_spray::spray_footsteps",
+        ),
+        (
+            "::units::footstep_spray::spray_footsteps",
+            "::rig_anim::pose::step_anim_players",
         ),
         (
             "::sound::emitter_pool::follow_and_release_emitters",
@@ -2231,28 +2367,42 @@ fn the_render_runs_in_its_sub_order() {
             "::sound::emitter_pool::pump_emitters",
         ),
         (
-            "::combat_text::float_combat_text",
-            "::chat_bubble::draw_bubbles",
+            "::units::combat_text::float_combat_text",
+            "::units::chat_bubble::draw_bubbles",
         ),
-        ("::chat_bubble::draw_bubbles", "::ui_models::compose_tiles"),
+        (
+            "::units::chat_bubble::draw_bubbles",
+            "::ui_host::models::compose_tiles",
+        ),
+        // The world frame's render callback, its update's last event and its scene's time advance
+        // (`0x4faf90`), ahead of the model panes' (`0x95fc30`) and the minimap's (`0x581e80`),
+        // which the frames above it queue (`0x495410`).
+        (
+            "::windows::notices::world_state_ui_timers",
+            "::ui_host::script::extract::paint_script",
+        ),
+        (
+            "::rig_anim::pose::step_anim_players",
+            "::ui_host::script::extract::paint_script",
+        ),
         // The movie's timing in its frame's render callback, as the batches render (`0x95f340`
         // queues `0x95f2e0` at `0x95f362`), after the walk and the batches' build.
         (
-            "::ui_script::extract::paint_script",
-            "::ui_movie::player::drive_movie",
+            "::ui_host::script::extract::paint_script",
+            "::windows::movie::player::drive_movie",
         ),
         (
-            "::ui_models::compose_tiles",
-            "::pipe_warm::warm_ui_quad_lane",
+            "::ui_host::models::compose_tiles",
+            "::host::pipe_warm::warm_ui_quad_lane",
         ),
     ];
     let post_order = [
         (
-            "::nameplates::place_nameplates",
-            "::raid_marks::place_raid_marks",
+            "::units::nameplates::place_nameplates",
+            "::units::raid_marks::place_raid_marks",
         ),
         (
-            "::raid_marks::place_raid_marks",
+            "::units::raid_marks::place_raid_marks",
             "::weather::precip::push_precip",
         ),
     ];
@@ -2416,7 +2566,7 @@ fn a_mesh_taken_up_by_the_walk_lands_before_the_views_fill() {
 /// entities no model batch is or hangs under: the particles' model instances and the pipeline
 /// warm-up's own meshes.
 const WALK_TO_FILL_SHOWS: [&str; 3] = [
-    "benilla_app::pipe_warm::run_warm_pass",
+    "benilla_app::host::pipe_warm::run_warm_pass",
     "benilla_world::particles::model::update_model_particles",
     "benilla_world::particles::sim::simulate_particles",
 ];
@@ -2425,8 +2575,8 @@ const WALK_TO_FILL_SHOWS: [&str; 3] = [
 /// a model frame's batches, which its frame's relight hides until their lit twin is ready, and the
 /// booths' alpha floor.
 const LATE_SHOWS: &[&str] = &[
-    "benilla_app::portrait::frame_units::frame_lights",
-    "benilla_app::portrait::booth::push_booth_mat_alpha",
+    "benilla_app::ui_host::portrait::frame_units::frame_lights",
+    "benilla_app::ui_host::portrait::booth::push_booth_mat_alpha",
 ];
 
 /// One schedule's systems with their slot and their declared access, read off the graph before it
@@ -2478,6 +2628,107 @@ fn slotted_access(
                 })
                 .collect()
         })
+}
+
+/// The world update's steps a minimized window stops (`0x4a875f`).
+const STOPPED_WHILE_MINIMIZED: &[&str] = &[
+    "World/Listener",
+    "World/DayNight",
+    "World/Tail",
+    "World/Facing",
+    "World/StateTimers",
+];
+
+/// The stopped steps' exclusive systems, whose reads no access declares: each polls state that
+/// waits for it, and takes no message.
+const STOPPED_EXCLUSIVES: &[&str] = &[
+    "benilla_app::windows::notices::world_state_ui_timers",
+    "benilla_app::units::vehicle::shot::send_trajectory_casts",
+];
+
+/// A step a minimized window stops reads no message: one written while it stands would be dropped
+/// two frames on, and the restored window would never see it.
+#[test]
+fn a_step_the_minimize_stops_takes_no_message() {
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let systems = slotted_access(&mut app, Update);
+    let messages: Vec<_> = app
+        .world()
+        .components()
+        .iter_registered()
+        .filter(|c| c.name().to_string().contains("messages::Messages<"))
+        .map(|c| c.id())
+        .collect();
+    assert!(!messages.is_empty());
+    let (mut readers, mut exclusives, mut seen) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
+    for (name, slot, access, exclusive) in systems {
+        let Some(slot) = slot.filter(|s| STOPPED_WHILE_MINIMIZED.contains(s)) else {
+            continue;
+        };
+        seen.insert(slot);
+        if exclusive {
+            exclusives.insert(name);
+        } else if messages
+            .iter()
+            .any(|id| access.has_resource_read(*id) && !access.has_resource_write(*id))
+        {
+            readers.push(format!("{slot}: {name}"));
+        }
+    }
+    assert_eq!(seen.len(), STOPPED_WHILE_MINIMIZED.len(), "{seen:?}");
+    assert!(readers.is_empty(), "{readers:#?}");
+    assert_eq!(
+        exclusives,
+        STOPPED_EXCLUSIVES.iter().map(|s| s.to_string()).collect()
+    );
+}
+
+/// Minimized, the world update's own steps stand, and the timers, input, packets, idle and the
+/// steps the handlers feed go on; the restored window runs them all.
+#[test]
+fn a_minimized_window_stops_the_world_update_and_nothing_ahead_of_it() {
+    #[derive(Resource, Default)]
+    struct Ran(Vec<&'static str>);
+    fn ran(step: &'static str) -> impl FnMut(ResMut<Ran>) {
+        move |mut ran| ran.0.push(step)
+    }
+    let mut app = fixture_app(|app| {
+        app.init_resource::<Ran>()
+            .init_resource::<crate::host::video::WindowMinimized>()
+            .add_systems(
+                Update,
+                (
+                    ran("timers").in_set(GameLoop::Timers),
+                    ran("input").in_set(GameLoop::Input),
+                    ran("net").in_set(GameLoop::Net),
+                    ran("objects").in_set(WorldStep::Objects),
+                    ran("day and night").in_set(WorldStep::DayNight),
+                    ran("facing").in_set(WorldStep::Facing),
+                    ran("state timers").in_set(WorldStep::StateTimers),
+                ),
+            )
+            .add_systems(IdleWork(IdleHandler::Glue), ran("idle"));
+    });
+    let mut pass = |minimized: bool| {
+        app.world_mut()
+            .resource_mut::<crate::host::video::WindowMinimized>()
+            .0 = minimized;
+        app.update();
+        std::mem::take(&mut app.world_mut().resource_mut::<Ran>().0)
+    };
+    let all = [
+        "timers",
+        "input",
+        "net",
+        "idle",
+        "objects",
+        "day and night",
+        "facing",
+        "state timers",
+    ];
+    assert_eq!(pass(false), all);
+    assert_eq!(pass(true), all[..5]);
+    assert_eq!(pass(false), all);
 }
 
 /// `PostUpdate`'s systems in the order the built schedule runs them, each with its slot, its
@@ -2748,22 +2999,22 @@ fn render_writes_after_their_pass(app: &mut App) -> Vec<(String, String, String)
 /// the passes derive from its own writes.
 const EXCLUSIVE_AFTER_THE_PASSES: &[&str] = &[
     // The plates' gate and seat (`0x725890` at `0x4f90dd`), whose scripts run on the UI's frames.
-    "::vplates::drive_vplates",
+    "::units::vplates::drive_vplates",
     // The UI's frames' draws, with their scripts.
-    "::ui_script::extract::paint_script",
+    "::ui_host::script::extract::paint_script",
     // The minimap's draw (`0x581e80`) into its own images, and its zoom event (`0x7f5d53`).
-    "::minimap::draw_minimap",
+    "::windows::minimap::draw_minimap",
     // The model panes' tiles (`0x960240` -> `0x95fc30`): their trees posed and their cameras
     // fitted after the placement (`model_frame::pose_scene_in`).
-    "::ui_models::sync_tiles",
+    "::ui_host::models::sync_tiles",
     // The cinematic's begin edges (`0x5ed429`), raised to Lua.
-    "::cinematic::feed_ui",
+    "::game_world::cinematic::feed_ui",
     // The movie's timing, which uploads its frame into the movie's image.
-    "::ui_movie::player::drive_movie",
+    "::windows::movie::player::drive_movie",
     // Instruments that read the drawn frame.
-    "::capture::probes::sched_census::",
-    "::capture::probes::world_census::",
-    "::perf::hud::refresh_hud_snapshot",
+    "::dev::capture::probes::sched_census::",
+    "::dev::capture::probes::world_census::",
+    "::host::perf::hud::refresh_hud_snapshot",
 ];
 
 /// No render system writes what one of Bevy's passes draws after that pass has run without also
@@ -2809,13 +3060,13 @@ const IMAGE: &str = "bevy_image::image::Image";
 /// each with the asset types it writes, by type path.
 const EXCLUSIVE_ASSET_WRITERS: &[(&str, &[&str])] = &[
     // Each lends the `World` to Lua, whose texture verbs load images.
-    ("::vplates::drive_vplates", &[IMAGE]),
-    ("::ui_script::extract::paint_script", &[IMAGE]),
-    ("::minimap::draw_minimap", &[IMAGE]),
-    ("::cinematic::feed_ui", &[IMAGE]),
+    ("::units::vplates::drive_vplates", &[IMAGE]),
+    ("::ui_host::script::extract::paint_script", &[IMAGE]),
+    ("::windows::minimap::draw_minimap", &[IMAGE]),
+    ("::game_world::cinematic::feed_ui", &[IMAGE]),
     // The model panes' tiles: their atlas image, their meshes and their batch materials.
     (
-        "::ui_models::sync_tiles",
+        "::ui_host::models::sync_tiles",
         &[
             IMAGE,
             "bevy_mesh::mesh::Mesh",
@@ -2823,7 +3074,7 @@ const EXCLUSIVE_ASSET_WRITERS: &[(&str, &[&str])] = &[
         ],
     ),
     // The movie's frame uploaded into its image.
-    ("::ui_movie::player::drive_movie", &[IMAGE]),
+    ("::windows::movie::player::drive_movie", &[IMAGE]),
 ];
 
 /// Every asset type a system of the paint's tail writes (`Assets<A>`), by `A`'s path, with its
@@ -2920,7 +3171,7 @@ fn the_world_frames_on_update_runs_before_its_work() {
     let mut app = fixture_app(|app| {
         app.init_resource::<crate::player::CameraControl>();
         app.add_systems(WorldFrameWork, |world: &mut World| {
-            crate::ui_script::safe_world::lend(world, |s| {
+            crate::ui_host::script::safe_world::lend(world, |s| {
                 s.run("table.insert(LOG, 'hit test')").unwrap();
             });
         });
@@ -2941,7 +3192,7 @@ fn the_world_frames_on_update_runs_before_its_work() {
     app.add_systems(
         Update,
         (|world: &mut World| {
-            crate::ui_script::safe_world::lend(world, |s| s.tick(0.01));
+            crate::ui_host::script::safe_world::lend(world, |s| s.tick(0.01));
         })
         .in_set(PaintStep::LayerUpdate),
     );
@@ -3082,35 +3333,6 @@ fn the_pose_reads_this_frames_seat() {
         &update,
         "::player::controller::seat",
         "::camera_step::set_world_camera"
-    ));
-}
-
-/// The loot drain's takes (`0x588f90`) play their pickup sounds (`0x58907f`) inside it: the
-/// sounds' reader runs after the drain in its frame. Unordered, the reader had sorted ahead and
-/// played a take's sound a frame after the take.
-#[test]
-fn the_takes_sound_in_the_drains_frame() {
-    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
-    let mut app = headless_client();
-    let update = census(&mut app, Update, SyncPoints::Declared);
-    let drain = update
-        .systems
-        .values()
-        .find(|s| s.name.ends_with("::ui_loot::drain_loot"));
-    let Some(drain) = drain else {
-        eprintln!("skipped: this build carries no system names");
-        return;
-    };
-    let sounds = update
-        .systems
-        .values()
-        .find(|s| s.name.ends_with("::sound::ui::play_loot_pickup_sounds"))
-        .expect("the pickup sounds' reader");
-    assert_eq!(drain.slot, sounds.slot, "one slot, one frame");
-    assert!(declared_before(
-        &update,
-        "::ui_loot::drain_loot",
-        "::sound::ui::play_loot_pickup_sounds"
     ));
 }
 
@@ -3389,16 +3611,19 @@ fn a_new_entry_runs_ahead_of_equal_priorities() {
             WorldFrame
         ]
     );
-    // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`), and the
-    // sound idles' shutdown unregisters the zone sounds then the water sounds (`0x4c9bf6`,
-    // `0x4d276f`).
+    // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`), with the
+    // UI still up; its rest takes the UI's (`0x529112`), the world frame's (`0x4fa3b3`), then the
+    // zone sounds' and the water sounds' (`0x4c9bf6`, `0x4d276f`).
     let mut world = bevy::prelude::World::new();
     world.insert_resource(list);
-    crate::ui_script::destroy_game_head(&mut world);
+    crate::game_destroy::destroy_game_head(&mut world);
     assert_eq!(
         world.resource::<IdleList>().order(),
-        [Console, Ui, Glue, WorldFrame]
+        [Console, Ui, WaterSounds, ZoneSounds, Glue, WorldFrame]
     );
+    world.init_resource::<crate::ui_host::script::PendingEntryUiLoad>();
+    crate::game_destroy::destroy_game(&mut world, crate::game_destroy::GameEnd::Logout);
+    assert_eq!(world.resource::<IdleList>().order(), [Console, Glue]);
 }
 
 #[derive(Resource, Default)]
@@ -3661,9 +3886,9 @@ fn the_area_trigger_check_and_the_account_data_save_run_from_the_timers() {
         Some("Net")
     );
     for gone in [
-        "benilla_app::area_trigger::check_area_triggers",
-        "benilla_app::area_trigger::check",
-        "benilla_app::account_data::tick_and_send",
+        "benilla_app::game_world::area_trigger::check_area_triggers",
+        "benilla_app::game_world::area_trigger::check",
+        "benilla_app::host::account_data::tick_and_send",
     ] {
         assert!(
             !f.names.values().any(|n| n == gone),
@@ -3698,7 +3923,7 @@ fn the_doodad_gate_applies_the_culls_verdict_before_the_advance() {
         ("::model_fade::publish_model_alpha", cull),
         (cull, gate),
         (gate, "::rig_anim::player::advance_anim_clock"),
-        (gate, "::scene_keys::fire_scene_anim_keys"),
+        (gate, "::units::scene_keys::fire_scene_anim_keys"),
     ];
     let mut missing: Vec<String> = order
         .iter()

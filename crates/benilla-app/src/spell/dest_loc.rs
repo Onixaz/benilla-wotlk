@@ -9,8 +9,8 @@ use benilla_protocol::messages::DestLocSpellCast;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
-use crate::creature_anim::DestLocCast;
 use crate::net::NetHandlerApp;
+use crate::units::creature_anim::DestLocCast;
 
 /// How long a recorded counter holds: `now + 10000` ms (`0x80e100`).
 const KEEP_SECS: f64 = 10.0;
@@ -47,7 +47,7 @@ fn on_dest_loc_spell_cast(
     In(ev): In<SessionEvent>,
     mut processed: ResMut<ProcessedDestLocCasts>,
     time: Res<Time<Real>>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     decks: Query<&GlobalTransform>,
     mut out: MessageWriter<DestLocCast>,
 ) {
@@ -81,7 +81,7 @@ fn dest_loc_cast(
     }
     let dest = benilla_assets::coords::wow_to_bevy(c.dest);
     let dest = match (c.dest_target != 0).then(|| deck(c.dest_target)).flatten() {
-        Some(g) => crate::entities::deck_place(dest, &g),
+        Some(g) => crate::units::entities::deck_place(dest, &g),
         None => dest,
     };
     Some(DestLocCast {
@@ -90,7 +90,7 @@ fn dest_loc_cast(
         dest,
         delay_ms: c.delay_ms,
         // The missile's pitch, speed and landing time ride the packet (`0x80264d`-`0x80266f`).
-        trajectory: (c.speed > 0.0).then_some(crate::creature_anim::Trajectory {
+        trajectory: (c.speed > 0.0).then_some(crate::units::creature_anim::Trajectory {
             pitch: c.elevation,
             speed: c.speed,
             delay: c.delay_ms as f32 / 1000.0,
@@ -227,7 +227,7 @@ mod tests {
         let played = dest_loc_cast_at(aimed, &mut p, 0.0).unwrap();
         assert_eq!(
             played.trajectory,
-            Some(crate::creature_anim::Trajectory {
+            Some(crate::units::creature_anim::Trajectory {
                 pitch: 0.4,
                 speed: 25.0,
                 delay: 0.5,

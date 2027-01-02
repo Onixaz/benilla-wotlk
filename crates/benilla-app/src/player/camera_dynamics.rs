@@ -3,7 +3,7 @@
 //! The reference's pitch is positive downward, benilla's [`super::camera::FlyCam::pitch`] positive
 //! upward, so every reference comparison is flipped.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
 use super::camera_channel::{Arm, SmoothChannel, CHANNEL_EPS};
@@ -75,7 +75,7 @@ pub(crate) struct CameraOptions {
 }
 
 /// Applies a camera option CVar change; a range was checked before the value was stored.
-pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut opts: ResMut<CameraOptions>) {
+pub(crate) fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut opts: ResMut<CameraOptions>) {
     let v = benilla_ui::script::cvar_number(&ev.new) as f32;
     match ev.key().as_str() {
         "camerapivot" => opts.pivot = v != 0.0,
@@ -188,7 +188,7 @@ impl SubjectState {
     }
 }
 
-use crate::creature_anim::move_flags as mf;
+use crate::units::creature_anim::move_flags as mf;
 
 /// `cameraPivot`, smart pivot: a camera the collision solver pinned tilts its view, through a bias
 /// channel (`[cam+0x104]`), instead of swinging its arm. The gate returns the solver's clip flags
@@ -623,7 +623,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<CameraOptions>().add_observer(on_cvar);
         let mut set = |value: &str| {
-            app.world_mut().trigger(crate::cvars::CvarChanged {
+            app.world_mut().trigger(crate::host::cvars::CvarChanged {
                 name: "cameraHeightIgnoreStandState".into(),
                 old: String::new(),
                 new: value.into(),

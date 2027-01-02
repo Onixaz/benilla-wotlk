@@ -22,12 +22,13 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::items::Items;
-use crate::net::{ClientCommand, NetCommands, Objects, SelfPlayer};
-use crate::unit_auras::UnitAuras;
+use crate::net::Objects;
+use crate::units::unit_auras::UnitAuras;
+use benilla_session::net::{ClientCommand, NetCommands, SelfPlayer};
 
 use super::dispel_leg::Stance;
 use super::{cast_target, item_level, rank_pick, validator, AutoRepeatActive};
-use crate::ui_action::{reagent_totem_refusal, CastFail, CastRefusals, Spells};
+use crate::windows::action::{reagent_totem_refusal, CastFail, CastRefusals, Spells};
 
 /// What the commit sends: the cast send branches on whether the pending-cast guid (the item's when
 /// the cast attempt got one, else the caster's) is the caster's; the item arm sends
@@ -179,15 +180,15 @@ pub(crate) enum Rung {
 /// writers, the server's attack start and our swing sent.
 pub(crate) type SelfAttack = (
     Entity,
-    Has<crate::creature_anim::Engaged>,
-    Has<crate::creature_anim::AttackSent>,
+    Has<crate::units::creature_anim::Engaged>,
+    Has<crate::units::creature_anim::AttackSent>,
 );
 
 /// What the attempt's melee enter reads of us: the player, the pending list and our flags.
 type MeleeUs<'a, 'w, 's> = (
     &'a Query<'w, 's, SelfAttack, With<SelfPlayer>>,
     &'a crate::spell::PendingCast,
-    crate::creature_anim::SwingFlags,
+    crate::units::creature_anim::SwingFlags,
 );
 
 /// Everything the cast-send path reads, as one [`SystemParam`]: [`CastLadder::send`] is the only
@@ -197,20 +198,20 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) commands: Res<'w, NetCommands>,
     pub(crate) self_player: Query<'w, 's, SelfAttack, With<SelfPlayer>>,
     /// Our swing-sent and stop flags, which the attempt's melee enter reads (`0x6e27b5`).
-    pub(crate) swing: Option<Res<'w, crate::creature_anim::SwingFlags>>,
+    pub(crate) swing: Option<Res<'w, crate::units::creature_anim::SwingFlags>>,
     pub(crate) spells: Option<Res<'w, Spells>>,
     pub(crate) items: Res<'w, Items>,
     /// `TotemCategory.dbc`, the pre-send check's tool leg; absent without client data.
-    pub(crate) totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
+    pub(crate) totem_categories: Option<Res<'w, crate::windows::totem::TotemCategories>>,
     /// `ItemSubClass.dbc`, the equipped-item ammo leg's subclass flags (`0x809540`).
-    pub(crate) sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
+    pub(crate) sub_classes: Option<Res<'w, crate::windows::items::ItemSubClasses>>,
     /// `Item.dbc`, a pet's ranged virtual item (`0x80d5af` -> `0x71f440`) and the ammo search's class and subclass (`0x707220`, `0x707250`).
-    pub(crate) displays: Option<Res<'w, crate::entities::ItemDisplays>>,
+    pub(crate) displays: Option<Res<'w, crate::units::entities::ItemDisplays>>,
     /// The units' movement flags, the pet cursor commit's flying leg (`0x80afe3`).
     pub(crate) range_units: crate::spell::RangeUnits<'w, 's>,
     /// The reagent check walks the bags through it; the item arms resolve an instance guid here.
     pub(crate) objects: Objects<'w, 's>,
-    pub(crate) sheath: MessageWriter<'w, crate::creature_anim::SheathRequest>,
+    pub(crate) sheath: MessageWriter<'w, crate::units::creature_anim::SheathRequest>,
     pub(crate) ecs: Commands<'w, 's>,
     pub(crate) pending: ResMut<'w, crate::spell::PendingCast>,
     pub(crate) queued_melee: ResMut<'w, crate::spell::QueuedMeleeSpell>,
@@ -219,78 +220,83 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) spell_mods: Res<'w, crate::spell::SpellModifiers>,
     /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the cast-time level's spell-to-line hop
     /// (`0x6dc330`); absent in a walker without spell lines, where the skill reads 0.
-    pub(crate) skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    pub(crate) skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
     /// The action bar's slots and macro bindings, which the power cost's totem branch reads.
-    bar_slots: Option<Res<'w, crate::ui_action::ActionSlots>>,
-    macro_bound: Option<Res<'w, crate::ui_macro::MacroBoundSpells>>,
+    bar_slots: Option<Res<'w, crate::windows::action::ActionSlots>>,
+    macro_bound: Option<Res<'w, crate::windows::macros::MacroBoundSpells>>,
     /// `predictedHealth` and `predictedPower`, which the power gate reads.
-    pub(crate) cvars: Option<Res<'w, crate::cvars::Cvars>>,
+    pub(crate) cvars: Option<Res<'w, crate::host::cvars::Cvars>>,
     pub(crate) auto_repeat: ResMut<'w, AutoRepeatActive>,
     pub(crate) ground: ResMut<'w, super::targeting::SpellTargeting>,
     pub(crate) held_for_pick: ResMut<'w, HeldForPick>,
     /// The cast send's `UNIT_SPELLCAST_SENT`, fired by the caller inside the press (`0x80b556`).
-    pub(crate) press: crate::ui_cast::PressSignals<'w>,
+    pub(crate) press: crate::windows::cast::PressSignals<'w>,
     /// The pet's cooldown list and pending cast, which a cast as the pet reads; its writes are
     /// queued, as the script appliers share the bar.
-    pub(crate) pet_bar: Option<Res<'w, crate::ui_pet::PetBar>>,
+    pub(crate) pet_bar: Option<Res<'w, crate::windows::pet::PetBar>>,
     /// `secureAbilityToggle`; a harness without it reads the default, on.
     pub(crate) secure_toggle: Option<Res<'w, super::SecureAbilityToggle>>,
     /// Where a pet cast whose missile flies its aim goes to be aimed and sent.
     /// Absent without the vehicle plugin, when such a cast is sent plain.
-    pub(crate) trajectory_casts: Option<ResMut<'w, crate::vehicle::TrajectoryCasts>>,
+    pub(crate) trajectory_casts: Option<ResMut<'w, crate::units::vehicle::TrajectoryCasts>>,
     /// The weapon imbue's trade-window confirm, and the played clock and enchant table its bound
     /// test reads.
-    pub(crate) spell_enchant: Option<ResMut<'w, crate::ui_socket::SpellEnchantConfirm>>,
+    pub(crate) spell_enchant: Option<ResMut<'w, crate::windows::socket::SpellEnchantConfirm>>,
     pub(crate) trade_window: (
-        Option<Res<'w, crate::net::PlayedClock>>,
+        Option<Res<'w, benilla_session::net::PlayedClock>>,
         Option<Res<'w, crate::items::Enchants>>,
     ),
     /// The units attacking (`[unit+0xa20]`), which skips a pet's attack pick (`0x80d648`).
-    attacking: Query<'w, 's, (), With<crate::creature_anim::Engaged>>,
+    attacking: Query<'w, 's, (), With<crate::units::creature_anim::Engaged>>,
     /// The critter arm of the active-spell test; absent in a harness without the spell plugin.
     pub(crate) summons: Option<Res<'w, super::SummonSlots>>,
     /// The area leg of the player's cast.
-    pub(crate) area_gate: crate::area::CastAreaGate<'w>,
+    pub(crate) area_gate: crate::game_world::area::CastAreaGate<'w>,
     /// What the inhibit check's other legs read.
     inhibit: InhibitReads<'w, 's>,
     /// The player's book, which the send's rank pick walks (`0x53d9d0`).
-    pub(crate) actions: Option<Res<'w, crate::ui_action::PlayerActions>>,
+    pub(crate) actions: Option<Res<'w, crate::windows::action::PlayerActions>>,
     /// The pet list, whose head alone re-ranks a pet's cast.
-    pub(crate) pet_list: Option<Res<'w, crate::ui_pet::PetList>>,
+    pub(crate) pet_list: Option<Res<'w, crate::windows::pet::PetList>>,
     /// The item use's requirement reads (`0x6dc3f0` at `0x708eb9`).
-    pub(crate) use_reqs: crate::ui_items::feed::UseReqs<'w, 's>,
+    pub(crate) use_reqs: crate::windows::items::feed::UseReqs<'w, 's>,
     /// The current map's instance type, the item use's arena refusal (`0x708e23`).
-    pub(crate) arena: crate::ui_items::ArenaMap<'w>,
+    pub(crate) arena: crate::windows::items::ArenaMap<'w>,
     /// The auto checks and our descriptor and auras, which the cursor's click reads for its send.
     pub(crate) auto: cast_target::AutoChecks<'w>,
     pub(crate) own: Query<
         'w,
         's,
-        (&'static crate::net::ObjectStore, Option<&'static UnitAuras>),
+        (
+            &'static benilla_session::net::ObjectStore,
+            Option<&'static UnitAuras>,
+        ),
         With<SelfPlayer>,
     >,
     /// Our own player's guid, the selection update's active-player leg (`0x8054c8`, `0x7fe8d0`).
-    pub(crate) self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    pub(crate) self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
     /// Every unit's aura table, the send's target check on a cursor click (`0x803500`).
     pub(crate) unit_auras: Query<'w, 's, &'static UnitAuras>,
     /// Our passenger record, the active-spell test's vehicle (`[unit+0xf60]`).
-    pub(crate) seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<SelfPlayer>>,
+    pub(crate) seat: Query<'w, 's, &'static crate::units::vehicle::Passenger, With<SelfPlayer>>,
     /// The looted object, the loot-target refusal of disenchant and enchanting casts (`0x71b700`).
-    pub(crate) loot_latch: Option<ResMut<'w, crate::ui_loot::LootLatch>>,
+    pub(crate) loot_latch: Option<ResMut<'w, crate::windows::loot::LootLatch>>,
     /// The reaction inputs of the send's dispel leg on a cursor click (`0x803500`).
     reactions: ClickReactions<'w>,
+    /// The map's difficulty, at which that click's target legs read their spells (`0x802850`).
+    difficulty: crate::windows::party::SpellDifficulty<'w>,
     /// The auto-ranged spell the spell click hands to the attack icon (`0x80db30`).
-    pub(crate) modal: crate::auto_combat::ModalNextSpell<'w>,
+    pub(crate) modal: crate::spell::auto_combat::ModalNextSpell<'w>,
     /// Combat-mode bits (`[player+0x1858]`), read by the attempt tail (`0x80d921`, `0x80d96a`).
-    pub(crate) mode_flags: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
+    pub(crate) mode_flags: Option<Res<'w, crate::spell::auto_combat::CombatModeFlags>>,
 }
 
 /// What the attack and assist checks read besides the two units.
 #[derive(SystemParam)]
 struct ClickReactions<'w> {
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
-    names: Option<Res<'w, crate::names::NameCache>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
+    names: Option<Res<'w, crate::units::names::NameCache>>,
     roster: Option<Res<'w, super::group_relation::GroupRoster>>,
 }
 
@@ -333,8 +339,8 @@ impl CastLadder<'_, '_> {
     pub(crate) fn is_active_spell(
         &self,
         spell_id: u32,
-        store: Option<&crate::net::ObjectStore>,
-        auras: Option<&crate::unit_auras::UnitAuras>,
+        store: Option<&benilla_session::net::ObjectStore>,
+        auras: Option<&crate::units::unit_auras::UnitAuras>,
     ) -> bool {
         let Some(spells) = self.spells.as_ref() else {
             return false;
@@ -350,9 +356,10 @@ impl CastLadder<'_, '_> {
         let summons = self.summons.as_ref().map_or(&none, |s| &s.0);
         let vehicle = self.seat.single().ok();
         let vehicle = vehicle.and_then(|p| self.objects.object(p.vehicle));
-        let own_vehicle = crate::ui_action::toggle::own_vehicle(vehicle, store.0.object_guid());
-        let unit = crate::ui_action::toggle::ActiveUnit::player(&store.0, auras, own_vehicle);
-        crate::ui_action::toggle::is_active_spell(spell_id, d, unit, &spells.catalog, summons)
+        let own_vehicle =
+            crate::windows::action::toggle::own_vehicle(vehicle, store.0.object_guid());
+        let unit = crate::windows::action::toggle::ActiveUnit::player(&store.0, auras, own_vehicle);
+        crate::windows::action::toggle::is_active_spell(spell_id, d, unit, &spells.catalog, summons)
     }
 
     /// Our aura cancel (`0x802f80`): the early form drop at the press's step, `CMSG_CANCEL_AURA` after its listeners (`0x80324d`, `0x803458`).
@@ -368,8 +375,8 @@ impl CastLadder<'_, '_> {
     pub(crate) fn cancel_active_spell(
         &mut self,
         spell_id: u32,
-        store: Option<&crate::net::ObjectStore>,
-        auras: Option<&crate::unit_auras::UnitAuras>,
+        store: Option<&benilla_session::net::ObjectStore>,
+        auras: Option<&crate::units::unit_auras::UnitAuras>,
     ) {
         let (Some(spells), Some(store)) = (self.spells.as_ref(), store) else {
             return;
@@ -378,12 +385,12 @@ impl CastLadder<'_, '_> {
         let none = benilla_formats::SummonPropertiesCatalog::default();
         let summons = self.summons.as_ref().map_or(&none, |s| &s.0);
         let sends: Vec<_> =
-            crate::ui_companion::dismiss(spell_id, &spells.catalog, summons, store, auras)
+            crate::windows::companion::dismiss(spell_id, &spells.catalog, summons, store, auras)
                 .into_iter()
                 .filter(|send| match send {
                     ClientCommand::CancelAura { spell_id } => {
                         !spells.catalog.get(*spell_id).is_some_and(|d| {
-                            crate::ui_action::toggle::form_cancel_blocked(
+                            crate::windows::action::toggle::form_cancel_blocked(
                                 d,
                                 form_byte,
                                 &spells.forms,
@@ -435,7 +442,7 @@ impl CastLadder<'_, '_> {
                 let head = self
                     .pet_list
                     .as_deref()
-                    .and_then(crate::ui_pet::PetList::head);
+                    .and_then(crate::windows::pet::PetList::head);
                 let (true, Some(bar)) = (head == Some(pet), self.pet_bar.as_deref()) else {
                     return spell_id;
                 };
@@ -481,14 +488,14 @@ impl CastLadder<'_, '_> {
     /// The caster's [`dispel_stance`] toward a clicked unit.
     fn click_stance(
         &self,
-        caster: (u64, &crate::net::ObjectStore),
-        unit: (u64, &crate::net::ObjectStore),
+        caster: (u64, &benilla_session::net::ObjectStore),
+        unit: (u64, &benilla_session::net::ObjectStore),
         is_self: bool,
     ) -> Stance {
         let Some(reputations) = self.reactions.reputations.as_deref() else {
             return Stance::Unknown;
         };
-        let owner = |store: &crate::net::ObjectStore| {
+        let owner = |store: &benilla_session::net::ObjectStore| {
             let guid = store
                 .0
                 .unit_owner(benilla_protocol::messages::OwnerFallback::CreatedBy)?;
@@ -501,7 +508,7 @@ impl CastLadder<'_, '_> {
             self_store: Some(caster.1),
             factions: self.reactions.factions.as_deref(),
             reputations,
-            types: crate::creature_type::CreatureTypeSources {
+            types: crate::units::creature_type::CreatureTypeSources {
                 names: self.reactions.names.as_deref(),
                 forms: spells.map(|s| &s.forms),
             },
@@ -523,7 +530,7 @@ impl CastLadder<'_, '_> {
             Some(pet) => (self.objects.store(pet)?, self.auras_of(pet)),
             None => self.own.single().ok()?,
         };
-        let unit = |guid: u64| -> Option<(&crate::net::ObjectStore, Option<&UnitAuras>)> {
+        let unit = |guid: u64| -> Option<(&benilla_session::net::ObjectStore, Option<&UnitAuras>)> {
             let store = self.objects.store(guid)?;
             store.0.is_unit().then(|| (store, self.auras_of(guid)))
         };
@@ -533,7 +540,7 @@ impl CastLadder<'_, '_> {
         let mut waived = || super::aura_waiver::aura_state_waived(owner_auras, &spells.catalog, d);
         let caster_guid =
             casts_as_pet(commit, Some(d)).or_else(|| self.self_guid.as_deref().and_then(|g| g.0));
-        let stance = |store: &crate::net::ObjectStore, caster: bool| {
+        let stance = |store: &benilla_session::net::ObjectStore, caster: bool| {
             let Some(me) = caster_guid else {
                 return Stance::Unknown;
             };
@@ -544,7 +551,7 @@ impl CastLadder<'_, '_> {
         };
         validator::cast_target_refusal(
             d,
-            spells,
+            spells.at(self.difficulty.index()),
             target.is_some(),
             target_unit,
             Some((caster_store, caster_auras)),
@@ -1367,7 +1374,7 @@ impl CastLadder<'_, '_> {
         if let Some(aims) = aims {
             // `0x80b39d`: the aim replaces the targets, flown from the mover.
             debug!("ui_pet: pet cast {spell_id} as {pet:#x} flies an aim");
-            aims.0.push(crate::vehicle::TrajectoryCast {
+            aims.0.push(crate::units::vehicle::TrajectoryCast {
                 caster: pet,
                 spell_id,
                 count,
@@ -1399,7 +1406,9 @@ impl CastLadder<'_, '_> {
         if !aimed && self.selects(Some(pet), count) {
             self.press.selection();
         }
-        // An aimed cast starts its GCD at its own send ([`crate::vehicle`]'s): `0x809f80` is called inside `0x80ac90` at `0x80b406`, and its zero return (held or refused) skips the visuals and selection as well as the cooldown start (`0x80b188`).
+        // An aimed cast starts its GCD at its own send ([`crate::units::vehicle`]'s): `0x809f80` is
+        // called inside `0x80ac90` at `0x80b406`, and its zero return (held or refused) skips the
+        // visuals and selection as well as the cooldown start (`0x80b188`).
         if aimed {
             if let Some(tail) = tail {
                 if self.press.raises_at_step() {
@@ -1423,7 +1432,7 @@ impl CastLadder<'_, '_> {
         spell_id: u32,
         commit: CastCommit,
         target: Option<u64>,
-        fail: crate::ui_action::CastFail,
+        fail: crate::windows::action::CastFail,
     ) {
         let count = self.ground.count();
         self.refuse_targeted_at(spell_id, commit, count, target, fail);
@@ -1436,7 +1445,7 @@ impl CastLadder<'_, '_> {
         commit: CastCommit,
         count: u8,
         target: Option<u64>,
-        fail: crate::ui_action::CastFail,
+        fail: crate::windows::action::CastFail,
     ) {
         let def = self.spells.as_ref().and_then(|s| s.catalog.get(spell_id));
         let caster =
@@ -1585,7 +1594,13 @@ impl CastLadder<'_, '_> {
         let me = ctx.self_guid;
         let bound_trade = |item: u64| {
             objects.object(item).is_some_and(|f| {
-                crate::ui_socket::bound_for_spell_enchant(f, me, enchants, &self.items, played)
+                crate::windows::socket::bound_for_spell_enchant(
+                    f,
+                    me,
+                    enchants,
+                    &self.items,
+                    played,
+                )
             })
         };
         // The pressed spell's ranks in the book, taken here: a read of the lent book inside the
@@ -1667,7 +1682,7 @@ impl CastLadder<'_, '_> {
 fn possessed_or_fleeing_refusal(
     spell_id: u32,
     def: Option<&benilla_formats::SpellDisplay>,
-    store: Option<&crate::net::ObjectStore>,
+    store: Option<&benilla_session::net::ObjectStore>,
 ) -> Option<u8> {
     let (d, store) = (def?, store?);
     if store.0.object_type() != Some(benilla_protocol::messages::ObjectType::Player) {
@@ -1692,7 +1707,7 @@ fn possessed_or_fleeing_refusal(
 /// castable while dead (`Attributes & 0x800000`).
 fn dead_refusal_condition(
     def: Option<&benilla_formats::SpellDisplay>,
-    self_store: Option<&crate::net::ObjectStore>,
+    self_store: Option<&benilla_session::net::ObjectStore>,
 ) -> bool {
     self_store.is_some_and(|s| s.0.is_dead_or_ghost())
         && !def.is_some_and(|d| d.attributes & benilla_formats::ATTR_CASTABLE_WHILE_DEAD != 0)
@@ -1701,7 +1716,7 @@ fn dead_refusal_condition(
 fn caster_dead_refusal(
     spell_id: u32,
     def: Option<&benilla_formats::SpellDisplay>,
-    self_store: Option<&crate::net::ObjectStore>,
+    self_store: Option<&benilla_session::net::ObjectStore>,
     cast_errors: &mut impl CastRefusals,
 ) -> bool {
     if !dead_refusal_condition(def, self_store) {
@@ -1793,13 +1808,13 @@ fn send_spell_cast(
     ranks: Option<&[&benilla_formats::SpellDisplay]>,
     // The weapon imbue's trade-window confirm and its bound test.
     trade_confirm: (
-        Option<&mut crate::ui_socket::SpellEnchantConfirm>,
+        Option<&mut crate::windows::socket::SpellEnchantConfirm>,
         &dyn Fn(u64) -> bool,
     ),
     commands: &NetCommands,
     (self_player, swing, modal, mode_auto): (
         &Query<SelfAttack, With<SelfPlayer>>,
-        crate::creature_anim::SwingFlags,
+        crate::units::creature_anim::SwingFlags,
         Option<u32>,
         bool,
     ),
@@ -1811,7 +1826,7 @@ fn send_spell_cast(
     totem_categories: Option<&benilla_formats::TotemCategoryCatalog>,
     sub_classes: Option<&benilla_formats::ItemSubClassCatalog>,
     item_dbc: Option<&std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
-    sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
+    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
     ecs: &mut Commands,
     pending: &mut crate::spell::PendingCast,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
@@ -1822,9 +1837,9 @@ fn send_spell_cast(
     ground: &mut super::targeting::SpellTargeting,
     held_for_pick: &mut HeldForPick,
     // The area gate, whether the current map is an arena, and whether an object is being looted.
-    (area_gate, in_arena, looting): (&crate::area::CastAreaGate, bool, bool),
+    (area_gate, in_arena, looting): (&crate::game_world::area::CastAreaGate, bool, bool),
     predicted: super::usable::Predicted,
-    press: &mut crate::ui_cast::PressSignals,
+    press: &mut crate::windows::cast::PressSignals,
     // `0x8054f0`'s end gate: the record's caster is the active player or our controlled unit.
     refusal_selects: bool,
     // A chained cast (`0x805587`), which skips the action button's auto-repeat re-press toggle.
@@ -1847,7 +1862,7 @@ fn send_spell_cast(
     if top && !chained && def.is_some_and(|d| d.auto_repeat()) && auto_repeat.0 == Some(spell_id) {
         debug!("ui_action: cast {spell_id} re-pressed — auto-repeat toggles off");
         let self_e = self_player.single().ok().map(|(e, ..)| e);
-        crate::creature_anim::cancel_auto_repeat_local(
+        crate::units::creature_anim::cancel_auto_repeat_local(
             self_e,
             auto_repeat,
             ecs,
@@ -1907,7 +1922,7 @@ fn send_spell_cast(
     // (`0x80d24b`). No packet either way.
     if top && def.is_some_and(|d| d.is_melee_auto_attack()) {
         debug!("ui_action: cast {spell_id} presses the attack icon, no packet");
-        let call = crate::ui_cast::AttackIconCall {
+        let call = crate::windows::cast::AttackIconCall {
             caster: ctx.self_guid,
             spell_id,
             cast_count: count,
@@ -1918,7 +1933,7 @@ fn send_spell_cast(
             press.attack_icon(call);
         } else {
             ecs.queue(move |world: &mut World| {
-                crate::ui_cast::apply_attack_icon(world, call);
+                crate::windows::cast::apply_attack_icon(world, call);
             });
         }
         return;
@@ -2017,7 +2032,7 @@ fn send_spell_cast(
             .is_some_and(|t| t.flags & 0x1000_0000 != 0),
         _ => false,
     };
-    let tools = totem_categories.map(|categories| crate::ui_action::ToolCheck {
+    let tools = totem_categories.map(|categories| crate::windows::action::ToolCheck {
         categories,
         items,
         commands,
@@ -2051,11 +2066,11 @@ fn send_spell_cast(
                     store,
                     items,
                     |id| {
-                        crate::ui_items::count_of(
+                        benilla_ui::frames::items::count_of(
                             &store.0,
                             objects,
                             id,
-                            crate::ui_items::InventoryScope::CARRIED,
+                            benilla_ui::frames::items::InventoryScope::CARRIED,
                         ) > 0
                     },
                     sub_classes,
@@ -2403,7 +2418,7 @@ fn send_spell_cast(
             debug!("ui_action: cast {spell_id} on {item:#x} ends its trade window — confirm first");
             confirm.parked = Some((spell_id, item));
             // Its signal inside the cast, after the pending cast's release (`0x80cb0f`, `0x80cb23`).
-            crate::ui_action::signals::SignalSink::fire(
+            crate::windows::action::signals::SignalSink::fire(
                 press,
                 "END_BOUND_TRADEABLE",
                 vec![benilla_ui::script::ScriptValue::Str("spellenchant".into())],
@@ -2852,7 +2867,7 @@ fn commit_send(
     commands: &NetCommands,
     pending: &mut crate::spell::PendingCast,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
-    press: &mut crate::ui_cast::PressSignals,
+    press: &mut crate::windows::cast::PressSignals,
     ground: &mut super::targeting::SpellTargeting,
 ) -> Option<SendTail> {
     for &spell_id in &send.cancel_auras {
@@ -2889,7 +2904,7 @@ fn commit_send(
 pub(crate) fn run_send_commit(
     In(send): In<SendCommit>,
     mut ladder: CastLadder,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     let tail = commit_send(
         send,
@@ -2927,7 +2942,7 @@ pub(crate) struct SendTail {
 pub(crate) fn run_send_tail(
     In(tail): In<SendTail>,
     mut ladder: CastLadder,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     ladder.finish_send(tail);
     ladder.press.defer(&mut ui);
@@ -3016,8 +3031,8 @@ impl<'a> Attempt<'a> {
         }
     }
 
-    fn tail(&self, target: u64) -> crate::ui_cast::RefusalTail {
-        crate::ui_cast::RefusalTail {
+    fn tail(&self, target: u64) -> crate::windows::cast::RefusalTail {
+        crate::windows::cast::RefusalTail {
             caster: self.caster.unwrap_or(0),
             count: self.count,
             unit: casts_as_pet(self.commit, self.def),
@@ -3028,7 +3043,7 @@ impl<'a> Attempt<'a> {
 
     fn sink<'r, 'w>(
         &self,
-        press: &'r mut crate::ui_cast::PressSignals<'w>,
+        press: &'r mut crate::windows::cast::PressSignals<'w>,
         pending: &'r mut crate::spell::PendingCast,
         target: u64,
     ) -> RefusalAt<'r, 'w>
@@ -3048,26 +3063,26 @@ impl<'a> Attempt<'a> {
     /// then the finish.
     fn refuse(
         &self,
-        press: &mut crate::ui_cast::PressSignals,
+        press: &mut crate::windows::cast::PressSignals,
         pending: &mut crate::spell::PendingCast,
-        fail: crate::ui_action::CastFail,
+        fail: crate::windows::action::CastFail,
         target: u64,
     ) {
-        crate::ui_action::CastRefusals::refuse(&mut self.sink(press, pending, target), fail);
+        crate::windows::action::CastRefusals::refuse(&mut self.sink(press, pending, target), fail);
     }
 }
 
 /// A [`CastRefusals`] sink that files the attempt's record and queues its finish with each refusal.
 struct RefusalAt<'a, 'w> {
     def: Option<&'a benilla_formats::SpellDisplay>,
-    press: &'a mut crate::ui_cast::PressSignals<'w>,
+    press: &'a mut crate::windows::cast::PressSignals<'w>,
     pending: &'a mut crate::spell::PendingCast,
     record: crate::spell::PendingRecord,
-    tail: crate::ui_cast::RefusalTail,
+    tail: crate::windows::cast::RefusalTail,
 }
 
-impl crate::ui_action::CastRefusals for RefusalAt<'_, '_> {
-    fn refuse(&mut self, fail: crate::ui_action::CastFail) {
+impl crate::windows::action::CastRefusals for RefusalAt<'_, '_> {
+    fn refuse(&mut self, fail: crate::windows::action::CastFail) {
         // `0x808200` closes the macro's global-cooldown casts (`0x8085b1`).
         self.press.macro_refused(self.def);
         if self.tail.caster == 0 {
@@ -3096,7 +3111,7 @@ pub(crate) fn run_ladder_rest(
     In(rest): In<LadderRest>,
     targeting: cast_target::CastTargeting,
     mut ladder: CastLadder,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     match rest.commit {
         CastCommit::Pet { caster } => {
@@ -3131,7 +3146,7 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
     let picked = match picked {
         Ok(picked) => picked,
         Err(e) => {
-            crate::ui_cast::step_ran(Err(e), "a cast attempt's attack pick");
+            crate::windows::cast::step_ran(Err(e), "a cast attempt's attack pick");
             None
         }
     };
@@ -3139,13 +3154,13 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
     crate::target::setter_tail(world, setter_rest);
     if picked.is_none() {
         // `0x80d671`: the failed pick's release.
-        crate::ui_cast::macro_refused_in_world(world, held.spell_id);
+        crate::windows::cast::macro_refused_in_world(world, held.spell_id);
     }
     if let Some(unit) = picked {
         // The rest goes on at the unit the pick bound into the attempt's guid argument (`0x80d65e`), whatever the setter's listeners select.
         world
-            .get_resource_or_init::<crate::ui_script::live::UiEvents>()
-            .cast_edge(crate::ui_cast::CastBarEdge::LadderRest(LadderRest {
+            .get_resource_or_init::<crate::ui_host::script::live::UiEvents>()
+            .cast_edge(crate::windows::cast::CastBarEdge::LadderRest(LadderRest {
                 hold: None,
                 candidate: Some(unit),
                 ..rest
@@ -3156,10 +3171,10 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
 /// The pick, its signals and lines queued in turn on `ui` ahead of the rest it gates.
 fn run_attack_pick(
     In(held): In<HeldCast>,
-    mut attack: crate::ui_action::AttackPress,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut attack: crate::windows::action::AttackPress,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) -> Option<u64> {
-    attack.pick_for_cast(held, &mut crate::script_calls::StepSink(&mut ui))
+    attack.pick_for_cast(held, &mut crate::ui_host::script_calls::StepSink(&mut ui))
 }
 
 /// The send's tail: the start visuals and the GCD arm with its signals (`0x80b573`, `0x805d70`, `0x805ec3`), then [`attempt_tail`] after those listeners when the press raises at its step.
@@ -3172,12 +3187,12 @@ fn finish_send(
     combat: (Option<u32>, bool, bool),
     ecs: &mut Commands,
     commands: &NetCommands,
-    sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
+    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
     auto_repeat: &mut AutoRepeatActive,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
     cooldowns: &mut crate::spell::Cooldowns,
     spell_mods: &crate::spell::SpellModifiers,
-    press: &mut crate::ui_cast::PressSignals,
+    press: &mut crate::windows::cast::PressSignals,
 ) {
     let def = spells.and_then(|s| s.catalog.get(tail.spell_id));
     if !tail.attempt {
@@ -3243,10 +3258,10 @@ fn attempt_tail(
     (modal, mode_auto, targeting): (Option<u32>, bool, bool),
     ecs: &mut Commands,
     commands: &NetCommands,
-    sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
+    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
     auto_repeat: &mut AutoRepeatActive,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
-    press: &mut crate::ui_cast::PressSignals,
+    press: &mut crate::windows::cast::PressSignals,
 ) {
     let SendTail {
         spell_id,
@@ -3273,10 +3288,10 @@ fn attempt_tail(
                                 let differs = world
                                     .get_resource::<crate::target::Selection>()
                                     .is_none_or(|s| s.guid != Some(guid));
-                                crate::auto_combat::enter(world, guid, differs);
+                                crate::spell::auto_combat::enter(world, guid, differs);
                             });
                         }
-                        let read = crate::creature_anim::MeleeRead {
+                        let read = crate::units::creature_anim::MeleeRead {
                             attacking,
                             seen: swing,
                             cast_skip: crate::spell::cast_interrupted_by_combat(
@@ -3286,7 +3301,7 @@ fn attempt_tail(
                             ),
                             ranged_cast: crate::spell::ranged_cast_pending(Some(pending), spells),
                         };
-                        crate::creature_anim::start_attack_local(
+                        crate::units::creature_anim::start_attack_local(
                             e,
                             guid,
                             read,
@@ -3309,7 +3324,7 @@ fn attempt_tail(
             if let Ok((_, engaged, sent)) = self_player.single() {
                 if !(mode_auto || engaged || sent) {
                     ecs.queue(move |world: &mut World| {
-                        crate::ui_action::attack_icon_in_world(world, attack_at);
+                        crate::windows::action::attack_icon_in_world(world, attack_at);
                     });
                 }
             }
@@ -3319,12 +3334,13 @@ fn attempt_tail(
     if def.is_some_and(|d| d.auto_repeat()) {
         if caster.is_none() {
             if let Ok((e, engaged, sent)) = self_player.single() {
-                ecs.entity(e).insert(crate::creature_anim::AutoRepeatArmed);
+                ecs.entity(e)
+                    .insert(crate::units::creature_anim::AutoRepeatArmed);
                 let changed = auto_repeat.set(spell_id, &mut *press);
                 if changed {
                     // The melee leave's gate: the attack-target test or the swing-sent flag (`0x6d5f8c`-`0x6d5f9c`).
                     let gate = engaged || sent || swing.sent;
-                    crate::creature_anim::stop_attack_local(
+                    crate::units::creature_anim::stop_attack_local(
                         gate,
                         None,
                         ecs,
@@ -3344,7 +3360,7 @@ fn attempt_tail(
         {
             debug!("ui_action: cast {spell_id} cancels the running wand repeat {cached}");
             let self_e = self_player.single().ok().map(|(e, ..)| e);
-            crate::creature_anim::cancel_auto_repeat_local(
+            crate::units::creature_anim::cancel_auto_repeat_local(
                 self_e,
                 auto_repeat,
                 ecs,
@@ -3355,10 +3371,12 @@ fn attempt_tail(
     }
 }
 
-/// Queues the send's stops ([`crate::vehicle::stop_for_cast`]): they run after this system, and
-/// their move reports leave after the cast's packet.
+/// Queues the send's stops ([`crate::units::vehicle::stop_for_cast`]): they run after this system,
+/// and their move reports leave after the cast's packet.
 pub(crate) fn stop_for_cast(ecs: &mut Commands, caster: Option<u64>, spell_id: u32) {
-    ecs.queue(move |world: &mut World| crate::vehicle::stop_for_cast(world, caster, spell_id));
+    ecs.queue(move |world: &mut World| {
+        crate::units::vehicle::stop_for_cast(world, caster, spell_id)
+    });
 }
 
 /// The pet's cooldown start at its cast send (`0x80ac90`'s tail): its GCD signals (`0x805ec3`-`0x805eda`) then `tail`'s attempt tail (`0x80c8ad` -> `0x80d8ef`), fired as `ecs` applies.
@@ -3371,10 +3389,10 @@ pub(crate) fn start_pet_gcd(
 ) {
     let now = Instant::now();
     ecs.queue(move |world: &mut World| {
-        if world.contains_resource::<crate::ui_pet::PetBar>() {
-            let armed = world.resource_scope(|world, mut bar: Mut<crate::ui_pet::PetBar>| {
+        if world.contains_resource::<crate::windows::pet::PetBar>() {
+            let armed = world.resource_scope(|world, mut bar: Mut<crate::windows::pet::PetBar>| {
                 let d = world
-                    .get_resource::<crate::ui_action::Spells>()
+                    .get_resource::<crate::windows::action::Spells>()
                     .and_then(|s| s.catalog.get(spell_id));
                 d.and_then(|d| {
                     bar.cooldowns
@@ -3383,21 +3401,23 @@ pub(crate) fn start_pet_gcd(
                 })
             });
             if let Some(on_hold) = armed {
-                if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
-                    crate::ui_action::signals::cooldown_site(
+                if let Some(mut ui) =
+                    world.get_resource_mut::<crate::ui_host::script::live::UiEvents>()
+                {
+                    crate::windows::action::signals::cooldown_site(
                         &mut ui,
                         on_hold,
-                        crate::ui_action::signals::Tail::Pet,
+                        crate::windows::action::signals::Tail::Pet,
                     );
                 }
-                crate::ui_script::live::fire_handler_events(world);
+                crate::ui_host::script::live::fire_handler_events(world);
             }
         }
         if let Some(tail) = tail {
             world
-                .get_resource_or_init::<crate::ui_script::live::UiEvents>()
-                .cast_edge(crate::ui_cast::CastBarEdge::SendTail(tail));
-            crate::ui_script::live::fire_handler_events(world);
+                .get_resource_or_init::<crate::ui_host::script::live::UiEvents>()
+                .cast_edge(crate::windows::cast::CastBarEdge::SendTail(tail));
+            crate::ui_host::script::live::fire_handler_events(world);
         }
     });
 }
@@ -3460,13 +3480,13 @@ fn send_target_refusal(
     let mut waived =
         || super::aura_waiver::aura_state_waived(ctx.self_owner_auras, &spells.catalog, d);
     // The resolved target is `rel`'s target or the caster, the two stores taken above.
-    let stance = |_: &crate::net::ObjectStore, is_caster: bool| {
+    let stance = |_: &benilla_session::net::ObjectStore, is_caster: bool| {
         let is_self = is_caster || (ctx.self_guid.is_some() && target == ctx.self_guid);
         dispel_stance(&ctx.rel, is_self)
     };
     validator::cast_target_refusal(
         d,
-        spells,
+        spells.at(ctx.difficulty),
         target.is_some(),
         target_unit,
         caster,
@@ -3484,15 +3504,15 @@ fn send_target_refusal(
 #[allow(clippy::too_many_arguments)]
 fn flying_refusal(
     d: &benilla_formats::SpellDisplay,
-    store: &crate::net::ObjectStore,
-    move_flags: crate::creature_anim::move_flags::MoveFlags,
+    store: &benilla_session::net::ObjectStore,
+    move_flags: crate::units::creature_anim::move_flags::MoveFlags,
     copy_gone: bool,
     suppressed: bool,
     spells: Option<&Spells>,
     spell_mods: &crate::spell::SpellModifiers,
     cast_caster: &crate::spell::CastTimeCaster,
 ) -> bool {
-    use crate::creature_anim::move_flags;
+    use crate::units::creature_anim::move_flags;
     if !move_flags.intersects(move_flags::FLYING) {
         return false;
     }
@@ -3514,14 +3534,14 @@ fn flying_refusal(
 /// What the inhibit check (`0x739650`) reads besides the cast context and the book.
 #[derive(SystemParam)]
 struct InhibitReads<'w, 's> {
-    clock: Option<Res<'w, crate::minimap::ClientGameTime>>,
+    clock: Option<Res<'w, crate::windows::minimap::ClientGameTime>>,
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
-    map: crate::ui_items::ArenaMap<'w>,
-    names: Option<Res<'w, crate::names::NameCache>>,
-    families: Option<Res<'w, crate::ui_pet_stats::PetFamilyTables>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
+    map: crate::windows::items::ArenaMap<'w>,
+    names: Option<Res<'w, crate::units::names::NameCache>>,
+    families: Option<Res<'w, crate::windows::pet_stats::PetFamilyTables>>,
     /// Each unit's client-side sheath state (`[unit+0xb5c]`).
-    drivers: Query<'w, 's, &'static crate::creature_anim::AnimDriver>,
+    drivers: Query<'w, 's, &'static crate::units::creature_anim::AnimDriver>,
 }
 
 /// One cast's view of [`InhibitReads`], its casting unit and what that unit and its pet know.
@@ -3529,7 +3549,7 @@ struct Inhibit<'a> {
     reads: &'a InhibitReads<'a, 'a>,
     objects: &'a Objects<'a, 'a>,
     items: &'a Items,
-    actions: Option<&'a crate::ui_action::PlayerActions>,
+    actions: Option<&'a crate::windows::action::PlayerActions>,
     skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
     pet_book: &'a [benilla_protocol::messages::PetActionEntry],
     /// Whether the casting unit (`0x80d6d1`, `ctx.self_guid`) is our player rather than the pet.
@@ -3633,7 +3653,7 @@ impl Inhibit<'_> {
 
 /// A leg's refusal: a UI error line (`0x5216f0`), a cast failure (`0x808200`), or both in turn.
 struct LegRefusal {
-    line: Option<crate::ui_action::UiError>,
+    line: Option<benilla_ui::frames::action::errors::UiError>,
     reason: Option<u8>,
 }
 
@@ -3646,7 +3666,7 @@ impl LegRefusal {
     }
 
     /// The line, then the quiet `DONT_REPORT` failure (`0x739a96`, `0x73a4ee`).
-    fn reported(line: crate::ui_action::UiError) -> Self {
+    fn reported(line: benilla_ui::frames::action::errors::UiError) -> Self {
         Self {
             line: Some(line),
             reason: Some(benilla_protocol::messages::wotlk_cast_fail_shared(0x1b)),
@@ -3656,7 +3676,7 @@ impl LegRefusal {
     fn refuse(
         self,
         attempt: &Attempt,
-        press: &mut crate::ui_cast::PressSignals,
+        press: &mut crate::windows::cast::PressSignals,
         pending: &mut crate::spell::PendingCast,
         spell_id: u32,
     ) {
@@ -3666,7 +3686,7 @@ impl LegRefusal {
             self.line.as_ref().map(|l| l.key),
         );
         if let Some(line) = self.line {
-            crate::ui_action::signals::SignalSink::line(press, line);
+            crate::windows::action::signals::SignalSink::line(press, line);
         }
         if let Some(reason) = self.reason {
             attempt.refuse(press, pending, CastFail::local(spell_id, reason), 0);
@@ -3683,7 +3703,7 @@ fn effect_legs(
     ctx: &cast_target::CastContext,
     spells: Option<&Spells>,
 ) -> Result<(), LegRefusal> {
-    use crate::ui_action::UiError;
+    use benilla_ui::frames::action::errors::UiError;
     let Some(unit) = ctx.rel.self_store.map(|s| &s.0) else {
         return Ok(());
     };
@@ -3781,7 +3801,9 @@ fn map_legs(
             .self_store
             .is_some_and(|s| s.0.player_field_flags() & 0x1 != 0)
     {
-        return Err(LegRefusal::reported(crate::ui_pet::tame_failure_line(2)));
+        return Err(LegRefusal::reported(
+            crate::windows::pet::tame_failure_line(2),
+        ));
     }
     Ok(())
 }
@@ -3796,7 +3818,7 @@ fn inhibit_legs(
     ctx: &cast_target::CastContext,
     spells: Option<&Spells>,
     spell_mods: &crate::spell::SpellModifiers,
-    area_gate: &crate::area::CastAreaGate,
+    area_gate: &crate::game_world::area::CastAreaGate,
     fights_mounted: bool,
     cast_caster: Option<&crate::spell::CastTimeCaster>,
     inhibit: &Inhibit,
@@ -3883,9 +3905,13 @@ fn inhibit_legs(
     if let (Some(d), Some(sp), Some(store)) = (def, spells, ctx.rel.self_store) {
         let mut waived =
             || super::aura_waiver::aura_state_waived(ctx.self_owner_auras, &sp.catalog, d);
-        if let Some(reason) =
-            validator::cast_aura_refusal(d, sp, &store.0, ctx.self_auras, &mut waived)
-        {
+        if let Some(reason) = validator::cast_aura_refusal(
+            d,
+            sp.at(ctx.difficulty),
+            &store.0,
+            ctx.self_auras,
+            &mut waived,
+        ) {
             debug!("ui_action: cast {spell_id} refused locally — a caster aura leg ({reason:#x})");
             return Err((reason, None));
         }
@@ -3994,7 +4020,7 @@ fn form_leg(
     }
     Ok(match (cancel_form, auras, spells) {
         (true, Some(auras), Some(spells)) => {
-            crate::ui_shapeshift::form_auras(form, auras, &spells.catalog)
+            crate::windows::shapeshift::form_auras(form, auras, &spells.catalog)
         }
         _ => Vec::new(),
     })
@@ -4016,7 +4042,7 @@ impl CastPrelude {
         &self,
         net: &NetCommands,
         ecs: &mut Commands,
-        press: &mut crate::ui_cast::PressSignals,
+        press: &mut crate::windows::cast::PressSignals,
     ) -> Vec<u32> {
         if self.stand {
             // In its turn, before the tail records the cast the setter would refuse on.
@@ -4025,7 +4051,7 @@ impl CastPrelude {
         if self.dismount {
             debug!("ui_action: the cast dismounts first (CMSG_CANCEL_MOUNT_AURA)");
             let _ = net.0.send(ClientCommand::CancelMountAura);
-            crate::entities::queue_drop_own_mount(ecs);
+            crate::units::entities::queue_drop_own_mount(ecs);
         }
         let at_step = press.raises_at_step();
         for &spell_id in &self.cancel_form {
@@ -4056,23 +4082,25 @@ pub(crate) fn start_sent_cast(
 ) {
     ecs.queue(move |world: &mut World| {
         let guid = caster.or(world
-            .get_resource::<crate::net::SelfGuid>()
+            .get_resource::<benilla_session::net::SelfGuid>()
             .and_then(|g| g.0));
         let Some(entity) = guid.and_then(|g| {
             world
-                .get_resource::<crate::net::GuidIndex>()
+                .get_resource::<benilla_session::net::GuidIndex>()
                 .and_then(|i| i.0.get(&g).copied())
         }) else {
             return;
         };
-        if world.get::<crate::creature_anim::Casting>(entity).is_some()
+        if world
+            .get::<crate::units::creature_anim::Casting>(entity)
+            .is_some()
             || (aimed && sends_trajectory(world, entity, spell_id))
         {
             return;
         }
         world
             .entity_mut(entity)
-            .insert(crate::creature_anim::Casting {
+            .insert(crate::units::creature_anim::Casting {
                 spell_id,
                 // The state is the pending record, count and all (`0x8053cd`).
                 cast_count: count,
@@ -4081,15 +4109,15 @@ pub(crate) fn start_sent_cast(
                 hidden: true,
             });
         let seq = world
-            .get_resource_mut::<crate::creature_anim::PlaySeq>()
+            .get_resource_mut::<crate::units::creature_anim::PlaySeq>()
             .map_or(0, |mut s| s.next());
         if let Some(mut events) =
-            world.get_resource_mut::<Messages<crate::creature_anim::CastEvent>>()
+            world.get_resource_mut::<Messages<crate::units::creature_anim::CastEvent>>()
         {
-            events.write(crate::creature_anim::CastEvent {
+            events.write(crate::units::creature_anim::CastEvent {
                 entity,
                 spell_id,
-                kind: crate::creature_anim::CastEventKind::Sent,
+                kind: crate::units::creature_anim::CastEventKind::Sent,
                 cast_count: 0,
                 seq,
             });
@@ -4108,7 +4136,7 @@ fn sends_trajectory(world: &World, caster: Entity, spell_id: u32) -> bool {
         return false;
     };
     let pet_number = world
-        .get::<crate::net::ObjectStore>(caster)
+        .get::<benilla_session::net::ObjectStore>(caster)
         .map_or(0, |s| s.0.unit_pet_number());
     let lookup = |guid: u64| world_object(world, guid);
     let cast_caster = crate::spell::unit_cast_facts(
@@ -4117,10 +4145,10 @@ fn sends_trajectory(world: &World, caster: Entity, spell_id: u32) -> bool {
         pet_number,
         world_player_store(world),
         world
-            .get_resource::<crate::ui_pet::PetBar>()
+            .get_resource::<crate::windows::pet::PetBar>()
             .map_or(0, |b| b.spells.pet_guid),
         world
-            .get_resource::<crate::ui_spellbook::SkillLines>()
+            .get_resource::<crate::windows::spellbook::SkillLines>()
             .map(|s| &*s.catalog),
         Some(&spells.catalog),
         &lookup,
@@ -4132,10 +4160,12 @@ fn sends_trajectory(world: &World, caster: Entity, spell_id: u32) -> bool {
         .unwrap_or(&no_mods);
     let cast_ms = spells.cast_time(def, mods, &cast_caster, true);
     let missile = world
-        .get_resource::<crate::creature_anim::SpellVisuals>()
+        .get_resource::<crate::units::creature_anim::SpellVisuals>()
         .and_then(|v| {
-            v.0.stages(crate::creature_anim::spell_visual::spell_visual_id(def))
-                .map(|s| s.missile_gate != 0)
+            v.0.stages(crate::units::creature_anim::spell_visual::spell_visual_id(
+                def,
+            ))
+            .map(|s| s.missile_gate != 0)
         })
         .unwrap_or(false);
     cast_ms <= 0 && missile
@@ -4143,32 +4173,32 @@ fn sends_trajectory(world: &World, caster: Entity, spell_id: u32) -> bool {
 
 /// Our active player's descriptor store in a bare world, the active-player lookup (`0x4d3790`,
 /// type mask 0x10).
-fn world_player_store(world: &World) -> Option<&crate::net::ObjectStore> {
-    let guid = world.get_resource::<crate::net::SelfGuid>()?.0?;
+fn world_player_store(world: &World) -> Option<&benilla_session::net::ObjectStore> {
+    let guid = world.get_resource::<benilla_session::net::SelfGuid>()?.0?;
     let &entity = world
-        .get_resource::<crate::net::GuidIndex>()?
+        .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
-    let store = world.get::<crate::net::ObjectStore>(entity)?;
+    let store = world.get::<benilla_session::net::ObjectStore>(entity)?;
     (store.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player)).then_some(store)
 }
 
 /// A streamed object's fields by guid in a bare world, the object-pointer lookup (`0x4d4db0`).
 fn world_object(world: &World, guid: u64) -> Option<&benilla_protocol::ObjectFields> {
     let &entity = world
-        .get_resource::<crate::net::GuidIndex>()?
+        .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
     world
-        .get::<crate::net::ObjectStore>(entity)
+        .get::<benilla_session::net::ObjectStore>(entity)
         .map(|store| &store.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::Reputations;
-    use crate::ui_action::CastFail;
+    use crate::windows::action::CastFail;
+    use benilla_session::net::Reputations;
     use bevy::ecs::system::RunSystemOnce;
     use crossbeam_channel::Receiver;
 
@@ -4184,8 +4214,11 @@ mod tests {
     };
     const HEARTH_GUID: u64 = 0x4000_0000_0000_0042;
 
-    static EMPTY_REPUTATIONS: Reputations =
-        Reputations(Vec::new(), Vec::new(), crate::net::FactionSlots::ZERO);
+    static EMPTY_REPUTATIONS: Reputations = Reputations(
+        Vec::new(),
+        Vec::new(),
+        benilla_session::net::FactionSlots::ZERO,
+    );
 
     /// A context with nothing selected: every rung that needs world state is inert.
     fn ctx() -> cast_target::CastContext<'static> {
@@ -4206,7 +4239,8 @@ mod tests {
             self_auras: None,
             self_owner_auras: None,
             target_auras: None,
-            self_move_flags: crate::creature_anim::move_flags::MoveFlags::empty(),
+            difficulty: None,
+            self_move_flags: crate::units::creature_anim::move_flags::MoveFlags::empty(),
             self_swimming: false,
             auto_dismount: true,
             stand_state: 0,
@@ -4223,18 +4257,18 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(NetCommands(tx));
         world.init_resource::<Items>();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<crate::spell::PendingCast>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::Cooldowns>();
         world.init_resource::<crate::spell::SpellModifiers>();
-        world.init_resource::<crate::ui_action::RefusalsSeen>();
-        world.init_resource::<crate::ui_cast::PressEdges>();
+        world.init_resource::<crate::windows::action::RefusalsSeen>();
+        world.init_resource::<crate::windows::cast::PressEdges>();
         world.init_resource::<AutoRepeatActive>();
         world.init_resource::<crate::spell::SpellTargeting>();
         world.init_resource::<crate::spell::HeldForPick>();
         // A bare World has no message storage until it is asked for.
-        world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
+        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
         (world, rx)
     }
@@ -4242,7 +4276,7 @@ mod tests {
     /// Plain `Spell.dbc` rows for `ids`: the not-ready rung reads the history only for a spell
     /// with a row (`0x8079bf`).
     fn plain_rows(world: &mut World, ids: &[u32]) {
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             ids.iter().map(|&id| (id, Default::default())).collect(),
         );
@@ -4251,17 +4285,17 @@ mod tests {
 
     /// Apply the waiting refusal edges as the press does (`0x808200`), so a refused cast's end runs.
     fn apply_refusals(world: &mut World) {
-        world.init_resource::<crate::names::NameCache>();
-        world.init_resource::<crate::ui_cast::UnitCasts>();
-        world.init_resource::<crate::ui_script::live::UiEvents>();
-        world.init_resource::<crate::ui_script::UiClock>();
+        world.init_resource::<crate::units::names::NameCache>();
+        world.init_resource::<crate::windows::cast::UnitCasts>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::UiClock>();
         let refused = world
-            .resource_mut::<crate::ui_cast::PressEdges>()
+            .resource_mut::<crate::windows::cast::PressEdges>()
             .take_refused_edges();
         for edge in refused {
-            crate::ui_cast::apply_edge(world, edge);
+            crate::windows::cast::apply_edge(world, edge);
         }
-        crate::ui_script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
 
     fn send(world: &mut World, spell_id: u32, commit: CastCommit) {
@@ -4270,7 +4304,7 @@ mod tests {
                 ladder.send(spell_id, &ctx(), commit);
             })
             .expect("the ladder runs as a one-shot system");
-        crate::ui_cast::PressEdges::run_tails(world);
+        crate::windows::cast::PressEdges::run_tails(world);
     }
 
     fn send_at_go(world: &mut World, spell_id: u32, go_guid: u64) {
@@ -4279,7 +4313,7 @@ mod tests {
                 ladder.send_at_object(spell_id, &ctx(), go_guid);
             })
             .expect("the ladder runs as a one-shot system");
-        crate::ui_cast::PressEdges::run_tails(world);
+        crate::windows::cast::PressEdges::run_tails(world);
     }
 
     /// `0x80b4b4`: each send of an `AttributesEx7` `0x80` cast by the active mover puts its packet
@@ -4293,7 +4327,7 @@ mod tests {
         const STOPS: u32 = 100;
 
         let (mut world, rx) = world();
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [(
                 STOPS,
@@ -4306,8 +4340,8 @@ mod tests {
             .collect(),
         );
         world.insert_resource(spells);
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
-        world.insert_resource(crate::vehicle::MoverGlobal(ME));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
+        world.insert_resource(crate::units::vehicle::MoverGlobal(ME));
         world.init_resource::<crate::player::Player>();
         let queued = |world: &mut World| {
             let mut player = world.resource_mut::<crate::player::Player>();
@@ -4321,7 +4355,7 @@ mod tests {
         assert_eq!(queued(&mut world), [MoveEvent::Stop]);
 
         // The vehicle we drive: its own cast stops it, ours does not.
-        world.resource_mut::<crate::vehicle::MoverGlobal>().0 = CART;
+        world.resource_mut::<crate::units::vehicle::MoverGlobal>().0 = CART;
         send(&mut world, STOPS, CastCommit::Pet { caster: CART });
         assert!(matches!(
             rx.try_recv(),
@@ -4335,16 +4369,16 @@ mod tests {
     /// waives it, and the Attack button's own entry takes the same rung.
     #[test]
     fn a_dead_or_ghost_caster_is_refused_as_dead_unless_the_spell_waives_it() {
-        use crate::net::ObjectStore;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const PLAIN: u32 = 100;
         const WHILE_DEAD: u32 = 200;
         const PROFESSION: u32 = 300;
-        const ATTACK: u32 = crate::ui_action::SPELL_ATTACK;
+        const ATTACK: u32 = crate::windows::action::SPELL_ATTACK;
 
         let (mut world, rx) = world();
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [
                 (PLAIN, SpellDisplay::default()),
@@ -4411,7 +4445,7 @@ mod tests {
                 "{label}: a refused press never sends"
             );
             assert_eq!(
-                crate::ui_action::take_refusals(&mut world),
+                crate::windows::action::take_refusals(&mut world),
                 vec![CastFail::local(PLAIN, 0x13)],
                 "{label}: \"You are dead\""
             );
@@ -4421,7 +4455,7 @@ mod tests {
                 "{label}: the Attack button sends nothing"
             );
             assert_eq!(
-                crate::ui_action::take_refusals(&mut world),
+                crate::windows::action::take_refusals(&mut world),
                 vec![CastFail::local(ATTACK, 0x13)],
                 "{label}: the Attack button stops at the same rung"
             );
@@ -4431,19 +4465,21 @@ mod tests {
         press(&mut world, PROFESSION, ghost);
         assert!(
             world
-                .resource::<crate::ui_cast::PressEdges>()
+                .resource::<crate::windows::cast::PressEdges>()
                 .waiting()
-                .contains(&crate::ui_cast::CastBarEdge::TradeSkillOpen(PROFESSION)),
+                .contains(&crate::windows::cast::CastBarEdge::TradeSkillOpen(
+                    PROFESSION
+                )),
             "the open waits as the press's step"
         );
-        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
 
         press(&mut world, WHILE_DEAD, ghost);
         assert!(
             matches!(rx.try_recv(), Ok(ClientCommand::CastSpell { spell_id, .. }) if spell_id == WHILE_DEAD),
             "the castable-while-dead attribute waives the rung"
         );
-        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
     }
 
     /// The mounted block (`0x739e8f`): a mounted press the auto-dismount check allows sends
@@ -4451,11 +4487,11 @@ mod tests {
     /// reads 0x39 with no packet; the `Attributes & 0x01000000` spell casts in the saddle.
     #[test]
     fn a_seated_cast_stands_first_unless_auto_stand_refuses() {
-        use crate::net::{Embodied, ObjectStore, SelfPlayer};
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::{Embodied, ObjectStore, SelfPlayer};
         const SPELL: u32 = 100;
         let (mut world, rx) = world();
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [(SPELL, benilla_formats::SpellDisplay::default())]
                 .into_iter()
@@ -4480,9 +4516,9 @@ mod tests {
             ))
             .insert(crate::player::LocalControl)
             .id();
-        world.insert_resource(crate::net::SelfGuid(Some(me)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(me)));
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(me, body);
         world.init_resource::<crate::player::Player>();
@@ -4502,11 +4538,11 @@ mod tests {
                     ladder.send(SPELL, &seated_ctx, CastCommit::Spell);
                 })
                 .expect("one-shot");
-            crate::ui_cast::PressEdges::run_tails(&mut world);
+            crate::windows::cast::PressEdges::run_tails(&mut world);
             world
                 .resource_mut::<crate::spell::PendingCast>()
                 .release_spell(SPELL);
-            crate::ui_cast::PressEdges::run_tails(&mut world);
+            crate::windows::cast::PressEdges::run_tails(&mut world);
             let sent: Vec<_> = rx.try_iter().collect();
             let cast = sent.iter().any(|c| {
                 matches!(
@@ -4535,13 +4571,15 @@ mod tests {
                 );
             }
             assert_eq!(
-                world.get::<crate::creature_anim::Casting>(body).is_some(),
+                world
+                    .get::<crate::units::creature_anim::Casting>(body)
+                    .is_some(),
                 auto_stand,
                 "the cast's record follows the stand"
             );
             world
                 .entity_mut(body)
-                .remove::<crate::creature_anim::Casting>();
+                .remove::<crate::units::creature_anim::Casting>();
         }
     }
 
@@ -4550,20 +4588,20 @@ mod tests {
     /// stand before the echo.
     #[test]
     fn a_seated_cast_stands_ahead_of_its_packet_and_its_visuals() {
-        use crate::creature_anim::{CastEvent, Casting, MovementState, RepickCue};
+        use crate::units::creature_anim::{CastEvent, Casting, MovementState, RepickCue};
         use benilla_protocol::ObjectFields;
         for commit in [CastCommit::Spell, HEARTH_COMMIT] {
             let (mut world, rx, me) = sender_world();
             world.insert_resource(crate::player::Player::default());
             world.entity_mut(me).insert((
-                crate::net::Embodied,
+                benilla_session::net::Embodied,
                 crate::player::LocalControl,
                 Transform::default(),
                 MovementState {
                     stand_state: 1,
                     ..Default::default()
                 },
-                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                     (benilla_protocol::field::FIELD_UNIT_BYTES_1, 1),
                 ])),
@@ -4582,7 +4620,7 @@ mod tests {
                         },
                     )
                     .expect("the ladder runs as a one-shot system");
-                crate::ui_cast::PressEdges::run_tails(world);
+                crate::windows::cast::PressEdges::run_tails(world);
             };
             let sends = || -> Vec<bool> {
                 rx.try_iter()
@@ -4614,14 +4652,14 @@ mod tests {
     /// A cast its form refuses leaves the form first, unless the auto-unshift check says no.
     #[test]
     fn a_shapeshifted_cast_leaves_the_form_unless_auto_unshift_refuses() {
-        use crate::net::ObjectStore;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const SPELL: u32 = 100;
         const FORM_AURA: u32 = 27545;
         let (mut world, rx) = world();
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [
                 (
@@ -4649,9 +4687,11 @@ mod tests {
                 (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_BYTES_2, 15 << 24),
             ]))));
-        let auras: &'static crate::unit_auras::UnitAuras = Box::leak(Box::new(
-            crate::unit_auras::UnitAuras::of(1, &[(0, FORM_AURA, AURA_UPDATE_FLAG_CANCELABLE | 1)]),
-        ));
+        let auras: &'static crate::units::unit_auras::UnitAuras =
+            Box::leak(Box::new(crate::units::unit_auras::UnitAuras::of(
+                1,
+                &[(0, FORM_AURA, AURA_UPDATE_FLAG_CANCELABLE | 1)],
+            )));
         for auto_unshift in [true, false] {
             world
                 .run_system_once(move |mut ladder: CastLadder| {
@@ -4668,7 +4708,7 @@ mod tests {
                     ladder.send(SPELL, &shifted_ctx, CastCommit::Spell);
                 })
                 .expect("one-shot");
-            crate::ui_cast::PressEdges::run_tails(&mut world);
+            crate::windows::cast::PressEdges::run_tails(&mut world);
             world
                 .resource_mut::<crate::spell::PendingCast>()
                 .release_spell(SPELL);
@@ -4697,10 +4737,10 @@ mod tests {
     /// effect keeps the refusal.
     #[test]
     fn aura_275_waives_the_cast_ladder_form_and_stealth_refusals() {
-        use crate::net::ObjectStore;
-        use crate::unit_auras::UnitAuras;
+        use crate::units::unit_auras::UnitAuras;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const SPELL: u32 = 100;
         const AURA: u32 = 2750;
 
@@ -4730,7 +4770,7 @@ mod tests {
                 effect_spell_class_mask: [[mask, 0, 0], [0; 3], [0; 3]],
                 ..Default::default()
             };
-            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            let mut spells = crate::windows::action::Spells::empty_for_tests();
             spells.catalog = benilla_formats::SpellCatalog::from_displays(
                 [(SPELL, asked), (AURA, aura)].into_iter().collect(),
             );
@@ -4775,9 +4815,9 @@ mod tests {
                     ladder.send(SPELL, &c, CastCommit::Spell);
                 })
                 .expect("one-shot");
-            crate::ui_cast::PressEdges::run_tails(&mut world);
+            crate::windows::cast::PressEdges::run_tails(&mut world);
             let sent: Vec<ClientCommand> = rx.try_iter().collect();
-            (sent, crate::ui_action::take_refusals(&mut world))
+            (sent, crate::windows::action::take_refusals(&mut world))
         };
 
         // (name, attributes, StancesNot, Stances, form, shared refusal reason)
@@ -4844,15 +4884,15 @@ mod tests {
     /// A mount spell leaves a stance-flagged form that changes the model, as Moonkin Form does.
     #[test]
     fn a_mount_spell_leaves_a_stance_flagged_form_with_a_model() {
-        use crate::net::ObjectStore;
         use benilla_formats::{ShapeshiftForm, SpellDisplay, SPELL_AURA_MOUNTED};
         use benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const MOUNT: u32 = 100;
         const FORM_AURA: u32 = 24858;
         const FORM: u32 = 31;
         let (mut world, rx) = world();
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [
                 (
@@ -4889,9 +4929,11 @@ mod tests {
                 (benilla_protocol::field::FIELD_UNIT_NATIVEDISPLAYID, 49),
                 (benilla_protocol::field::FIELD_UNIT_BYTES_2, FORM << 24),
             ]))));
-        let auras: &'static crate::unit_auras::UnitAuras = Box::leak(Box::new(
-            crate::unit_auras::UnitAuras::of(1, &[(0, FORM_AURA, AURA_UPDATE_FLAG_CANCELABLE | 1)]),
-        ));
+        let auras: &'static crate::units::unit_auras::UnitAuras =
+            Box::leak(Box::new(crate::units::unit_auras::UnitAuras::of(
+                1,
+                &[(0, FORM_AURA, AURA_UPDATE_FLAG_CANCELABLE | 1)],
+            )));
         world
             .run_system_once(move |mut ladder: CastLadder| {
                 let base = ctx();
@@ -4906,7 +4948,7 @@ mod tests {
                 ladder.send(MOUNT, &form_ctx, CastCommit::Spell);
             })
             .expect("one-shot");
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         let sent: Vec<ClientCommand> = rx.try_iter().collect();
         assert!(matches!(
             sent.as_slice(),
@@ -4924,15 +4966,15 @@ mod tests {
 
     #[test]
     fn a_mounted_cast_dismounts_first_unless_auto_dismount_refuses() {
-        use crate::net::ObjectStore;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const PLAIN: u32 = 100;
         const SADDLE: u32 = 200;
 
         let (mut world, rx) = world();
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [
                 (PLAIN, SpellDisplay::default()),
@@ -4989,14 +5031,14 @@ mod tests {
             ),
             "the dismount goes first: {sent:?}"
         );
-        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
 
         assert!(
             press(&mut world, PLAIN, false).is_empty(),
             "refused, no packet"
         );
         assert_eq!(
-            crate::ui_action::take_refusals(&mut world),
+            crate::windows::action::take_refusals(&mut world),
             vec![CastFail::local(PLAIN, 0x39)],
             "\"You are mounted\""
         );
@@ -5075,7 +5117,7 @@ mod tests {
                 ..
             }
         )));
-        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
         assert_eq!(
             world
                 .resource::<crate::spell::PendingCast>()
@@ -5099,10 +5141,12 @@ mod tests {
             .start_recovery(MOUNT, 30_000, Instant::now());
         send(&mut world, MOUNT, CastCommit::Spell);
         assert!(rx.try_recv().is_err(), "no packet");
-        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
         assert_eq!(
-            world.resource::<crate::ui_cast::PressEdges>().waiting(),
-            [crate::ui_cast::CastBarEdge::PendingBail]
+            world
+                .resource::<crate::windows::cast::PressEdges>()
+                .waiting(),
+            [crate::windows::cast::CastBarEdge::PendingBail]
         );
     }
 
@@ -5120,7 +5164,7 @@ mod tests {
         send(&mut world, MOUNT, CastCommit::Spell);
         assert!(rx.try_recv().is_err());
         assert_eq!(
-            crate::ui_action::take_refusals(&mut world),
+            crate::windows::action::take_refusals(&mut world),
             vec![CastFail::local(MOUNT, 0x3c)],
             "a different spell pending is no bail; the cooldown refuses it"
         );
@@ -5143,12 +5187,12 @@ mod tests {
             send(&mut world, NO_ROW, commit);
             assert!(rx.try_recv().is_err(), "no packet: {commit:?}");
             assert!(
-                crate::ui_action::take_refusals(&mut world).is_empty(),
+                crate::windows::action::take_refusals(&mut world).is_empty(),
                 "no line: {commit:?}"
             );
             assert!(
                 world
-                    .resource::<crate::ui_cast::PressEdges>()
+                    .resource::<crate::windows::cast::PressEdges>()
                     .waiting()
                     .is_empty(),
                 "no edge: {commit:?}"
@@ -5167,7 +5211,7 @@ mod tests {
         send(&mut world, NO_ROW, CastCommit::Spell);
         assert!(rx.try_recv().is_err());
         assert_eq!(
-            crate::ui_action::take_refusals(&mut world),
+            crate::windows::action::take_refusals(&mut world),
             vec![CastFail::local(NO_ROW, 0x3c)],
             "with the row, the record refuses it"
         );
@@ -5270,20 +5314,20 @@ mod tests {
     /// [`world`] with the player streamed in and the cast edges stored.
     fn sender_world() -> (World, Receiver<ClientCommand>, Entity) {
         let (mut world, rx) = world();
-        world.init_resource::<Messages<crate::creature_anim::CastEvent>>();
-        world.init_resource::<crate::creature_anim::PlaySeq>();
+        world.init_resource::<Messages<crate::units::creature_anim::CastEvent>>();
+        world.init_resource::<crate::units::creature_anim::PlaySeq>();
         let me = world.spawn(SelfPlayer).id();
-        world.insert_resource(crate::net::SelfGuid(Some(SENDER)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(SENDER)));
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(SENDER, me);
         (world, rx, me)
     }
 
-    fn sent_edges(world: &mut World) -> Vec<(u32, crate::creature_anim::CastEventKind)> {
+    fn sent_edges(world: &mut World) -> Vec<(u32, crate::units::creature_anim::CastEventKind)> {
         world
-            .resource_mut::<Messages<crate::creature_anim::CastEvent>>()
+            .resource_mut::<Messages<crate::units::creature_anim::CastEvent>>()
             .drain()
             .map(|e| (e.spell_id, e.kind))
             .collect()
@@ -5349,7 +5393,7 @@ mod tests {
     /// (`0x8053cd`).
     #[test]
     fn a_sent_cast_takes_the_free_cast_state_hidden_and_starts_its_precast() {
-        use crate::creature_anim::{CastEventKind, Casting};
+        use crate::units::creature_anim::{CastEventKind, Casting};
         let (mut world, _rx, me) = sender_world();
         send(&mut world, MOUNT, CastCommit::Spell);
         let held = *world.get::<Casting>(me).expect("the send set the state");
@@ -5373,7 +5417,7 @@ mod tests {
     /// Another cursor commit takes the state as a press does.
     #[test]
     fn the_trade_slot_send_hides_its_visuals() {
-        use crate::creature_anim::Casting;
+        use crate::units::creature_anim::Casting;
         let (mut world, _rx, me) = sender_world();
         let commit = |world: &mut World, bound: TargetedBind| {
             world.insert_resource(crate::spell::PendingCast::default());
@@ -5382,7 +5426,7 @@ mod tests {
                     ladder.commit_targeted(MOUNT, CastCommit::Spell, bound);
                 })
                 .expect("the tail runs as a one-shot system");
-            crate::ui_cast::PressEdges::run_tails(world);
+            crate::windows::cast::PressEdges::run_tails(world);
         };
         commit(&mut world, TargetedBind::TradeItem);
         assert!(world.get::<Casting>(me).is_none());
@@ -5411,12 +5455,12 @@ mod tests {
             (PLAIN, gcd(false)),
         ]));
         world.insert_resource(spells);
-        world.init_resource::<crate::ui_pet::PetBar>();
-        world.init_resource::<crate::vehicle::TrajectoryCasts>();
+        world.init_resource::<crate::windows::pet::PetBar>();
+        world.init_resource::<crate::units::vehicle::TrajectoryCasts>();
         let ready = |world: &World, spell_id: u32| {
             let def = world.resource::<Spells>().catalog.get(spell_id);
             !world
-                .resource::<crate::ui_pet::PetBar>()
+                .resource::<crate::windows::pet::PetBar>()
                 .cooldowns
                 .not_ready(spell_id, 0, def, Instant::now())
         };
@@ -5430,7 +5474,10 @@ mod tests {
 
         commit(&mut world, AIM);
         assert_eq!(
-            world.resource::<crate::vehicle::TrajectoryCasts>().0.len(),
+            world
+                .resource::<crate::units::vehicle::TrajectoryCasts>()
+                .0
+                .len(),
             1,
             "the aimed cast goes to the trajectory send"
         );
@@ -5443,7 +5490,7 @@ mod tests {
             .expect("one-shot");
         assert!(!ready(&world, AIM), "the send starts it");
 
-        world.insert_resource(crate::ui_pet::PetBar::default());
+        world.insert_resource(crate::windows::pet::PetBar::default());
         commit(&mut world, PLAIN);
         assert!(
             rx.try_iter().any(
@@ -5473,9 +5520,11 @@ mod tests {
                         pairs.push((base + 1, (g >> 32) as u32));
                     }
                 }
-                world.entity_mut(me).insert(crate::net::ObjectStore(
-                    benilla_protocol::ObjectFields::from_pairs(&pairs),
-                ));
+                world
+                    .entity_mut(me)
+                    .insert(benilla_session::net::ObjectStore(
+                        benilla_protocol::ObjectFields::from_pairs(&pairs),
+                    ));
                 let gcd = |flies_aim| benilla_formats::SpellDisplay {
                     flies_aim,
                     start_recovery_category: 133,
@@ -5490,20 +5539,23 @@ mod tests {
                     ),
                     ..Spells::empty_for_tests()
                 });
-                world.init_resource::<crate::ui_pet::PetBar>();
-                world.init_resource::<crate::vehicle::TrajectoryCasts>();
+                world.init_resource::<crate::windows::pet::PetBar>();
+                world.init_resource::<crate::units::vehicle::TrajectoryCasts>();
                 world
                     .run_system_once(move |mut ladder: CastLadder| {
                         ladder.commit_pet(spell_id, PET, UseItemTarget::SelfImplicit, count, None);
                     })
                     .expect("one-shot");
                 let selections = world
-                    .resource::<crate::ui_cast::PressEdges>()
+                    .resource::<crate::windows::cast::PressEdges>()
                     .waiting()
                     .iter()
-                    .filter(|e| matches!(e, crate::ui_cast::CastBarEdge::Selection))
+                    .filter(|e| matches!(e, crate::windows::cast::CastBarEdge::Selection))
                     .count();
-                let aimed = world.resource::<crate::vehicle::TrajectoryCasts>().0.len();
+                let aimed = world
+                    .resource::<crate::units::vehicle::TrajectoryCasts>()
+                    .0
+                    .len();
                 (selections, aimed)
             };
         assert_eq!(commit(PLAIN, 1, None, Some(PET)), (1, 0), "our summon");
@@ -5532,7 +5584,7 @@ mod tests {
     /// does.
     #[test]
     fn a_flown_instant_missile_aim_takes_no_state_at_the_send() {
-        use crate::creature_anim::Casting;
+        use crate::units::creature_anim::Casting;
         use std::collections::HashMap;
         const AIM: u32 = 900;
         const VISUAL: u32 = 77;
@@ -5551,7 +5603,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        world.insert_resource(crate::creature_anim::SpellVisuals(
+        world.insert_resource(crate::units::creature_anim::SpellVisuals(
             benilla_formats::SpellVisualCatalog::from_tables(visuals, HashMap::new()),
         ));
         let mut spells = Spells::empty_for_tests();
@@ -5569,7 +5621,7 @@ mod tests {
         };
         assert!(!start(&mut world, true), "a trajectory cast holds no state");
         assert!(start(&mut world, false), "sent plain, it does");
-        let mut no_missile = world.resource_mut::<crate::creature_anim::SpellVisuals>();
+        let mut no_missile = world.resource_mut::<crate::units::creature_anim::SpellVisuals>();
         no_missile.0 = benilla_formats::SpellVisualCatalog::from_tables(
             HashMap::from([(VISUAL, Default::default())]),
             HashMap::new(),
@@ -5630,7 +5682,7 @@ mod tests {
             ),
             "the shot goes out"
         );
-        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
         assert!(world
             .resource::<crate::spell::PendingCast>()
             .listed_for(FROSTBOLT, 0));
@@ -5639,11 +5691,11 @@ mod tests {
     /// The press the attempt holds at its attack pick: its pick step waiting, or the harness's hold.
     fn held_at_pick(world: &mut World) -> Option<HeldCast> {
         let step = world
-            .resource_mut::<crate::ui_cast::PressEdges>()
+            .resource_mut::<crate::windows::cast::PressEdges>()
             .take_steps()
             .into_iter()
             .find_map(|e| match e {
-                crate::ui_cast::CastBarEdge::AttackPick(rest) => rest.hold,
+                crate::windows::cast::CastBarEdge::AttackPick(rest) => rest.hold,
                 _ => None,
             });
         step.or_else(|| world.resource_mut::<HeldForPick>().0.take())
@@ -5656,7 +5708,7 @@ mod tests {
         world.insert_resource(combat_catalog());
         let mut me = world.spawn(SelfPlayer);
         if engaged {
-            me.insert(crate::creature_anim::Engaged(0));
+            me.insert(crate::units::creature_anim::Engaged(0));
         }
         (world, rx)
     }
@@ -5671,7 +5723,7 @@ mod tests {
                 ladder.send(spell_id, &ctx, CastCommit::Spell);
             })
             .expect("the ladder runs as a one-shot system");
-        crate::ui_cast::PressEdges::run_tails(world);
+        crate::windows::cast::PressEdges::run_tails(world);
     }
 
     /// The cast attempt's attack pick: a press of a spell stops there, above the bind, for its
@@ -5701,7 +5753,7 @@ mod tests {
             })
         );
         assert!(rx.try_recv().is_err(), "a held press sends nothing");
-        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
         assert_eq!(
             press(&mut world, SERPENT_STING),
             None,
@@ -5733,7 +5785,7 @@ mod tests {
             })
             .expect("the ladder runs as a one-shot system");
         assert_eq!(held_at_pick(&mut world), None, "pending");
-        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
         assert!(rx.try_recv().is_err());
 
         // `UNIT_FIELD_BYTES_0` byte 1 is the class; the context banks no points.
@@ -5741,7 +5793,7 @@ mod tests {
             let (mut world, rx) = combat_world(false);
             world
                 .run_system_once(move |mut ladder: CastLadder| {
-                    let me = crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                    let me = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
                         benilla_protocol::field::FIELD_UNIT_BYTES_0,
                         class << 8,
                     )]));
@@ -5761,7 +5813,7 @@ mod tests {
                 "class {class}: no combo points"
             );
             assert_eq!(
-                crate::ui_action::take_refusals(&mut world),
+                crate::windows::action::take_refusals(&mut world),
                 vec![CastFail::local(EVISCERATE, reason)],
                 "class {class}"
             );
@@ -5775,9 +5827,9 @@ mod tests {
         use benilla_formats::{SpellCatalog, SpellDisplay};
         use benilla_protocol::ObjectFields;
         const AURA: u32 = 26200;
-        let run = |owner_aura: Option<&'static crate::unit_auras::UnitAuras>, mask: u32| {
+        let run = |owner_aura: Option<&'static crate::units::unit_auras::UnitAuras>, mask: u32| {
             let (mut world, rx) = combat_world(false);
-            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            let mut spells = crate::windows::action::Spells::empty_for_tests();
             spells.catalog = SpellCatalog::from_displays(
                 [
                     (
@@ -5806,7 +5858,7 @@ mod tests {
             world.insert_resource(spells);
             world
                 .run_system_once(move |mut ladder: CastLadder| {
-                    let me = crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                    let me = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
                         benilla_protocol::field::FIELD_UNIT_BYTES_0,
                         4u32 << 8,
                     )]));
@@ -5823,13 +5875,13 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             (
-                crate::ui_action::take_refusals(&mut world),
+                crate::windows::action::take_refusals(&mut world),
                 held_at_pick(&mut world),
                 rx,
             )
         };
-        let held: &'static crate::unit_auras::UnitAuras = Box::leak(Box::new(
-            crate::unit_auras::UnitAuras::of(1, &[(0, AURA, 1)]),
+        let held: &'static crate::units::unit_auras::UnitAuras = Box::leak(Box::new(
+            crate::units::unit_auras::UnitAuras::of(1, &[(0, AURA, 1)]),
         ));
         let (refusals, pick, _rx) = run(Some(held), 1 << 5);
         assert!(refusals.is_empty(), "aura 262 lifts the no-combo refusal");
@@ -5847,9 +5899,9 @@ mod tests {
         use benilla_protocol::ObjectFields;
         const CAST: u32 = 4242;
         const AURA: u32 = 26200;
-        let run = |owner_aura: Option<&'static crate::unit_auras::UnitAuras>, mask: u32| {
+        let run = |owner_aura: Option<&'static crate::units::unit_auras::UnitAuras>, mask: u32| {
             let (mut world, rx) = combat_world(false);
-            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            let mut spells = crate::windows::action::Spells::empty_for_tests();
             spells.catalog = SpellCatalog::from_displays(
                 [
                     (
@@ -5877,7 +5929,7 @@ mod tests {
             world.insert_resource(spells);
             world
                 .run_system_once(move |mut ladder: CastLadder| {
-                    let me = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    let me = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                         (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                         (benilla_protocol::field::FIELD_UNIT_POWER1, 500),
@@ -5894,14 +5946,14 @@ mod tests {
                     ladder.send(CAST, &ctx, CastCommit::Spell);
                 })
                 .expect("the ladder runs as a one-shot system");
-            let refusals = crate::ui_action::take_refusals(&mut world);
+            let refusals = crate::windows::action::take_refusals(&mut world);
             let sent = rx.try_iter().any(
                 |c| matches!(c, ClientCommand::CastSpell { spell_id, .. } if spell_id == CAST),
             );
             (refusals, sent)
         };
-        let held: &'static crate::unit_auras::UnitAuras = Box::leak(Box::new(
-            crate::unit_auras::UnitAuras::of(1, &[(0, AURA, 1)]),
+        let held: &'static crate::units::unit_auras::UnitAuras = Box::leak(Box::new(
+            crate::units::unit_auras::UnitAuras::of(1, &[(0, AURA, 1)]),
         ));
         assert_eq!(run(Some(held), 1 << 5), (Vec::new(), true));
         assert_eq!(
@@ -5932,20 +5984,20 @@ mod tests {
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             ];
             pairs.extend_from_slice(fields);
-            crate::net::ObjectStore(ObjectFields::from_pairs(&pairs))
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&pairs))
         };
-        let held: &'static crate::unit_auras::UnitAuras = Box::leak(Box::new(
-            crate::unit_auras::UnitAuras::of(1, &[(0, AURA, 1)]),
+        let held: &'static crate::units::unit_auras::UnitAuras = Box::leak(Box::new(
+            crate::units::unit_auras::UnitAuras::of(1, &[(0, AURA, 1)]),
         ));
         let target = owned(&[(benilla_protocol::field::FIELD_UNIT_AURASTATE, 0x2)]);
         let me = owned(&[]);
         let mob = 0x80u64;
-        let run = |d: &SpellDisplay, caster_auras: Option<&crate::unit_auras::UnitAuras>| {
-            let spells = crate::ui_action::Spells {
+        let run = |d: &SpellDisplay, caster_auras: Option<&crate::units::unit_auras::UnitAuras>| {
+            let spells = crate::windows::action::Spells {
                 catalog: SpellCatalog::from_displays(
                     [(AURA, aura_spell(1 << 5))].into_iter().collect(),
                 ),
-                ..crate::ui_action::Spells::empty_for_tests()
+                ..crate::windows::action::Spells::empty_for_tests()
             };
             let rel = cast_target::TargetRelations {
                 target_store: Some(&target),
@@ -5963,6 +6015,7 @@ mod tests {
             let ctx = cast_target::CastContext {
                 selection_guid: Some(mob),
                 target_auras: None,
+                difficulty: None,
                 self_auras: None,
                 self_owner_auras: caster_auras,
                 rel,
@@ -6021,7 +6074,7 @@ mod tests {
         let count = world.resource::<crate::spell::PendingCast>().next_count();
         world
             .run_system_once(move |mut ladder: CastLadder| {
-                let target = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                let target = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 ]));
@@ -6047,23 +6100,25 @@ mod tests {
             })
             .expect("the ladder runs as a one-shot system");
         {
-            let waiting = world.resource::<crate::ui_cast::PressEdges>().waiting();
+            let waiting = world
+                .resource::<crate::windows::cast::PressEdges>()
+                .waiting();
             assert!(
                 matches!(
                     waiting,
                     [
-                        crate::ui_cast::CastBarEdge::CastSound(_),
-                        crate::ui_cast::CastBarEdge::Refused { .. },
-                        crate::ui_cast::CastBarEdge::RefusalFinish(finish),
-                        crate::ui_cast::CastBarEdge::SendTail(_)
+                        crate::windows::cast::CastBarEdge::CastSound(_),
+                        crate::windows::cast::CastBarEdge::Refused { .. },
+                        crate::windows::cast::CastBarEdge::RefusalFinish(finish),
+                        crate::windows::cast::CastBarEdge::SendTail(_)
                     ] if finish.gate && finish.unit.is_none()
                 ),
                 "the refusal line, the finish, then the attempt tail: {waiting:?}"
             );
         }
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         assert_eq!(
-            crate::ui_action::take_refusals(&mut world),
+            crate::windows::action::take_refusals(&mut world),
             [CastFail::local(
                 STRIKE,
                 benilla_protocol::messages::wotlk_cast_fail_shared(0x6f)
@@ -6109,7 +6164,7 @@ mod tests {
         world.insert_resource(spells);
         world
             .run_system_once(move |mut ladder: CastLadder| {
-                let target = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                let target = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 ]));
@@ -6133,9 +6188,9 @@ mod tests {
                 ladder.send(SHOT, &ctx, CastCommit::Spell);
             })
             .expect("the ladder runs as a one-shot system");
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         assert_eq!(
-            crate::ui_action::take_refusals(&mut world),
+            crate::windows::action::take_refusals(&mut world),
             [CastFail::local(
                 SHOT,
                 benilla_protocol::messages::wotlk_cast_fail_shared(0x6f)
@@ -6145,7 +6200,7 @@ mod tests {
             .try_iter()
             .any(|c| matches!(c, ClientCommand::CastSpell { .. })));
         let sheaths: Vec<_> = world
-            .resource_mut::<Messages<crate::creature_anim::SheathRequest>>()
+            .resource_mut::<Messages<crate::units::creature_anim::SheathRequest>>()
             .drain()
             .filter(|s| s.entity == me)
             .map(|s| s.state)
@@ -6194,7 +6249,7 @@ mod tests {
             let count = world.resource::<crate::spell::PendingCast>().next_count();
             world
                 .run_system_once(move |mut ladder: CastLadder| {
-                    let target = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    let target = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                         (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                     ]));
@@ -6222,12 +6277,12 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             let waiting = world
-                .resource::<crate::ui_cast::PressEdges>()
+                .resource::<crate::windows::cast::PressEdges>()
                 .waiting()
                 .to_vec();
-            crate::ui_cast::PressEdges::run_tails(&mut world);
+            crate::windows::cast::PressEdges::run_tails(&mut world);
             let sent: Vec<_> = rx.try_iter().collect();
-            let refusals = crate::ui_action::take_refusals(&mut world);
+            let refusals = crate::windows::action::take_refusals(&mut world);
             let went = world.resource::<crate::spell::PendingCast>().went(count);
             (sent, refusals, went, waiting)
         };
@@ -6241,10 +6296,10 @@ mod tests {
             matches!(
                 waiting.as_slice(),
                 [
-                    crate::ui_cast::CastBarEdge::CastSound(_),
-                    crate::ui_cast::CastBarEdge::Refused { .. },
-                    crate::ui_cast::CastBarEdge::RefusalFinish(finish),
-                    crate::ui_cast::CastBarEdge::SendTail(_)
+                    crate::windows::cast::CastBarEdge::CastSound(_),
+                    crate::windows::cast::CastBarEdge::Refused { .. },
+                    crate::windows::cast::CastBarEdge::RefusalFinish(finish),
+                    crate::windows::cast::CastBarEdge::SendTail(_)
                 ] if finish.gate && finish.unit.is_none()
             ),
             "the owner's refusal line, finish as the player, and attempt tail: {waiting:?}"
@@ -6271,10 +6326,10 @@ mod tests {
             matches!(
                 waiting.as_slice(),
                 [
-                    crate::ui_cast::CastBarEdge::CastSound(_),
-                    crate::ui_cast::CastBarEdge::Refused { .. },
-                    crate::ui_cast::CastBarEdge::RefusalFinish(finish),
-                    crate::ui_cast::CastBarEdge::SendTail(_)
+                    crate::windows::cast::CastBarEdge::CastSound(_),
+                    crate::windows::cast::CastBarEdge::Refused { .. },
+                    crate::windows::cast::CastBarEdge::RefusalFinish(finish),
+                    crate::windows::cast::CastBarEdge::SendTail(_)
                 ] if !finish.gate && finish.unit == Some(PET)
             ),
             "a pet's own refused cast whose caster is not ours fails the gate: {waiting:?}"
@@ -6310,7 +6365,9 @@ mod tests {
             }
             world
                 .entity_mut(me)
-                .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&pairs)));
+                .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+                    &pairs,
+                )));
             let mut spells = Spells::empty_for_tests();
             spells.catalog = SpellCatalog::from_displays(
                 [(
@@ -6327,7 +6384,7 @@ mod tests {
             world.insert_resource(spells);
             world
                 .run_system_once(move |mut ladder: CastLadder| {
-                    let target = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    let target = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                         (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                     ]));
@@ -6353,7 +6410,7 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             world
-                .resource::<crate::ui_cast::PressEdges>()
+                .resource::<crate::windows::cast::PressEdges>()
                 .waiting()
                 .to_vec()
         };
@@ -6365,10 +6422,10 @@ mod tests {
                 matches!(
                     waiting.as_slice(),
                     [
-                        crate::ui_cast::CastBarEdge::CastSound(_),
-                        crate::ui_cast::CastBarEdge::Refused { .. },
-                        crate::ui_cast::CastBarEdge::RefusalFinish(finish),
-                        crate::ui_cast::CastBarEdge::SendTail(_)
+                        crate::windows::cast::CastBarEdge::CastSound(_),
+                        crate::windows::cast::CastBarEdge::Refused { .. },
+                        crate::windows::cast::CastBarEdge::RefusalFinish(finish),
+                        crate::windows::cast::CastBarEdge::SendTail(_)
                     ] if finish.gate && finish.unit == Some(PET)
                 ),
                 "{name}: {waiting:?}"
@@ -6382,10 +6439,10 @@ mod tests {
                 matches!(
                     waiting.as_slice(),
                     [
-                        crate::ui_cast::CastBarEdge::CastSound(_),
-                        crate::ui_cast::CastBarEdge::Refused { .. },
-                        crate::ui_cast::CastBarEdge::RefusalFinish(finish),
-                        crate::ui_cast::CastBarEdge::SendTail(_)
+                        crate::windows::cast::CastBarEdge::CastSound(_),
+                        crate::windows::cast::CastBarEdge::Refused { .. },
+                        crate::windows::cast::CastBarEdge::RefusalFinish(finish),
+                        crate::windows::cast::CastBarEdge::SendTail(_)
                     ] if !finish.gate
                 ),
                 "{name}: {waiting:?}"
@@ -6431,7 +6488,7 @@ mod tests {
                 ladder.send_pet(SHOUT, &ctx, PET);
             })
             .expect("the ladder runs as a one-shot system");
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
             matches!(sent.first(), Some(ClientCommand::PetCastSpell { spell_id, .. }) if *spell_id == SHOUT),
@@ -6480,12 +6537,12 @@ mod tests {
             .collect(),
         );
         world.insert_resource(spells);
-        world.init_resource::<crate::ui_pet::PetBar>();
+        world.init_resource::<crate::windows::pet::PetBar>();
         world.resource_mut::<AutoRepeatActive>().0 = Some(SHOOT);
-        world.init_resource::<crate::ui_cast::UnitCasts>();
-        world.init_resource::<crate::ui_script::UiClock>();
-        world.init_resource::<crate::names::NameCache>();
-        world.init_resource::<crate::ui_script::live::UiEvents>();
+        world.init_resource::<crate::windows::cast::UnitCasts>();
+        world.init_resource::<crate::ui_host::script::UiClock>();
+        world.init_resource::<crate::units::names::NameCache>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         let script = benilla_ui::script::UiScript::new().expect("a VM");
         script
             .run(
@@ -6502,7 +6559,8 @@ mod tests {
         let count = world.resource::<crate::spell::PendingCast>().next_count();
         world
             .run_system_once(
-                move |mut ladder: CastLadder, mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                move |mut ladder: CastLadder,
+                      mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
                     let ctx = cast_target::CastContext {
                         self_guid: Some(PET),
                         ..ctx()
@@ -6586,7 +6644,7 @@ mod tests {
             })
             .expect("the ladder runs as a one-shot system");
         assert!(world.resource::<crate::spell::SpellTargeting>().active());
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
             !sent
@@ -6643,7 +6701,7 @@ mod tests {
         world.insert_resource(spells);
         send_at_go(&mut world, COMBAT, GO);
         assert_eq!(
-            crate::ui_action::take_refusals(&mut world),
+            crate::windows::action::take_refusals(&mut world),
             vec![CastFail::local(COMBAT, shared(0x6e))],
             "the bound GameObject counts as a null target"
         );
@@ -6669,19 +6727,21 @@ mod tests {
             let mut spells = Spells::empty_for_tests();
             spells.catalog = catalog();
             world.insert_resource(spells);
-            world.entity_mut(me).insert(crate::net::ObjectStore(
-                benilla_protocol::ObjectFields::from_pairs(&[
-                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
-                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
-                ]),
-            ));
+            world
+                .entity_mut(me)
+                .insert(benilla_session::net::ObjectStore(
+                    benilla_protocol::ObjectFields::from_pairs(&[
+                        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    ]),
+                ));
             world
                 .run_system_once(move |mut ladder: CastLadder| {
                     ladder.commit_targeted(spell, CastCommit::Spell, bound);
                 })
                 .expect("the commit runs as a one-shot system");
             assert_eq!(
-                crate::ui_action::take_refusals(&mut world),
+                crate::windows::action::take_refusals(&mut world),
                 vec![CastFail::local(spell, reason)],
                 "{bound:?}"
             );
@@ -6740,15 +6800,15 @@ mod tests {
             "unset at SENT"
         );
         let edges = world
-            .resource::<crate::ui_cast::PressEdges>()
+            .resource::<crate::windows::cast::PressEdges>()
             .waiting()
             .to_vec();
         assert!(
             matches!(
                 edges.as_slice(),
                 [
-                    crate::ui_cast::CastBarEdge::CastSound(_),
-                    crate::ui_cast::CastBarEdge::Sent { .. },
+                    crate::windows::cast::CastBarEdge::CastSound(_),
+                    crate::windows::cast::CastBarEdge::Sent { .. },
                     ..
                 ]
             ),
@@ -6757,19 +6817,19 @@ mod tests {
         assert!(
             !edges.iter().any(|e| matches!(
                 e,
-                crate::ui_cast::CastBarEdge::Signal("START_AUTOREPEAT_SPELL")
+                crate::windows::cast::CastBarEdge::Signal("START_AUTOREPEAT_SPELL")
             )),
             "{edges:?}"
         );
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         assert_eq!(world.resource::<AutoRepeatActive>().0, Some(AUTO_SHOT));
         let raised = world
-            .resource::<crate::ui_script::live::UiEvents>()
+            .resource::<crate::ui_host::script::live::UiEvents>()
             .cast_edges();
         assert!(
             raised.iter().any(|e| matches!(
                 e,
-                crate::ui_cast::CastBarEdge::Signal("START_AUTOREPEAT_SPELL")
+                crate::windows::cast::CastBarEdge::Signal("START_AUTOREPEAT_SPELL")
             )),
             "{raised:?}"
         );
@@ -6921,13 +6981,13 @@ mod tests {
             })
             .expect("the ladder runs as a one-shot system");
         let edges = world
-            .resource::<crate::ui_cast::PressEdges>()
+            .resource::<crate::windows::cast::PressEdges>()
             .waiting()
             .to_vec();
         assert!(
             matches!(
                 edges.first(),
-                Some(crate::ui_cast::CastBarEdge::Sent {
+                Some(crate::windows::cast::CastBarEdge::Sent {
                     spell_id: HEARTHSTONE,
                     ..
                 })
@@ -6953,7 +7013,7 @@ mod tests {
         assert_eq!(uses(&rx), 1, "the re-click goes out");
         send(&mut world, MOUNT, HEARTH_COMMIT);
         assert_eq!(uses(&rx), 1, "a different spell goes out");
-        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
     }
 
     /// The not-ready rung forks: an item refuses 0x28 "Item is not ready yet." (`609549`), a spell
@@ -6978,19 +7038,19 @@ mod tests {
         send(&mut world, HEARTHSTONE, HEARTH_COMMIT);
         assert!(rx.try_recv().is_err(), "an item on cooldown never sends");
         assert_eq!(
-            crate::ui_action::take_refusals(&mut world),
+            crate::windows::action::take_refusals(&mut world),
             vec![CastFail::local(HEARTHSTONE, 0x28)]
         );
 
         // The record is keyed (use-spell, entry); a spell press queries (spell, 0) and passes.
-        crate::ui_action::take_refusals(&mut world);
+        crate::windows::action::take_refusals(&mut world);
         world.insert_resource(crate::spell::PendingCast::default());
         send(&mut world, HEARTHSTONE, CastCommit::Spell);
         assert!(
             matches!(rx.try_recv(), Ok(ClientCommand::CastSpell { .. })),
             "the item-keyed record never not-readies a bare spell press"
         );
-        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
     }
 
     /// The cast send: two opcodes, one targets block; a key's lock rides it as
@@ -7050,9 +7110,9 @@ mod tests {
     /// The power gate: an unaffordable spell refuses 0x4d locally; an item press skips it.
     #[test]
     fn an_unaffordable_press_refuses_locally_and_items_skip_the_gate() {
-        use crate::net::ObjectStore;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
 
         let (mut world, rx) = world();
         let mut displays = std::collections::HashMap::new();
@@ -7064,7 +7124,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(displays);
         world.insert_resource(spells);
         // 100 mana (field 23 = UNIT_FIELD_POWER1). Leaked: the one-shot closure must be 'static.
@@ -7089,11 +7149,11 @@ mod tests {
             .expect("one-shot");
         assert!(rx.try_recv().is_err(), "an unaffordable press never sends");
         assert_eq!(
-            crate::ui_action::take_refusals(&mut world),
+            crate::windows::action::take_refusals(&mut world),
             vec![CastFail::local(HEARTHSTONE, 0x4d)]
         );
 
-        crate::ui_action::take_refusals(&mut world);
+        crate::windows::action::take_refusals(&mut world);
         let base = ctx();
         let with_store = cast_target::CastContext {
             rel: cast_target::TargetRelations {
@@ -7111,16 +7171,16 @@ mod tests {
             matches!(rx.try_recv(), Ok(ClientCommand::UseItem { .. })),
             "an item press is never power-gated"
         );
-        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
     }
 
     /// The power gate (`0x8017e0`) reads the totem call's summed bar cost (`0x8012f0`), and a press short of it is refused 0x4d.
     #[test]
     fn a_totem_call_press_pays_the_summed_bar_cost() {
-        use crate::net::ObjectStore;
         use benilla_formats::{SpellCatalog, SpellDisplay};
         use benilla_protocol::messages::{ActionButton, ACTION_KIND_SPELL};
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const CALL: u32 = 900_301;
         const A: u32 = 900_302;
         const B: u32 = 900_303;
@@ -7137,7 +7197,7 @@ mod tests {
                 },
             )
         };
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = SpellCatalog::from_displays(
             [
                 (
@@ -7159,7 +7219,7 @@ mod tests {
             .collect(),
         );
         world.insert_resource(spells);
-        let mut actions = crate::ui_action::ActionSlots::default();
+        let mut actions = crate::windows::action::ActionSlots::default();
         for (slot, id) in [(132u8, A), (133, B)] {
             actions.buttons.insert(
                 slot,
@@ -7171,7 +7231,7 @@ mod tests {
             );
         }
         world.insert_resource(actions);
-        world.init_resource::<crate::ui_macro::MacroBoundSpells>();
+        world.init_resource::<crate::windows::macros::MacroBoundSpells>();
         let store: &'static ObjectStore =
             Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
@@ -7195,14 +7255,14 @@ mod tests {
             let sent = rx
                 .try_iter()
                 .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
-            (sent, crate::ui_action::take_refusals(world))
+            (sent, crate::windows::action::take_refusals(world))
         };
         let (sent, refuses) = press(&mut world, &rx);
         assert!(sent, "60 mana pays the 60-mana call with 65");
         assert!(refuses.is_empty(), "{refuses:?}");
         world.insert_resource(crate::spell::PendingCast::default());
         world
-            .resource_mut::<crate::ui_action::ActionSlots>()
+            .resource_mut::<crate::windows::action::ActionSlots>()
             .buttons
             .insert(
                 133,
@@ -7225,13 +7285,13 @@ mod tests {
         form_aura: Option<u32>,
         setup: impl FnOnce(&mut World),
     ) -> (Vec<ClientCommand>, Vec<CastFail>) {
-        use crate::net::{Embodied, ObjectStore};
         use benilla_formats::SpellDisplay;
         use benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::{Embodied, ObjectStore};
         const GROUND: u32 = 10;
         let (mut world, rx) = world();
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [
                 (
@@ -7266,9 +7326,9 @@ mod tests {
             .spawn((SelfPlayer, Embodied, Transform::default()))
             .insert(crate::player::LocalControl)
             .id();
-        world.insert_resource(crate::net::SelfGuid(Some(me)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(me)));
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(me, body);
         world.init_resource::<crate::player::Player>();
@@ -7289,7 +7349,7 @@ mod tests {
                 ladder.send(GROUND, &ctx, CastCommit::Spell);
             })
             .expect("one-shot");
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         assert!(world.resource::<crate::spell::SpellTargeting>().active());
         assert!(rx.try_recv().is_err(), "the cursor going up sends nothing");
 
@@ -7297,7 +7357,7 @@ mod tests {
         if let Some(aura) = form_aura {
             world
                 .entity_mut(body)
-                .insert(crate::unit_auras::UnitAuras::of(
+                .insert(crate::units::unit_auras::UnitAuras::of(
                     1,
                     &[(0, aura, AURA_UPDATE_FLAG_CANCELABLE | 1)],
                 ));
@@ -7314,14 +7374,14 @@ mod tests {
                 );
             })
             .expect("one-shot");
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         apply_refusals(&mut world);
         assert!(
             !world.resource::<crate::spell::SpellTargeting>().active(),
             "sent or refused, the click ends the cursor"
         );
         let sent: Vec<ClientCommand> = rx.try_iter().collect();
-        let refused = crate::ui_action::take_refusals(&mut world);
+        let refused = crate::windows::action::take_refusals(&mut world);
         assert_eq!(
             world.resource::<crate::spell::PendingCast>().in_flight(),
             refused.is_empty(),
@@ -7571,19 +7631,18 @@ mod tests {
     ) -> Option<&'static str> {
         const SPELL: u32 = 7418;
         let (mut world, rx) = world();
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog =
             benilla_formats::SpellCatalog::from_displays([(SPELL, def)].into_iter().collect());
         world.insert_resource(spells);
-        world.insert_resource(crate::net::SelfGuid(ctx().self_guid));
+        world.insert_resource(benilla_session::net::SelfGuid(ctx().self_guid));
         // The finish ends the cursor for a caster the world holds.
-        let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
-            benilla_protocol::field::FIELD_OBJECT_TYPE,
-            0x19,
-        )]));
+        let store = benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(
+            &[(benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19)],
+        ));
         let body = world.spawn((SelfPlayer, store)).id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ctx().self_guid.expect("a self guid"), body);
         if has_object {
@@ -7616,15 +7675,15 @@ mod tests {
                 ladder.commit_targeted(SPELL, commit, bound);
             })
             .expect("one-shot");
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         apply_refusals(&mut world);
         let sent: Vec<ClientCommand> = rx.try_iter().collect();
-        let refused = crate::ui_action::take_refusals(&mut world);
+        let refused = crate::windows::action::take_refusals(&mut world);
         assert_eq!(sent.len() + refused.len(), 1, "{sent:?} {refused:?}");
         assert!(!world.resource::<crate::spell::SpellTargeting>().active());
-        refused
-            .first()
-            .map(|fail| crate::ui_action::cast_fail::CAST_FAIL_KEYS[usize::from(fail.reason)])
+        refused.first().map(|fail| {
+            benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS[usize::from(fail.reason)]
+        })
     }
 
     /// An enchant of `effect` for items of level `base` to `max`.
@@ -7724,7 +7783,7 @@ mod tests {
                 attributes: 0x0005_0200,
                 ..enchant(54, 10, 0)
             };
-            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            let mut spells = crate::windows::action::Spells::empty_for_tests();
             spells.catalog =
                 benilla_formats::SpellCatalog::from_displays([(IMBUE, def)].into_iter().collect());
             world.insert_resource(spells);
@@ -7743,8 +7802,8 @@ mod tests {
                 .resource_mut::<Items>()
                 .insert_template(ENCHANTED_ENTRY, Some(t));
             let slot = benilla_protocol::field::player_inv_slot_field(15);
-            let me: &'static crate::net::ObjectStore = Box::leak(Box::new(
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            let me: &'static benilla_session::net::ObjectStore = Box::leak(Box::new(
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                     (slot, ENCHANTED_ITEM as u32),
@@ -7764,13 +7823,15 @@ mod tests {
                     ladder.send(IMBUE, &ctx, CastCommit::Spell);
                 })
                 .expect("one-shot");
-            crate::ui_cast::PressEdges::run_tails(&mut world);
+            crate::windows::cast::PressEdges::run_tails(&mut world);
             apply_refusals(&mut world);
             let sent: Vec<ClientCommand> = rx.try_iter().collect();
-            let refused = crate::ui_action::take_refusals(&mut world);
+            let refused = crate::windows::action::take_refusals(&mut world);
             let keys: Vec<_> = refused
                 .iter()
-                .map(|f| crate::ui_action::cast_fail::CAST_FAIL_KEYS[usize::from(f.reason)])
+                .map(|f| {
+                    benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS[usize::from(f.reason)]
+                })
                 .collect();
             assert_eq!(
                 keys,
@@ -7811,14 +7872,14 @@ mod tests {
             ])),
             ..Spells::empty_for_tests()
         });
-        world.insert_resource(crate::ui_action::PlayerActions {
+        world.insert_resource(crate::windows::action::PlayerActions {
             spells: [RENEW_2, RENEW_3].into(),
             ..Default::default()
         });
         world.spawn(SelfPlayer);
         // A live, player-controlled player of faction template 1, which assists its own kind.
         let player = |level: u32| {
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (FIELD_OBJECT_TYPE, 0x19),
                 (FIELD_UNIT_FACTIONTEMPLATE, 1),
                 (FIELD_UNIT_FLAGS, 0x8),
@@ -7931,7 +7992,7 @@ mod tests {
         // Template 1 is a player like us; template 2 a hostile creature.
         let player = |faction: u32| {
             let (kind, flags) = if faction == 1 { (0x19, 0x8) } else { (0x9, 0) };
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (FIELD_OBJECT_TYPE, kind),
                 (FIELD_UNIT_FACTIONTEMPLATE, faction),
                 (FIELD_UNIT_FLAGS, flags),
@@ -7985,11 +8046,11 @@ mod tests {
                 ..Spells::empty_for_tests()
             });
             world.insert_resource(factions());
-            world.init_resource::<crate::net::Reputations>();
-            world.insert_resource(crate::net::SelfGuid(Some(SENDER)));
-            let table = crate::unit_auras::UnitAuras::of(SENDER, auras);
+            world.init_resource::<benilla_session::net::Reputations>();
+            world.insert_resource(benilla_session::net::SelfGuid(Some(SENDER)));
+            let table = crate::units::unit_auras::UnitAuras::of(SENDER, auras);
             let self_cast = spell == SELF_CLEANSE;
-            let none = crate::unit_auras::UnitAuras::default;
+            let none = crate::units::unit_auras::UnitAuras::default;
             let me = world
                 .spawn((
                     SelfPlayer,
@@ -7997,9 +8058,9 @@ mod tests {
                     if self_cast { table } else { none() },
                 ))
                 .id();
-            let table = crate::unit_auras::UnitAuras::of(OTHER, auras);
+            let table = crate::units::unit_auras::UnitAuras::of(OTHER, auras);
             let other = world.spawn((player(faction), table)).id();
-            let mut index = world.resource_mut::<crate::net::GuidIndex>();
+            let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
             index.0.insert(SENDER, me);
             index.0.insert(OTHER, other);
             let auras = auras.to_vec();
@@ -8010,7 +8071,7 @@ mod tests {
                         return;
                     }
                     let (me, it, factions) = (player(1), player(faction), factions());
-                    let table = crate::unit_auras::UnitAuras::of(OTHER, &auras);
+                    let table = crate::units::unit_auras::UnitAuras::of(OTHER, &auras);
                     let base = ctx();
                     let ctx = cast_target::CastContext {
                         selection_guid: Some(OTHER),
@@ -8031,7 +8092,7 @@ mod tests {
             let sent = rx
                 .try_iter()
                 .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
-            (sent, crate::ui_action::take_refusals(&mut world))
+            (sent, crate::windows::action::take_refusals(&mut world))
         };
         let refused = |spell| {
             let reason = benilla_protocol::messages::wotlk_cast_fail_shared(0x56);
@@ -8056,9 +8117,9 @@ mod tests {
     /// `0x80d42a`-`0x80d445`: a cast from an item whose template flags hold `0x10000000` skips the token check whole, while the same item without the flag refuses its reagent `0x5c`.
     #[test]
     fn an_items_no_reagent_cost_flag_skips_the_token_check_on_the_cast() {
-        use crate::net::ObjectStore;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const ITEM_SPELL: u32 = 9371;
         const ITEM_ENTRY: u32 = 4000;
         let (mut world, rx) = world();
@@ -8066,7 +8127,7 @@ mod tests {
             benilla_protocol::field::FIELD_UNIT_HEALTH,
             100,
         )]))));
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [(
                 ITEM_SPELL,
@@ -8133,14 +8194,14 @@ mod tests {
             ),
             "the flagged item's cast goes out"
         );
-        assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+        assert!(crate::windows::action::take_refusals(&mut world).is_empty());
         world
             .resource_mut::<crate::items::Items>()
             .insert_template(ITEM_ENTRY, Some(template(0)));
         cast(&mut world);
         assert!(rx.try_recv().is_err(), "the unflagged cast sends nothing");
         assert_eq!(
-            crate::ui_action::take_refusals(&mut world),
+            crate::windows::action::take_refusals(&mut world),
             vec![CastFail::local(ITEM_SPELL, 0x5c)]
         );
     }
@@ -8180,12 +8241,12 @@ mod tests {
         sub_classes: Option<benilla_formats::ItemSubClassCatalog>,
         cache_weapon_template: bool,
     ) -> (Vec<CastFail>, Vec<ClientCommand>) {
-        use crate::net::ObjectStore;
         use benilla_protocol::field::{
             FIELD_ITEM_DURABILITY, FIELD_ITEM_FLAGS, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY,
             FIELD_OBJECT_TYPE, FIELD_PLAYER_AMMO_ID, FIELD_PLAYER_INV_SLOT_HEAD,
             FIELD_PLAYER_PACK_SLOT_1, FIELD_UNIT_HEALTH,
         };
+        use benilla_session::net::ObjectStore;
         const RANGED_SPELL: u32 = 5001;
         const BOW_GUID: u64 = 0x4000_0000_0000_00b0;
         const ARROW_GUID: u64 = 0x4000_0000_0000_00a1;
@@ -8196,7 +8257,7 @@ mod tests {
         );
         world.insert_resource(spells);
         if let Some(cat) = sub_classes {
-            world.insert_resource(crate::ui_items::ItemSubClasses(cat));
+            world.insert_resource(crate::windows::items::ItemSubClasses(cat));
         }
         let slot_ranged = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
         let mut pairs = vec![(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 100)];
@@ -8258,7 +8319,7 @@ mod tests {
                 },
             );
         }
-        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+        let mut displays = crate::units::entities::ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
         );
         displays.item_dbc = item_dbc;
@@ -8277,7 +8338,7 @@ mod tests {
             })
             .expect("the ladder runs as a one-shot system");
         (
-            crate::ui_action::take_refusals(&mut world),
+            crate::windows::action::take_refusals(&mut world),
             rx.try_iter().collect(),
         )
     }
@@ -8492,17 +8553,19 @@ mod tests {
     /// (`UNIT_FIELD_FLAGS_2 & 0x400`).
     #[test]
     fn a_pet_ranged_attempt_needs_its_virtual_ranged_item() {
-        use crate::net::ObjectStore;
         use benilla_protocol::field::{
             FIELD_OBJECT_TYPE, FIELD_UNIT_FLAGS_2, FIELD_UNIT_HEALTH,
             FIELD_UNIT_VIRTUAL_ITEM_SLOT_ID,
         };
+        use benilla_session::net::ObjectStore;
         const PET: u64 = 0x2a;
         let def = || benilla_formats::SpellDisplay {
             attributes: 0x2,
             ..Default::default()
         };
-        let run = |displays: Option<crate::entities::ItemDisplays>, item: u32, flags2: u32| {
+        let run = |displays: Option<crate::units::entities::ItemDisplays>,
+                   item: u32,
+                   flags2: u32| {
             let (mut world, rx) = world();
             let mut spells = Spells::empty_for_tests();
             spells.catalog =
@@ -8528,12 +8591,12 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             (
-                crate::ui_action::take_refusals(&mut world),
+                crate::windows::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
         let displays = || {
-            let mut d = crate::entities::ItemDisplays::icons_for_tests(
+            let mut d = crate::units::entities::ItemDisplays::icons_for_tests(
                 benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
             );
             d.item_dbc.insert(
@@ -8564,7 +8627,7 @@ mod tests {
     fn fly_store(
         mount: u32,
         shadow: impl FnOnce(&mut benilla_protocol::ObjectFields),
-    ) -> crate::net::ObjectStore {
+    ) -> benilla_session::net::ObjectStore {
         use benilla_protocol::field::{
             FIELD_OBJECT_TYPE, FIELD_UNIT_HEALTH, FIELD_UNIT_MOUNTDISPLAYID,
         };
@@ -8574,7 +8637,7 @@ mod tests {
             (FIELD_UNIT_MOUNTDISPLAYID, mount),
         ]);
         shadow(&mut fields);
-        crate::net::ObjectStore(fields)
+        benilla_session::net::ObjectStore(fields)
     }
 
     /// The send's flying leg (`0x80afe3`-`0x80b0ae`) at its own door: the flying bit, the mount
@@ -8582,7 +8645,7 @@ mod tests {
     /// missing.
     #[test]
     fn flying_refusal_reads_the_mount_form_and_both_arms() {
-        use crate::creature_anim::move_flags::{MoveFlags, FLYING};
+        use crate::units::creature_anim::move_flags::{MoveFlags, FLYING};
         use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellDisplay};
         let mut spells = Spells::empty_for_tests();
         spells.cast_times = SpellCastTimeCatalog::from_rows([
@@ -8605,7 +8668,7 @@ mod tests {
         ]);
         let mods = crate::spell::SpellModifiers::default();
         let check = |def: &SpellDisplay,
-                     store: &crate::net::ObjectStore,
+                     store: &benilla_session::net::ObjectStore,
                      flags: MoveFlags,
                      copy_gone,
                      suppressed,
@@ -8746,7 +8809,7 @@ mod tests {
     /// cast standing still sends, and an unmounted caster passes.
     #[test]
     fn a_flying_mounted_cast_is_refused_at_the_send() {
-        use crate::creature_anim::move_flags::{MoveFlags, FLYING};
+        use crate::units::creature_anim::move_flags::{MoveFlags, FLYING};
         use benilla_formats::SpellDisplay;
         const SPELL: u32 = 5102;
         let channel = || SpellDisplay {
@@ -8754,7 +8817,9 @@ mod tests {
             channel_interrupt_flags: 0x18,
             ..Default::default()
         };
-        let run = |def: SpellDisplay, store: &'static crate::net::ObjectStore, flags: MoveFlags| {
+        let run = |def: SpellDisplay,
+                   store: &'static benilla_session::net::ObjectStore,
+                   flags: MoveFlags| {
             let (mut world, rx) = world();
             let mut spells = Spells::empty_for_tests();
             spells.catalog =
@@ -8769,7 +8834,7 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             (
-                crate::ui_action::take_refusals(&mut world),
+                crate::windows::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -8807,7 +8872,7 @@ mod tests {
     /// refuses without a dismount request, and the same held mount on the ground casts.
     #[test]
     fn a_held_mount_is_not_dismounted_and_a_flying_cast_on_it_refuses() {
-        use crate::creature_anim::move_flags::{MoveFlags, FLYING};
+        use crate::units::creature_anim::move_flags::{MoveFlags, FLYING};
         use benilla_formats::SpellDisplay;
         const SPELL: u32 = 5103;
         let channel = || SpellDisplay {
@@ -8832,7 +8897,7 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             (
-                crate::ui_action::take_refusals(&mut world),
+                crate::windows::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -8863,10 +8928,10 @@ mod tests {
     /// dismount, and a suppressed form on an unmounted caster does too.
     #[test]
     fn a_flying_cast_refuses_on_a_dropped_mount_or_a_suppressed_form() {
-        use crate::creature_anim::move_flags::FLYING;
+        use crate::units::creature_anim::move_flags::FLYING;
         use benilla_formats::SpellDisplay;
         const SPELL: u32 = 5104;
-        let run = |store: &'static crate::net::ObjectStore| {
+        let run = |store: &'static benilla_session::net::ObjectStore| {
             let (mut world, rx) = world();
             let mut spells = Spells::empty_for_tests();
             spells.catalog = benilla_formats::SpellCatalog::from_displays(
@@ -8891,7 +8956,7 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             (
-                crate::ui_action::take_refusals(&mut world),
+                crate::windows::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -8921,7 +8986,7 @@ mod tests {
     /// flying pet with a dropped mount copy refuses its channel spell, and standing still sends.
     #[test]
     fn a_flying_pet_cast_is_refused_at_its_send() {
-        use crate::creature_anim::move_flags::{MoveFlags, FLYING};
+        use crate::units::creature_anim::move_flags::{MoveFlags, FLYING};
         use benilla_formats::SpellDisplay;
         const SPELL: u32 = 5105;
         const PET: u64 = 0x2a;
@@ -8954,7 +9019,7 @@ mod tests {
                 })
                 .expect("the ladder runs as a one-shot system");
             (
-                crate::ui_action::take_refusals(&mut world),
+                crate::windows::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -8978,7 +9043,7 @@ mod tests {
     /// (`0x80afe3`-`0x80b0ae`): a flying mounted pet's channel click refuses `0x2e`, standing sends.
     #[test]
     fn a_flying_pet_cursor_commit_is_refused_at_the_send() {
-        use crate::creature_anim::move_flags::{MoveFlags, FLYING};
+        use crate::units::creature_anim::move_flags::{MoveFlags, FLYING};
         use benilla_formats::SpellDisplay;
         const SPELL: u32 = 5107;
         const PET: u64 = 0x2a;
@@ -9023,7 +9088,7 @@ mod tests {
                 ))
                 .id();
             world
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(PET, pet);
             world
@@ -9036,7 +9101,7 @@ mod tests {
                 })
                 .expect("the commit runs as a one-shot system");
             (
-                crate::ui_action::take_refusals(&mut world),
+                crate::windows::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -9078,12 +9143,12 @@ mod tests {
             let mut pairs = vec![(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 100)];
             pairs.extend_from_slice(extra);
             let pet = world
-                .spawn(crate::net::ObjectStore(
+                .spawn(benilla_session::net::ObjectStore(
                     benilla_protocol::ObjectFields::from_pairs(&pairs),
                 ))
                 .id();
             world
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(PET, pet);
             world
@@ -9096,7 +9161,7 @@ mod tests {
                 })
                 .expect("the commit runs as a one-shot system");
             (
-                crate::ui_action::take_refusals(&mut world),
+                crate::windows::action::take_refusals(&mut world),
                 rx.try_iter().collect::<Vec<_>>(),
             )
         };
@@ -9171,27 +9236,29 @@ mod tests {
                         .collect(),
                 );
                 world.insert_resource(spells);
-                world.init_resource::<crate::names::NameCache>();
+                world.init_resource::<crate::units::names::NameCache>();
                 world
-                    .resource_mut::<crate::names::NameCache>()
+                    .resource_mut::<crate::units::names::NameCache>()
                     .insert_creature(
                         ENTRY,
-                        Some(crate::names::CreatureRecord {
+                        Some(crate::units::names::CreatureRecord {
                             type_flags,
                             ..Default::default()
                         }),
                     );
                 let store = || {
-                    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-                        (FIELD_OBJECT_TYPE, 0x9),
-                        (FIELD_OBJECT_ENTRY, ENTRY),
-                        (FIELD_UNIT_HEALTH, 100),
-                        (FIELD_UNIT_MOUNTDISPLAYID, 2410),
-                    ]))
+                    benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(
+                        &[
+                            (FIELD_OBJECT_TYPE, 0x9),
+                            (FIELD_OBJECT_ENTRY, ENTRY),
+                            (FIELD_UNIT_HEALTH, 100),
+                            (FIELD_UNIT_MOUNTDISPLAYID, 2410),
+                        ],
+                    ))
                 };
                 let pet = world.spawn(store()).id();
                 world
-                    .resource_mut::<crate::net::GuidIndex>()
+                    .resource_mut::<benilla_session::net::GuidIndex>()
                     .0
                     .insert(PET, pet);
                 let leaked: &'static _ = Box::leak(Box::new(store()));
@@ -9212,7 +9279,7 @@ mod tests {
                         }
                     })
                     .expect("the cast runs as a one-shot system");
-                let refusals = crate::ui_action::take_refusals(&mut world);
+                let refusals = crate::windows::action::take_refusals(&mut world);
                 let casts = rx
                     .try_iter()
                     .filter(|c| matches!(c, ClientCommand::PetCastSpell { .. }))
@@ -9232,7 +9299,7 @@ mod tests {
     /// flying and auto-dismount on for flight, a mounted channel click refuses `0x2e`.
     #[test]
     fn a_flying_cursor_commit_is_refused_at_the_send() {
-        use crate::creature_anim::move_flags::FLYING;
+        use crate::units::creature_anim::move_flags::FLYING;
         use benilla_formats::SpellDisplay;
         const SPELL: u32 = 5106;
         let (mut world, rx, me) = sender_world();
@@ -9262,7 +9329,7 @@ mod tests {
             })
             .expect("the commit runs as a one-shot system");
         assert_eq!(
-            crate::ui_action::take_refusals(&mut world),
+            crate::windows::action::take_refusals(&mut world),
             vec![CastFail::local(SPELL, 0x2e)]
         );
         let sent: Vec<_> = rx.try_iter().collect();
@@ -9277,7 +9344,7 @@ mod tests {
     /// `0x80afe3`): the form's aura cancel goes out and no cast follows.
     #[test]
     fn a_flying_cursor_commit_dropping_its_form_sends_the_cancel_then_refuses() {
-        use crate::creature_anim::move_flags::FLYING;
+        use crate::units::creature_anim::move_flags::FLYING;
         use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellDisplay};
         const SPELL: u32 = 5107;
         const FORM: u32 = 27;
@@ -9320,7 +9387,7 @@ mod tests {
             ground: true,
             flying: true,
         });
-        let auras = crate::unit_auras::UnitAuras::of(
+        let auras = crate::units::unit_auras::UnitAuras::of(
             1,
             &[(
                 0,
@@ -9329,7 +9396,7 @@ mod tests {
             )],
         );
         world.entity_mut(me).insert((
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
@@ -9342,11 +9409,11 @@ mod tests {
                 ladder.commit_targeted(SPELL, CastCommit::Spell, TargetedBind::Unit(0x99));
             })
             .expect("the commit runs as a one-shot system");
-        let reasons: Vec<u8> = crate::ui_action::take_refusals(&mut world)
+        let reasons: Vec<u8> = crate::windows::action::take_refusals(&mut world)
             .iter()
             .map(|r| r.reason)
             .collect();
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         assert_eq!(reasons, [0x2e]);
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
@@ -9461,7 +9528,7 @@ mod tests {
                 true,
             );
         }
-        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+        let mut displays = crate::units::entities::ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
         );
         for g in worn {
@@ -9476,9 +9543,9 @@ mod tests {
         }
         world.insert_resource(displays);
         mine.extend_from_slice(extra);
-        let store: &'static crate::net::ObjectStore = Box::leak(Box::new(crate::net::ObjectStore(
-            benilla_protocol::ObjectFields::from_pairs(&mine),
-        )));
+        let store: &'static benilla_session::net::ObjectStore = Box::leak(Box::new(
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&mine)),
+        ));
         world
             .run_system_once(move |mut ladder: CastLadder| {
                 let mut c = ctx();
@@ -9486,7 +9553,7 @@ mod tests {
                 ladder.send(SPELL, &c, CastCommit::Spell);
             })
             .expect("the ladder runs as a one-shot system");
-        let refused = crate::ui_action::take_refusals(&mut world);
+        let refused = crate::windows::action::take_refusals(&mut world);
         let sent = rx
             .try_iter()
             .filter(|c| matches!(c, ClientCommand::CastSpell { .. }))
@@ -9644,10 +9711,10 @@ mod tests {
     fn airborne_cast(
         def: benilla_formats::SpellDisplay,
         others: Vec<(u32, benilla_formats::SpellDisplay)>,
-        store: &'static crate::net::ObjectStore,
-        auras: Option<&'static crate::unit_auras::UnitAuras>,
+        store: &'static benilla_session::net::ObjectStore,
+        auras: Option<&'static crate::units::unit_auras::UnitAuras>,
     ) -> (Vec<u8>, Vec<ClientCommand>) {
-        use crate::creature_anim::move_flags::FLYING;
+        use crate::units::creature_anim::move_flags::FLYING;
         const SPELL: u32 = 5300;
         let (mut world, rx) = world();
         let mut spells = Spells::empty_for_tests();
@@ -9671,8 +9738,8 @@ mod tests {
                 ladder.send(SPELL, &c, CastCommit::Spell);
             })
             .expect("the ladder runs as a one-shot system");
-        let refused = crate::ui_action::take_refusals(&mut world);
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        let refused = crate::windows::action::take_refusals(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         (
             refused.iter().map(|r| r.reason).collect(),
             rx.try_iter().collect(),
@@ -9785,7 +9852,7 @@ mod tests {
 
     /// Whether our cast, or with `by_pet` our pet's, is refused `0x2e` on `leg`; anything but that or one sent cast fails.
     fn timed_cast(t: Timed, leg: TimedLeg, by_pet: bool) -> bool {
-        use crate::creature_anim::move_flags::{FLYING, FORWARD};
+        use crate::units::creature_anim::move_flags::{FLYING, FORWARD};
         use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellDisplay};
         use benilla_protocol::field as f;
         const SPELL: u32 = 5310;
@@ -9836,14 +9903,14 @@ mod tests {
         if t.weapon.is_some() {
             lines.push((WEAPON_SKILL, WEAPON_LINE));
         }
-        world.insert_resource(crate::ui_spellbook::SkillLines {
+        world.insert_resource(crate::windows::spellbook::SkillLines {
             catalog: std::sync::Arc::new(benilla_formats::SkillLineCatalog::from_spell_lines(
                 lines,
             )),
         });
-        world.init_resource::<crate::ui_pet::PetBar>();
+        world.init_resource::<crate::windows::pet::PetBar>();
         world
-            .resource_mut::<crate::ui_pet::PetBar>()
+            .resource_mut::<crate::windows::pet::PetBar>()
             .spells
             .pet_guid = PET;
         world.insert_resource(cast_target::AutoDismount {
@@ -9881,7 +9948,7 @@ mod tests {
                 false,
             );
         }
-        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+        let mut displays = crate::units::entities::ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
         );
         displays.item_dbc.insert(
@@ -9919,7 +9986,7 @@ mod tests {
             if flying {
                 fields.drop_mount();
             }
-            crate::net::ObjectStore(fields)
+            benilla_session::net::ObjectStore(fields)
         };
         let mut own = vec![
             (f::FIELD_UNIT_SUMMON, PET as u32),
@@ -9978,7 +10045,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(PET, pet);
         let caster: &'static _ = Box::leak(Box::new(if by_pet { pets } else { ours }));
@@ -10002,11 +10069,11 @@ mod tests {
                 }
             })
             .expect("the ladder runs as a one-shot system");
-        let reasons: Vec<u8> = crate::ui_action::take_refusals(&mut world)
+        let reasons: Vec<u8> = crate::windows::action::take_refusals(&mut world)
             .iter()
             .map(|r| r.reason)
             .collect();
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         let sent = rx
             .try_iter()
             .filter(|c| {
@@ -10179,7 +10246,7 @@ mod tests {
             ("a numbered caster, its haste", 1, 0, (1.0, 0.3), 7, true),
         ] {
             let (mut world, _rx, me) = sender_world();
-            world.insert_resource(crate::creature_anim::SpellVisuals(
+            world.insert_resource(crate::units::creature_anim::SpellVisuals(
                 benilla_formats::SpellVisualCatalog::from_tables(
                     HashMap::from([(
                         VISUAL,
@@ -10212,7 +10279,7 @@ mod tests {
             )]);
             world.insert_resource(spells);
             let store = |pairs: &[(u16, u32)]| {
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs))
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs))
             };
             world.entity_mut(me).insert(store(&[
                 (f::FIELD_OBJECT_TYPE, 0x19),
@@ -10228,7 +10295,7 @@ mod tests {
                 ]))
                 .id();
             world
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(PET, pet);
             world
@@ -10237,7 +10304,9 @@ mod tests {
                 })
                 .expect("one-shot");
             assert_eq!(
-                world.get::<crate::creature_anim::Casting>(me).is_none(),
+                world
+                    .get::<crate::units::creature_anim::Casting>(me)
+                    .is_none(),
                 trajectory,
                 "{name}"
             );
@@ -10252,7 +10321,7 @@ mod tests {
         use benilla_protocol::field as f;
         const FORM: u32 = 27;
         const FORM_SPELL: u32 = 33943;
-        let flying: &'static _ = Box::leak(Box::new(crate::net::ObjectStore(
+        let flying: &'static _ = Box::leak(Box::new(benilla_session::net::ObjectStore(
             benilla_protocol::ObjectFields::from_pairs(&[
                 (f::FIELD_OBJECT_TYPE, 0x19),
                 (f::FIELD_UNIT_HEALTH, 100),
@@ -10260,7 +10329,7 @@ mod tests {
                 (f::FIELD_UNIT_BYTES_2, FORM << 24),
             ]),
         )));
-        let auras: &'static _ = Box::leak(Box::new(crate::unit_auras::UnitAuras::of(
+        let auras: &'static _ = Box::leak(Box::new(crate::units::unit_auras::UnitAuras::of(
             1,
             &[(
                 0,
@@ -10392,12 +10461,12 @@ mod tests {
     ) -> PressOutcome {
         use benilla_protocol::field as f;
         let (mut world, rx) = world();
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [(PRESS_SPELL, def)].into_iter().collect(),
         );
         world.insert_resource(spells);
-        world.init_resource::<crate::ui_socket::SpellEnchantConfirm>();
+        world.init_resource::<crate::windows::socket::SpellEnchantConfirm>();
         // Enchant 99 binds the item; the other ids the tests use name no row.
         world.insert_resource(crate::items::Enchants(
             benilla_formats::EnchantCatalog::from_rows(
@@ -10461,12 +10530,15 @@ mod tests {
         put(&mut world, 15, main);
         put(&mut world, 16, off);
         if let Some(played) = played {
-            world.insert_resource(crate::net::PlayedClock(Some((played, Instant::now()))));
+            world.insert_resource(benilla_session::net::PlayedClock(Some((
+                played,
+                Instant::now(),
+            ))));
         }
-        let me: &'static crate::net::ObjectStore = Box::leak(Box::new(crate::net::ObjectStore(
-            benilla_protocol::ObjectFields::from_pairs(&pairs),
-        )));
-        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+        let me: &'static benilla_session::net::ObjectStore = Box::leak(Box::new(
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs)),
+        ));
+        let mut displays = crate::units::entities::ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
         );
         displays.item_dbc = item_dbc;
@@ -10498,11 +10570,11 @@ mod tests {
                 }
             })
             .expect("the ladder runs as a one-shot system");
-        crate::ui_cast::PressEdges::run_tails(&mut world);
+        crate::windows::cast::PressEdges::run_tails(&mut world);
         let sent: Vec<ClientCommand> = rx.try_iter().collect();
-        let refusals = crate::ui_action::take_refusals(&mut world);
+        let refusals = crate::windows::action::take_refusals(&mut world);
         let parked = world
-            .resource::<crate::ui_socket::SpellEnchantConfirm>()
+            .resource::<crate::windows::socket::SpellEnchantConfirm>()
             .parked;
         PressOutcome {
             sent,
@@ -10891,7 +10963,7 @@ mod tests {
     struct Pressed {
         /// The refusals' reasons, as the wire numbers them on 12340.
         reasons: Vec<u8>,
-        lines: Vec<crate::ui_action::UiError>,
+        lines: Vec<benilla_ui::frames::action::errors::UiError>,
         sent: bool,
     }
 
@@ -10937,13 +11009,13 @@ mod tests {
             ]);
             pairs.extend(extra.iter().copied());
             let pairs: Vec<_> = pairs.into_iter().collect();
-            crate::net::ObjectStore(ObjectFields::from_pairs(&pairs))
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&pairs))
         };
         let (mut world, rx) = world();
         let me = world.spawn((SelfPlayer, store(0x19, mine))).id();
         let pet_entity = world.spawn(store(0x9, pet)).id();
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
-        let mut index = world.resource_mut::<crate::net::GuidIndex>();
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
+        let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
         index.0.insert(ME, me);
         index.0.insert(MY_PET, pet_entity);
         let mut spells = Spells::empty_for_tests();
@@ -10959,7 +11031,7 @@ mod tests {
         let caster = if as_pet { pet_entity } else { me };
         world
             .run_system_once(
-                move |mut ladder: CastLadder, stores: Query<&crate::net::ObjectStore>| {
+                move |mut ladder: CastLadder, stores: Query<&benilla_session::net::ObjectStore>| {
                     let guid = if as_pet { MY_PET } else { ME };
                     let ctx = cast_target::CastContext {
                         self_guid: Some(guid),
@@ -10978,15 +11050,15 @@ mod tests {
             )
             .expect("the ladder runs as a one-shot system");
         let lines = world
-            .resource::<crate::ui_cast::PressEdges>()
+            .resource::<crate::windows::cast::PressEdges>()
             .waiting()
             .iter()
             .filter_map(|e| match e {
-                crate::ui_cast::CastBarEdge::Line(line) => Some(line.clone()),
+                crate::windows::cast::CastBarEdge::Line(line) => Some(line.clone()),
                 _ => None,
             })
             .collect();
-        let reasons = crate::ui_action::take_refusals(&mut world)
+        let reasons = crate::windows::action::take_refusals(&mut world)
             .into_iter()
             .map(|f| f.reason)
             .collect();
@@ -11024,7 +11096,7 @@ mod tests {
 
     fn knows(ids: &'static [u32]) -> impl FnOnce(&mut World, Entity) {
         move |world, _| {
-            world.insert_resource(crate::ui_action::PlayerActions {
+            world.insert_resource(crate::windows::action::PlayerActions {
                 spells: ids.iter().copied().collect(),
                 ..Default::default()
             });
@@ -11036,7 +11108,7 @@ mod tests {
     #[test]
     fn a_learn_of_a_known_spell_is_refused_with_its_line_alone() {
         let already = Pressed {
-            lines: vec![crate::ui_action::UiError::s(
+            lines: vec![benilla_ui::frames::action::errors::UiError::s(
                 "ERR_SPELL_ALREADY_KNOWN_S",
                 "Taught",
             )],
@@ -11166,12 +11238,12 @@ mod tests {
                     trivial_high: 0,
                 };
                 let rows = has_row.then_some((TAUGHT, ability));
-                world.insert_resource(crate::ui_spellbook::SkillLines {
+                world.insert_resource(crate::windows::spellbook::SkillLines {
                     catalog: std::sync::Arc::new(
                         benilla_formats::SkillLineCatalog::from_abilities(rows),
                     ),
                 });
-                let mut bar = crate::ui_pet::PetBar::default();
+                let mut bar = crate::windows::pet::PetBar::default();
                 if known {
                     bar.spells.spells =
                         vec![benilla_protocol::messages::PetActionEntry { packed: TAUGHT }];
@@ -11184,7 +11256,7 @@ mod tests {
         assert_eq!(
             run(true, true),
             Pressed {
-                lines: vec![crate::ui_action::UiError::s(
+                lines: vec![benilla_ui::frames::action::errors::UiError::s(
                     "ERR_PET_SPELL_ALREADY_KNOWN_S",
                     "Teach",
                 )],
@@ -11223,7 +11295,7 @@ mod tests {
             move |world: &mut World, caster: Entity| {
                 world
                     .entity_mut(caster)
-                    .insert(crate::creature_anim::AnimDriver::sheathed_as(state));
+                    .insert(crate::units::creature_anim::AnimDriver::sheathed_as(state));
             }
         };
         for as_pet in [false, true] {
@@ -11276,7 +11348,7 @@ mod tests {
         };
         let at = |hour, minute| {
             move |world: &mut World, _: Entity| {
-                world.insert_resource(crate::minimap::ClientGameTime::at(
+                world.insert_resource(crate::windows::minimap::ClientGameTime::at(
                     benilla_ui::script::WowTime {
                         minute,
                         hour,
@@ -11324,7 +11396,7 @@ mod tests {
             world.insert_resource(Reputations(
                 Vec::new(),
                 Vec::new(),
-                crate::net::FactionSlots::ZERO,
+                benilla_session::net::FactionSlots::ZERO,
             ));
         };
         // Standing 0 is Neutral, rank 3.
@@ -11386,7 +11458,7 @@ mod tests {
         assert_eq!(
             press_leg(false, def, &flagged, &[], no_seat),
             Pressed {
-                lines: vec![crate::ui_pet::tame_failure_line(2)],
+                lines: vec![crate::windows::pet::tame_failure_line(2)],
                 ..refuses(0x1b)
             }
         );
@@ -11409,7 +11481,7 @@ mod tests {
         };
         let night = |world: &mut World, caster: Entity| {
             on_map(0)(world, caster);
-            world.insert_resource(crate::minimap::ClientGameTime::at(
+            world.insert_resource(crate::windows::minimap::ClientGameTime::at(
                 benilla_ui::script::WowTime::decode(0),
             ));
         };

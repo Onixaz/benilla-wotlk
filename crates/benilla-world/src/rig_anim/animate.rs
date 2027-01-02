@@ -460,6 +460,8 @@ pub struct PaneAnimate<'w, 's> {
     clock: Option<Res<'w, AnimClock>>,
     ticks: SystemChangeTick,
     players: Query<'w, 's, Sampled, Without<AnimParked>>,
+    /// A standing frame scene's rigs pose at the time it stood ([`super::SceneStopped`]).
+    stops: Query<'w, 's, &'static super::SceneStopped>,
     /// When each rig's skin was put on: one put on since the scene's animate has no rows yet.
     skins: Query<'w, 's, Ref<'static, RigSkin>>,
 }
@@ -473,6 +475,7 @@ impl PaneAnimate<'_, '_> {
             clock,
             ticks,
             players,
+            stops,
             skins,
         } = self;
         let now_ms = clock.as_ref().map_or(0, |c| c.now_ms);
@@ -524,7 +527,8 @@ impl PaneAnimate<'_, '_> {
                 }
                 if let Some((player, anims)) = players.get(holder).ok().filter(|(p, ..)| written(p))
                 {
-                    pose_one(&player, anims, now_ms, &mut rig);
+                    let at = stops.get(holder).map_or(now_ms, |s| s.since_ms());
+                    pose_one(&player, anims, at, &mut rig);
                 }
                 let held = parked || rig.unlinked;
                 // A rig whose bones and frame are those of the last animate that posed it holds
@@ -1435,6 +1439,61 @@ mod tests {
             ..default()
         };
         assert_eq!(got, want);
+    }
+
+    /// A pane's paint poses a standing frame scene's rig at the time the scene stood, as the
+    /// frame's scene time stands while it is hidden, and a portrait's is zero (`0x6196bb`).
+    #[test]
+    fn a_paint_poses_a_standing_scenes_rig_at_the_time_it_stood() {
+        let mut ramp = benilla_assets::PoseClip::default();
+        ramp.push(benilla_assets::PoseBone {
+            bone: 0,
+            translation: benilla_assets::PoseTrack::new(&[
+                (0.0, Vec3::ZERO),
+                (2.0, Vec3::new(20.0, 0.0, 0.0)),
+            ]),
+            rotation: benilla_assets::PoseTrack::default(),
+            scale: benilla_assets::PoseTrack::default(),
+        });
+        let mut clip = crate::rig_anim::scene_stop_test_clip(2.0);
+        clip.seq_index = 0;
+        let anims = ModelAnimations {
+            clips: vec![clip],
+            pose: std::sync::Arc::new(benilla_assets::PoseSource {
+                clips: vec![ramp],
+                bone_parents: vec![-1],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut player = AnimPlayer::default();
+        player.arm_bone(
+            0,
+            0,
+            &anims.clips[0],
+            crate::rig_anim::ArmParams::default(),
+            &AnimClock::at(10_000),
+        );
+        let mut app = app();
+        app.insert_resource(AnimClock::at(15_000));
+        let sk = skeleton(vec![joint(-1, Vec3::ZERO)]);
+        let body = app.world_mut().spawn((SceneMover, at(0.0, 0.0, 0.0))).id();
+        rig(&mut app, body, body, &sk, &[]);
+        app.world_mut().entity_mut(body).insert((
+            anims,
+            player,
+            crate::rig_anim::SceneStopped::at(std::time::Duration::from_millis(11_300)),
+        ));
+        super::super::animate_trees(app.world_mut(), &[body]);
+        let x = app.world().get::<RigPose>(body).unwrap().locals[0]
+            .translation
+            .x;
+        // Armed outside the walk, the sequence starts at 10,001 (`0x826bde`): 1,299 ms in by
+        // 11,300, where the scene stood.
+        assert!(
+            (x - 12.99).abs() < 1e-3,
+            "1.299 s in, not the world's 0.999 s: {x}"
+        );
     }
 
     /// A pane's paint under a still seat leaves a rig whose bones, frame and skin are those its

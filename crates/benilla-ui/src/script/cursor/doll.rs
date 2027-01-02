@@ -7,16 +7,22 @@ use mlua::{Lua, Value};
 use crate::script::binding_abi::flag;
 use crate::script::Model;
 
-use super::{clear_cursor, set_cursor, set_item_lock, CursorItem, CursorPayload, EQUIPMENT_BAG};
+use super::{
+    clear_cursor, set_cursor, set_item_lock, CursorAmmo, CursorItem, CursorPayload, EQUIPMENT_BAG,
+};
 
 /// `PickupInventoryItem(id)`, the doll slot's click, on the bag click's model: a fitting item
 /// moves in and the cursor clears, with no hop; a misfit on the doll's 23 slots auto-equips
 /// (`0x5e89f3`), one off a worn slot going back instead (`0x5e89e5`). No split count is read on
 /// this drop (`0x5e85d0`). Returns whether to repaint.
 pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, id: u32) -> bool {
+    // The ammo slot's own arm runs ahead of the targeting and repair legs (`0x5e8667`).
+    if id == 0 {
+        pickup_ammo_slot(model);
+        return true;
+    }
     // Head 1 to Tabard 19, the bag slots 20-23, the bank vault 40-67, the bank bag slots 68-74
-    // and the keyring 87-118; the bank ranges need a banker open (`0x5e8623`-`0x5e8640`). Ammo
-    // (0) is refused; its leg is not built.
+    // and the keyring 87-118; the bank ranges need a banker open (`0x5e8623`-`0x5e8640`).
     let bank_slots = (40..=67).contains(&id) || super::bag_verbs::BANK_BAG_INV_SLOTS.contains(&id);
     if !(1..=23).contains(&id) && !bank_slots && !(87..=118).contains(&id) {
         return false;
@@ -24,12 +30,12 @@ pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, i
     if bank_slots && crate::script::read_live(|l| l.banker()) == Some(None) {
         return false;
     }
-    // Only a held item or vendor row takes the click first. Past them an empty slot or a locked
-    // item does nothing, an item-targeting spell binds the item, so a worn weapon can be poisoned,
-    // and repair mode repairs a worn item, any other payload staying held.
+    // Only a held item, vendor row or ammo takes the click first. Past them an empty slot or a
+    // locked item does nothing, an item-targeting spell binds the item, so a worn weapon can be
+    // poisoned, and repair mode repairs a worn item, any other payload staying held.
     let placing = matches!(
         model.cursor,
-        Some(CursorPayload::Item(_) | CursorPayload::Merchant(_))
+        Some(CursorPayload::Item(_) | CursorPayload::Merchant(_) | CursorPayload::Ammo(_))
     );
     let picking = crate::script::spellbook::targeting().wants_item;
     if !placing && (picking || crate::script::merchant::repair_mode(model)) {
@@ -137,9 +143,62 @@ pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, i
             | CursorPayload::Money(_)
             // Modes 11 and 12, from the guild bank, stay held for its own buttons.
             | CursorPayload::GuildBankItem(_)
-            | CursorPayload::GuildBankMoney(_),
+            | CursorPayload::GuildBankMoney(_)
+            // Mode 9, ammo, goes on no other slot (`0x5e89ff`).
+            | CursorPayload::Ammo(_),
         ) => false,
     }
+}
+
+/// `PickupInventoryItem(0)`, the ammo slot's click (`0x5e8667`-`0x5e87ce`).
+fn pickup_ammo_slot(model: &mut crate::script::ModelGuard<'_>) {
+    match model.cursor.clone() {
+        // A held item of class 6 loads by its entry (`0x5e869f`-`0x5e86cb`), any other auto-equips (`0x5e86d1`); the cursor then clears (`0x5e86da`, `0x5e8733`).
+        Some(CursorPayload::Item(held)) => {
+            if crate::script::item_stats::item_record(model, held.item_id)
+                .is_some_and(|t| t.class == 6)
+            {
+                set_ammo(model, held.item_id);
+            } else {
+                auto_equip_cursor_item(model);
+            }
+            clear_cursor(model);
+        }
+        // Ammo taken off the slot goes back (`0x5e86ee`-`0x5e8733`).
+        Some(CursorPayload::Ammo(held)) => {
+            set_ammo(model, held.item_id);
+            clear_cursor(model);
+        }
+        // Anything else: loaded ammo still carried is taken off, otherwise the cursor only clears (`0x5e8742`-`0x5e8768`).
+        _ => {
+            let Some(loaded) = model
+                .inv_slot("player", 0)
+                .filter(|s| s.item_id != 0 && s.count > 0)
+            else {
+                clear_cursor(model);
+                return;
+            };
+            // With no item record (no link) the cursor is left as it was; the slot empties either way (`0x5e878f`).
+            if loaded.link.is_some() {
+                set_cursor(
+                    model,
+                    CursorPayload::Ammo(CursorAmmo {
+                        item_id: loaded.item_id,
+                        texture: loaded.icon,
+                        link: loaded.link,
+                    }),
+                );
+            }
+            set_ammo(model, 0);
+        }
+    }
+}
+
+/// `CMSG_SET_AMMO` inside the call, `entry` 0 to empty the slot.
+fn set_ammo(model: &mut crate::script::ModelGuard<'_>, entry: u32) {
+    model.call(crate::script::ScriptCall::Bag(
+        crate::script::BagRequest::SetAmmo { entry },
+    ));
 }
 
 /// `EquipCursorItem(slot)` past its argument gate (`0x51a3d0`), `id` the 1-based slot: no held item does nothing; the slot's own item clears the cursor (`0x51a505`); an item the slot takes swaps into it, the slot's item locking after the swap whatever it holds (`0x51a4ce`, `0x51a4db`); a misfit off a worn slot clears; anything else auto-equips with the bind question off (`0x51a51a`).
@@ -170,14 +229,16 @@ pub(super) fn equip_cursor_item(model: &mut crate::script::ModelGuard<'_>, id: i
 pub(super) fn cursor_can_go_in_slot(model: &Model, id: u32) -> bool {
     match &model.cursor {
         Some(CursorPayload::Item(item)) => super::bag_verbs::fits_slot(model, item, id),
+        // Ammo off its slot fits that slot alone (`0x5ea8e4`-`0x5ea8f0`).
+        Some(CursorPayload::Ammo(_)) => id == 0,
         _ => false,
     }
 }
 
 /// `AutoEquipCursorItem()`, a click or drop on the doll's model (`PaperDollFrame.lua:31-35`): a
 /// stack from a bag or vault becomes `CMSG_AUTOEQUIP_ITEM` (`0x6dfc40`, `0x6dfe89`); an item off
-/// the doll's 23 slots goes back with nothing sent (`0x6dfcf3`); no split count is read. Returns
-/// whether to repaint.
+/// the doll's 23 slots goes back with nothing sent (`0x6dfcf3`); no split count is read; ammo off its
+/// slot loads again. Returns whether to repaint.
 pub(crate) fn auto_equip_cursor_item(model: &mut crate::script::ModelGuard<'_>) -> bool {
     auto_equip_held(model, false)
 }
@@ -185,6 +246,12 @@ pub(crate) fn auto_equip_cursor_item(model: &mut crate::script::ModelGuard<'_>) 
 /// [`auto_equip_cursor_item`], `suppress` skipping the record's bind arm (`0x6dfd7c`).
 fn auto_equip_held(model: &mut crate::script::ModelGuard<'_>, suppress: bool) -> bool {
     match model.cursor.clone() {
+        // Ammo off its slot loads again by its entry (`0x6dfc5e`-`0x6dfcaf`).
+        Some(CursorPayload::Ammo(held)) => {
+            set_ammo(model, held.item_id);
+            clear_cursor(model);
+            true
+        }
         // An item off the doll's 23 worn/bag slots goes back (`0x6dfcf3`); the vault and keyring
         // slots (40-67, 87-118) take the auto-equip arm below.
         Some(CursorPayload::Item(item))
@@ -373,12 +440,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::script::cursor::{
-        CursorAction, CursorItem, CursorPayload, CursorSpell, EQUIPMENT_BAG,
+        CursorAction, CursorAmmo, CursorItem, CursorMoney, CursorPayload, CursorSpell,
+        EQUIPMENT_BAG,
     };
     use crate::script::live::TestTargeting;
     use crate::script::{
-        ContainerMove, ContainerSlot, ContainerState, EquipBypass, EquipFacts, InvSlotView,
-        PlayerReqState, UiScript,
+        BagRequest, ContainerMove, ContainerSlot, ContainerState, EquipBypass, EquipFacts,
+        InvSlotView, ItemTemplateView, PlayerReqState, ScriptCall, SoundRequest, UiScript,
     };
 
     /// Head (1), a ring in finger slot 11 that also fits 12, and Tabard (19).
@@ -697,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn pickup_inventory_item_refuses_ammo_but_takes_a_bag_slot() {
+    fn pickup_inventory_item_takes_a_bag_slot() {
         let mut s = UiScript::new().unwrap();
         let mut slots = doll_slots();
         slots[0] = Some(InvSlotView {
@@ -730,8 +798,7 @@ mod tests {
         });
         s.set_inventory_slots(slots);
 
-        // Ammo (0) is refused; Bag0Slot (20) picks up the equipped bag.
-        assert!(!s.eval::<bool>("return PickupInventoryItem(0)").unwrap());
+        // Bag0Slot (20) picks up the equipped bag.
         assert!(s.eval::<bool>("return PickupInventoryItem(20)").unwrap());
         let held = s.cursor_item().expect("bag picked up from the bar");
         assert_eq!(
@@ -1371,5 +1438,189 @@ mod tests {
             .eval::<bool>("return ASKED[1] == 0 and ASKED[2] == 1 and ASKED[3] == nil")
             .unwrap());
         assert!(s.cursor_item().is_some() && s.waiting_autoequips().is_empty());
+    }
+
+    const ARROW: u32 = 2512;
+    const ARROW_LINK: &str = "|cffffffff|Hitem:2512:0:0:0|h[Rough Arrow]|h|r";
+
+    /// The doll with arrows loaded, `carried` of them in the bags.
+    fn ammo_loaded(carried: u32, link: Option<&str>) -> UiScript {
+        let mut s = UiScript::new().unwrap();
+        let mut slots = doll_slots();
+        slots[0] = Some(InvSlotView {
+            item_id: ARROW,
+            count: carried,
+            icon: Some("Interface\\Icons\\INV_Ammo_Arrow_02".into()),
+            link: link.map(String::from),
+            ..slots[1].clone().expect("the helm")
+        });
+        s.set_inventory_slots(slots);
+        s
+    }
+
+    /// The `CMSG_SET_AMMO` entries sent since the last take.
+    fn ammo_sends(s: &mut UiScript) -> Vec<u32> {
+        s.take_calls_where(|c| match c {
+            ScriptCall::Bag(BagRequest::SetAmmo { entry }) => Some(*entry),
+            _ => None,
+        })
+    }
+
+    fn held_ammo() -> CursorPayload {
+        CursorPayload::Ammo(CursorAmmo {
+            item_id: ARROW,
+            texture: Some("Interface\\Icons\\INV_Ammo_Arrow_02".into()),
+            link: Some(ARROW_LINK.into()),
+        })
+    }
+
+    fn template(class: u32) -> ItemTemplateView {
+        ItemTemplateView {
+            class,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn arrows_dropped_on_the_ammo_slot_load_by_entry() {
+        let mut s = ammo_loaded(0, None);
+        s.set_item_template(ARROW, template(6));
+        let mut bag = one_fitting_bag_item();
+        bag.slots.get_mut(&1).expect("slot 1").item_id = ARROW;
+        s.set_container(0, Some(bag));
+        s.run("PickupContainerItem(0, 1)").unwrap();
+
+        s.run("PickupInventoryItem(0)").unwrap();
+        assert_eq!(ammo_sends(&mut s), vec![ARROW]);
+        assert!(s.cursor_payload().is_none());
+        assert!(s.waiting_autoequips().is_empty() && s.waiting_moves().is_empty());
+        assert!(!s.model_ref().item_locks.contains(&(0, 1)), "unlocked");
+    }
+
+    #[test]
+    fn another_item_dropped_on_the_ammo_slot_auto_equips() {
+        let mut s = ammo_loaded(5, Some(ARROW_LINK));
+        s.set_item_template(1, template(4));
+        s.set_container(0, Some(one_fitting_bag_item()));
+        s.run("PickupContainerItem(0, 1)").unwrap();
+
+        s.run("PickupInventoryItem(0)").unwrap();
+        assert_eq!(s.waiting_autoequips(), vec![(0, 1)]);
+        assert!(s.cursor_payload().is_none());
+    }
+
+    #[test]
+    fn a_click_takes_carried_ammo_off_the_slot() {
+        let mut s = ammo_loaded(200, Some(ARROW_LINK));
+        s.take_sounds();
+
+        s.run("PickupInventoryItem(0)").unwrap();
+        assert_eq!(ammo_sends(&mut s), vec![0]);
+        assert_eq!(s.cursor_payload(), Some(held_ammo()));
+        assert_eq!(s.take_sounds(), [SoundRequest::ItemPickup(ARROW)]);
+        assert!(s
+            .eval::<bool>(
+                "local kind, id, link = GetCursorInfo() \
+                 return kind == 'item' and id == 2512 and link:find('Rough Arrow') ~= nil"
+            )
+            .unwrap());
+        assert!(s.eval::<bool>("return CursorHasItem() == 1").unwrap());
+        assert!(s.eval::<bool>("return CursorCanGoInSlot(0)").unwrap());
+        assert!(!s.eval::<bool>("return CursorCanGoInSlot(1)").unwrap());
+        assert!(!s.eval::<bool>("return IsInventoryItemLocked(0)").unwrap());
+    }
+
+    #[test]
+    fn a_click_with_none_carried_only_clears() {
+        let mut s = ammo_loaded(0, Some(ARROW_LINK));
+        s.set_cursor_for_test(CursorPayload::Money(CursorMoney { copper: 5 }));
+
+        s.run("PickupInventoryItem(0)").unwrap();
+        assert!(ammo_sends(&mut s).is_empty());
+        assert!(s.cursor_payload().is_none());
+    }
+
+    #[test]
+    fn a_click_with_no_item_record_empties_the_slot_and_sets_no_cursor() {
+        let mut s = ammo_loaded(200, None);
+        let coins = CursorPayload::Money(CursorMoney { copper: 5 });
+        s.set_cursor_for_test(coins.clone());
+
+        s.run("PickupInventoryItem(0)").unwrap();
+        assert_eq!(ammo_sends(&mut s), vec![0]);
+        assert_eq!(s.cursor_payload(), Some(coins));
+    }
+
+    /// A payload with no item guid gives way to the loaded ammo, repair mode or not.
+    #[test]
+    fn another_cursor_is_replaced_by_the_ammo() {
+        let mut s = ammo_loaded(200, Some(ARROW_LINK));
+        s.set_cursor_for_test(CursorPayload::Money(CursorMoney { copper: 5 }));
+
+        s.run("ShowRepairCursor() PickupInventoryItem(0)").unwrap();
+        assert_eq!(ammo_sends(&mut s), vec![0]);
+        assert_eq!(s.cursor_payload(), Some(held_ammo()));
+    }
+
+    #[test]
+    fn held_ammo_dropped_back_on_the_slot_loads_again() {
+        let mut s = ammo_loaded(200, Some(ARROW_LINK));
+        s.set_cursor_for_test(held_ammo());
+        s.take_sounds();
+
+        s.run("PickupInventoryItem(0)").unwrap();
+        assert_eq!(ammo_sends(&mut s), vec![ARROW]);
+        assert!(s.cursor_payload().is_none());
+        assert_eq!(
+            s.take_sounds(),
+            [
+                SoundRequest::ItemPutDown(ARROW),
+                SoundRequest::KitName("INTERFACESOUND_CURSORDROPOBJECT".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn auto_equip_loads_held_ammo() {
+        let mut s = ammo_loaded(200, Some(ARROW_LINK));
+        s.set_cursor_for_test(held_ammo());
+
+        s.run("AutoEquipCursorItem()").unwrap();
+        assert_eq!(ammo_sends(&mut s), vec![ARROW]);
+        assert!(s.cursor_payload().is_none());
+        assert!(s.waiting_autoequips().is_empty());
+    }
+
+    /// Held ammo goes on no other doll slot and no bar slot, and a bag slot only drops it.
+    #[test]
+    fn held_ammo_has_no_other_home() {
+        let mut s = ammo_loaded(200, Some(ARROW_LINK));
+        s.set_container(0, Some(one_fitting_bag_item()));
+        s.set_cursor_for_test(held_ammo());
+
+        s.run(
+            "ShowRepairCursor() PickupInventoryItem(1) HideRepairCursor() PickupInventoryItem(2)",
+        )
+        .unwrap();
+        s.run("PlaceAction(1) PickupAction(2) DeleteCursorItem() EquipCursorItem(1)")
+            .unwrap();
+        assert_eq!(s.cursor_payload(), Some(held_ammo()));
+        assert!(s.waiting_repairs().is_empty() && s.waiting_worn_repairs().is_empty());
+        assert!(!s.eval::<bool>("return HasAction(1)").unwrap());
+
+        s.run("PickupContainerItem(0, 1)").unwrap();
+        assert!(s.cursor_payload().is_none());
+        assert!(ammo_sends(&mut s).is_empty() && s.waiting_moves().is_empty());
+    }
+
+    /// The ammo is a virtual item, which an object's or the sky's left click clears (`0x527873`).
+    #[test]
+    fn a_world_click_drops_held_ammo() {
+        let mut s = ammo_loaded(200, Some(ARROW_LINK));
+        s.set_cursor_for_test(held_ammo());
+
+        s.clear_virtual_item_cursor();
+        assert!(s.cursor_payload().is_none());
+        assert!(ammo_sends(&mut s).is_empty());
     }
 }
