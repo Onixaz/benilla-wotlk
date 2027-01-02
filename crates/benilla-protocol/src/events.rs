@@ -627,6 +627,8 @@ pub enum SessionEvent {
         type_id: u32,
         display_id: u32,
         name: String,
+        /// The object's cursor name (`IconName`, `0x70ce31`); empty for none.
+        cursor_name: String,
         /// Open-lock cast bar text (`+0xc`, `0x70ba70`).
         open_text: String,
         /// Close-lock cast bar text (`+0x10`, `0x70ba90`).

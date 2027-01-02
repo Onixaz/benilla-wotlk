@@ -547,22 +547,9 @@ impl super::UiScript {
         self.model_ref().quest_log_point_quest
     }
 
-    /// The selected quest's id, 0 for none: the reference's selection (`0x5dffa0`), which the app
-    /// re-finds across a rebuild.
-    pub fn quest_log_selected_id(&self) -> u32 {
-        selected_id(&self.model_ref())
-    }
-
     /// The live `questLogCollapseFilter`: bit `i` set shows sort type `i`'s quests (`0x5e08f0`).
     pub fn quest_log_collapse_filter(&self) -> i32 {
         collapse_filter(&self.model_ref())
-    }
-
-    /// Store the collapse filter the rebuild carried (`0x5e6c0e`), in the CVar and the model.
-    pub fn set_quest_log_collapse_filter(&mut self, filter: i32) {
-        if self.quest_log_collapse_filter() != filter {
-            set_collapse_filter(&mut self.model_mut(), filter);
-        }
     }
 
     /// The `AbandonQuest()` calls made with no host lent, as quest ids.
@@ -590,11 +577,6 @@ impl super::UiScript {
             matches!(c, super::ScriptCall::Quest(QuestRequest::ConfirmAccept)).then_some(())
         })
         .len() as u32
-    }
-
-    /// Set the selection, re-pointed by the app at the same quest when a rebuild shifts the rows.
-    pub fn set_quest_log_selection(&mut self, i: u32) {
-        set_field!(self, quest_log_selection, i);
     }
 }
 
@@ -826,7 +808,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
             let row = match n {
-                Some(n) => quest_row(lua, &model, n as i64),
+                // Chopped to a qword, its low dword the row (`0x5e41fc`): 2^32 + 1 is row 1.
+                Some(n) => quest_row(lua, &model, i64::from(super::binding_abi::chop(n))),
                 None => quest_row(lua, &model, i64::from(model.quest_log_selection)),
             };
             Ok(row.as_ref().map_or(0, leader_board_count))
@@ -1347,8 +1330,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // ── The party share ──────────────────────────────────────────────────────
     /// The row the share verbs read: the 1-based `index` given, else the selection (`0x5df520`,
     /// `0x5e4ed0`); the tracker passes its own quest's row (`WatchFrame.lua:1010`, `:1089`).
+    /// A bare `lua_tonumber` chopped to a qword, its low dword the row (`0x5df547`, `0x5e4ef8`):
+    /// 2^32 is 0, the selection, and 2^32 + 1 row 1.
     fn share_row(lua: &Lua, model: &Model, index: Option<Value>) -> Option<QuestLogEntryView> {
-        let index = super::binding_abi::coerced_number(lua, index) as i64;
+        let index = i64::from(super::binding_abi::chop(
+            super::binding_abi::coerced_number(lua, index),
+        ));
         let row = if index != 0 {
             index
         } else {

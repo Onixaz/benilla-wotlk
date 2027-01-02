@@ -9,9 +9,9 @@
 //!
 //! Left-clicking a unit ([`crate::target::select_on_click`], before the target is set) plays the
 //! cycling welcome ([`NpcGreetingRequest`]). A counter per NPC ([`GreetSeq`], reset when the
-//! greeted NPC changes) steps ([`greet_line`]): five hello takes, then the pissed kit's takes in
-//! order, then a wrap. An NPC that sleeps or stands hostile to us stays silent
-//! ([`select_silenced`]).
+//! greeted NPC changes, or a window hello or goodbye made it forget the NPC) steps
+//! ([`greet_line`]): five hello takes, then the pissed kit's takes in order, then a wrap. An NPC
+//! that sleeps or stands hostile to us stays silent ([`select_silenced`]).
 //!
 //! ## The window hello and goodbye (right-click)
 //!
@@ -22,20 +22,18 @@
 //! another target plays the new hello with no goodbye for the old one. Every NPC window opener sets
 //! the target, the taxi map's `SMSG_SHOWTAXINODES` open (`0x5932e0`) among them, and the NPC sound
 //! itself stays silent while the player is dead or a ghost or the NPC reads dead
-//! ([`npc_sound_silenced`]). The set and the clear hand their line here as an
-//! [`InteractCue::Sound`].
+//! ([`npc_sound_silenced`]). The line plays inside the set or the clear ([`play_window_greeting`]).
 
 use bevy::prelude::*;
 
 use benilla_formats::{NpcGreetingCatalog, Reaction};
 use benilla_protocol::EntityKind;
 
-use crate::net::{ActiveMover, Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use crate::target::{reaction_from_player, ring_reaction, ReactionInputs};
-use crate::ui_session::InteractCue;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::field::UNIT_DYNFLAG_DEAD;
 use benilla_protocol::ObjectFields;
+use benilla_session::net::{ActiveMover, Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::schedule::WorldStage;
 use benilla_world::view::WorldCamera;
@@ -46,17 +44,20 @@ use super::{SoundConfig, SoundOutput};
 /// Hello takes before the select greeter steps into the pissed kit.
 const HELLO_TAKES: usize = 5;
 
-/// Plays an NPC's select greeting, sent by [`crate::target::select_on_click`].
+/// What the select greeter takes, in the order it happened.
 #[derive(Message, Clone, Copy)]
-pub(crate) struct NpcGreetingRequest {
-    pub(crate) npc: Entity,
+pub(crate) enum NpcGreetingRequest {
+    /// Play the NPC's select greeting, sent by [`crate::target::select_on_click`].
+    Select(Entity),
+    /// Forget the counted NPC, whichever it is: a window hello or goodbye does (`0x72087e`).
+    Forget,
 }
 
 /// The display→greeting catalog (`CreatureDisplayInfo.NPCSoundID` → `NPCSounds`).
 #[derive(Resource)]
 struct NpcGreetings(NpcGreetingCatalog);
 
-/// The select greeting's counter, keyed by the tracked NPC and reset when it changes; it advances
+/// The select greeting's counter, keyed by the tracked NPC and reset when it is another; it advances
 /// only on a play that started.
 #[derive(Default)]
 struct GreetSeq {
@@ -209,11 +210,15 @@ fn play_select_greetings(
     };
     let listener = cam.single().map(|t| t.translation).unwrap_or(Vec3::ZERO);
 
-    for req in reqs.read() {
-        let Some((row, pos)) = resolve(req.npc, &units, &greetings) else {
+    for &req in reqs.read() {
+        let NpcGreetingRequest::Select(unit) = req else {
+            seq.tracked = None;
             continue;
         };
-        let npc = units.get(req.npc).ok().and_then(|(_, _, s)| s);
+        let Some((row, pos)) = resolve(unit, &units, &greetings) else {
+            continue;
+        };
+        let npc = units.get(unit).ok().and_then(|(_, _, s)| s);
         let rungs = mover.single().ok().map(|mover| {
             let factions = reactions.factions.as_deref();
             let (reputations, party) = (&*reactions.reputations, reactions.party());
@@ -227,15 +232,15 @@ fn play_select_greetings(
             continue;
         }
         // A different NPC resets the sequence counter.
-        if seq.tracked != Some(req.npc) {
+        if seq.tracked != Some(unit) {
             *seq = GreetSeq {
-                tracked: Some(req.npc),
+                tracked: Some(unit),
                 seq: 0,
             };
         }
         // The latch gate precedes the counter: a re-click while the line sounds neither plays nor
         // advances.
-        if kit::source_playing(&out, req.npc) {
+        if kit::source_playing(&out, unit) {
             continue;
         }
         let (line, next) = greet_line(seq.seq, kits.variations(row.pissed));
@@ -249,9 +254,9 @@ fn play_select_greetings(
         // Commit the counter only if the play started; the channel was idle, so a live one now
         // means it did.
         play_line(
-            req.npc, kit_id, variant, pos, listener, &mut kits, &assets, &mut out, &config,
+            unit, kit_id, variant, pos, listener, &mut kits, &assets, &mut out, &config,
         );
-        if kit::source_playing(&out, req.npc) {
+        if kit::source_playing(&out, unit) {
             seq.seq = next;
         }
     }
@@ -267,49 +272,65 @@ fn npc_sound_silenced(player: Option<&ObjectFields>, npc: Option<&ObjectFields>)
         })
 }
 
-/// The window hello and goodbye, as the interact target's set and clear call them (`0x51fda4`, `0x518da5`).
+/// The window hello or goodbye of the NPC at `guid`, inside the interact target's set or clear
+/// (`0x51fda4`, `0x518da5`).
+pub(crate) fn play_window_greeting(world: &mut World, guid: u64, hello: bool) {
+    #[cfg(test)]
+    super::ui::played::note(format!(
+        "npc {} {guid:#x}",
+        if hello { "hello" } else { "goodbye" }
+    ));
+    // Without client data there is no row to play.
+    if !world.contains_resource::<NpcGreetings>() {
+        return;
+    }
+    crate::ui_host::script_calls::step_ran(
+        world.run_system_cached_with(window_greeting_step, (guid, hello)),
+    );
+}
+
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
-fn play_window_greetings(
-    mut cues: MessageReader<InteractCue>,
+fn window_greeting_step(
+    In((guid, hello)): In<(u64, bool)>,
     index: Res<GuidIndex>,
     units: GreetedUnits,
-    greetings: Option<Res<NpcGreetings>>,
+    greetings: Res<NpcGreetings>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
-    mut out: NonSendMut<SoundOutput>,
+    out: Option<NonSendMut<SoundOutput>>,
     config: Res<SoundConfig>,
     cam: Query<&Transform, (With<WorldCamera>, Without<NetEntity>)>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
+    mut select: MessageWriter<NpcGreetingRequest>,
 ) {
-    let lines: Vec<(u64, bool)> = cues
-        .read()
-        .filter_map(|c| match *c {
-            InteractCue::Sound { guid, hello } => Some((guid, hello)),
-            _ => None,
-        })
-        .collect();
-    let (Some(greetings), Some(mut kits), Some(assets)) = (greetings, kits, assets) else {
+    // A despawned NPC resolves nothing: the reference's sound needs the held unit (`0x518d8b`).
+    let Some(&npc) = index.0.get(&guid) else {
         return;
     };
-    let listener = cam.single().map(|t| t.translation).unwrap_or(Vec3::ZERO);
-    for (guid, hello) in lines {
-        // A despawned NPC resolves nothing: the reference's sound needs the held unit (`0x518d8b`).
-        let Some(&npc) = index.0.get(&guid) else {
-            continue;
-        };
-        let Some((row, pos)) = resolve(npc, &units, &greetings) else {
-            continue;
-        };
-        let npc_fields = units.get(npc).ok().and_then(|(_, _, s)| s).map(|s| &s.0);
-        if npc_sound_silenced(self_q.single().ok().map(|s| &s.0), npc_fields) {
-            continue;
-        }
-        let kit_id = if hello { row.hello } else { row.goodbye };
-        // Both window lines free-pick their take (`variation = -1`).
-        play_line(
-            npc, kit_id, None, pos, listener, &mut kits, &assets, &mut out, &config,
-        );
+    // `0x720860` makes the select greeter forget its NPC (`0x72087e`) for any held non-player
+    // unit, ahead of every gate that silences the line.
+    if units
+        .get(npc)
+        .is_ok_and(|(net, ..)| matches!(net.kind, EntityKind::Unit))
+    {
+        select.write(NpcGreetingRequest::Forget);
     }
+    let (Some(mut kits), Some(assets), Some(mut out)) = (kits, assets, out) else {
+        return;
+    };
+    let Some((row, pos)) = resolve(npc, &units, &greetings) else {
+        return;
+    };
+    let npc_fields = units.get(npc).ok().and_then(|(_, _, s)| s).map(|s| &s.0);
+    if npc_sound_silenced(self_q.single().ok().map(|s| &s.0), npc_fields) {
+        return;
+    }
+    let kit_id = if hello { row.hello } else { row.goodbye };
+    let listener = cam.single().map(|t| t.translation).unwrap_or(Vec3::ZERO);
+    // Both window lines free-pick their take (`variation = -1`).
+    play_line(
+        npc, kit_id, None, pos, listener, &mut kits, &assets, &mut out, &config,
+    );
 }
 
 /// A disabled object's area loop fades (`0x704980`); a freed unit's body loop and greeting end (`0x734bbf`) and its other handles go.
@@ -334,11 +355,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(Startup, load_npc_greetings.after(AssetSet::Open))
         .add_systems(
             PostUpdate,
-            (
-                play_select_greetings,
-                play_window_greetings,
-                stop_on_despawn,
-            )
+            (play_select_greetings, stop_on_despawn)
                 .in_set(super::SoundPlays)
                 .in_set(WorldStage::Present),
         );
@@ -347,6 +364,141 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HELLO: u32 = 1;
+    const GOODBYE: u32 = 2;
+    const PISSED: u32 = 3;
+    /// Two NPCs with a sound row, one without, and a player.
+    const VENDOR: u64 = 0xF130_0000_0100_0001;
+    const GUARD: u64 = 0xF130_0000_0100_0002;
+    const MUTE: u64 = 0xF130_0000_0100_0003;
+    const OTHER_PLAYER: u64 = 7;
+
+    /// The greeter over a friendly vendor, ourselves and the window's other units.
+    struct Greeter {
+        rig: super::super::test_rig::Rig,
+        vendor: Entity,
+    }
+
+    impl Greeter {
+        fn new() -> Self {
+            use super::super::test_rig::{kit, Rig};
+            let mut rig = Rig::in_client([HELLO, GOODBYE, PISSED].map(|id| kit(id, 50.0)), []);
+            let row = benilla_formats::NpcGreeting {
+                hello: HELLO,
+                goodbye: GOODBYE,
+                pissed: PISSED,
+            };
+            rig.world
+                .insert_resource(NpcGreetings(NpcGreetingCatalog::from_rows([(1, row)])));
+            let me = rig.object(1, EntityKind::Player, None);
+            rig.world.entity_mut(me).insert((SelfPlayer, ActiveMover));
+            let vendor = rig.object(VENDOR, EntityKind::Unit, Some(1));
+            rig.object(GUARD, EntityKind::Unit, Some(1));
+            rig.object(MUTE, EntityKind::Unit, Some(2));
+            rig.object(OTHER_PLAYER, EntityKind::Player, Some(1));
+            Self { rig, vendor }
+        }
+
+        fn click(&mut self) {
+            let select = NpcGreetingRequest::Select(self.vendor);
+            self.rig.world.write_message(select);
+        }
+
+        /// The frame's greeter, and the kits sounding after it; then those lines run out.
+        fn frame(&mut self) -> Vec<u32> {
+            self.rig
+                .world
+                .run_system_cached(play_select_greetings)
+                .unwrap();
+            let kits = self.rig.out().channels.iter().map(|c| c.kit).collect();
+            self.rig.frame(2.0);
+            self.rig.frame(2.0);
+            assert!(self.rig.out().channels.is_empty(), "the lines ended");
+            kits
+        }
+
+        /// `n` clicks on the vendor, a frame each, and the lines they played.
+        fn clicks(&mut self, n: usize) -> Vec<u32> {
+            (0..n)
+                .flat_map(|_| {
+                    self.click();
+                    self.frame()
+                })
+                .collect()
+        }
+
+        fn window(&mut self, guid: u64, hello: bool) {
+            play_window_greeting(&mut self.rig.world, guid, hello);
+        }
+
+        /// The counter was at 0: five hellos, then the pissed line.
+        #[track_caller]
+        fn assert_counts_from_zero(&mut self) {
+            assert_eq!(self.clicks(6), [HELLO, HELLO, HELLO, HELLO, HELLO, PISSED]);
+        }
+    }
+
+    /// `0x72087e`: the window hello and goodbye clear the kept NPC, whichever it is.
+    #[test]
+    fn a_window_hello_or_goodbye_restarts_the_select_count() {
+        for (guid, hello, line) in [
+            (VENDOR, true, HELLO),
+            (VENDOR, false, GOODBYE),
+            (GUARD, true, HELLO),
+        ] {
+            let mut greeter = Greeter::new();
+            assert_eq!(greeter.clicks(5), [HELLO; 5]);
+            greeter.window(guid, hello);
+            assert_eq!(greeter.frame(), [line]);
+            greeter.assert_counts_from_zero();
+        }
+    }
+
+    /// The clear (`0x72087e`) is ahead of the latch, health and sound-row gates.
+    #[test]
+    fn a_window_that_plays_no_line_restarts_the_select_count() {
+        // The select line is still sounding.
+        let mut greeter = Greeter::new();
+        assert_eq!(greeter.clicks(4), [HELLO; 4]);
+        greeter.click();
+        greeter
+            .rig
+            .world
+            .run_system_cached(play_select_greetings)
+            .unwrap();
+        greeter.window(VENDOR, true);
+        assert_eq!(greeter.frame(), [HELLO], "the latch refuses a second line");
+        greeter.assert_counts_from_zero();
+
+        // No sound row.
+        let mut greeter = Greeter::new();
+        assert_eq!(greeter.clicks(5), [HELLO; 5]);
+        greeter.window(MUTE, true);
+        assert_eq!(greeter.frame(), [0u32; 0]);
+        greeter.assert_counts_from_zero();
+    }
+
+    /// A click and the window it meets in one frame keep their order.
+    #[test]
+    fn a_click_and_a_window_in_one_frame_keep_their_order() {
+        let mut greeter = Greeter::new();
+        assert_eq!(greeter.clicks(5), [HELLO; 5]);
+        greeter.click();
+        greeter.window(VENDOR, true);
+        assert_eq!(greeter.frame(), [HELLO]);
+        greeter.assert_counts_from_zero();
+    }
+
+    /// `0x720860` leaves a player before the clear.
+    #[test]
+    fn a_player_unit_keeps_the_select_count() {
+        let mut greeter = Greeter::new();
+        assert_eq!(greeter.clicks(5), [HELLO; 5]);
+        greeter.window(OTHER_PLAYER, true);
+        greeter.frame();
+        assert_eq!(greeter.clicks(1), [PISSED]);
+    }
 
     #[test]
     fn select_sequence_cycles_5_hello_then_pissed_then_wraps() {
@@ -480,7 +632,7 @@ mod tests {
     #[test]
     fn a_gone_areas_loop_fades_from_the_packet() {
         use super::super::test_rig::{kit as row, Rig};
-        use crate::creature_anim::LoopHold;
+        use crate::units::creature_anim::LoopHold;
         use benilla_protocol::SessionEvent;
         for packet in [
             SessionEvent::ObjectDestroyed(9),

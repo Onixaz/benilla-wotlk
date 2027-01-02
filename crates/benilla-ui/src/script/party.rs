@@ -247,17 +247,29 @@ impl PartyState {
     }
 }
 
-/// `SetLootMethod`'s master looter argument (`0x52dd41`-`0x52dda2`), for the resolver's group-only
-/// walk (`0x520190`, typemask `0x10`, filter mode 5 in a party, 6 in a raid).
+/// A group verb's player argument, for the resolver (`0x520190`, typemask `0x10`, filter mode 5
+/// in a party, 6 in a raid).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LootMaster {
-    /// Argument 2, never empty, which the miss line names (`0x52ddd5`).
+pub struct GroupQuery {
+    /// The token or name as passed, which a miss line names (`0x52ddd5`).
     pub name: String,
-    /// Argument 3, the resolver's exact-only flag (`0x815500`, default 0: `0x52dd87`, `0x52dd94`).
+    /// The resolver's exact-only flag (`0x815500`, default 0): the whole name, not its start.
     pub exact: bool,
     /// The token half's guid (`0x60abf0`), `None` when the name goes to the scan: a token that
     /// fails or names nobody.
     pub token: Option<u64>,
+}
+
+/// `name` past the resolver's token half: an empty one is the target there (`0x60b029`) and names
+/// nobody to the scan.
+pub(super) fn group_query(model: &super::Model, name: String, exact: bool) -> GroupQuery {
+    let token = if name.is_empty() { "target" } else { &name };
+    let token = model
+        .resolve_token(token)
+        .ok()
+        .flatten()
+        .filter(|&g| g != super::focus::NOBODY);
+    GroupQuery { name, exact, token }
 }
 
 /// Outbound party and raid intents, drained by the app ([`UiScript::take_party_requests`]) into
@@ -276,14 +288,14 @@ pub enum PartyRequest {
     InviteUnit { name: String, flags: u32 },
     /// `UninviteUnit(unit [, reason])` (`0x51a7a0`): a token or name, "" the target; the reason.
     UninviteUnit { unit: String, reason: String },
-    /// `PromoteToLeader(unit [, exact])` (`0x573e10`): a token or a member's name.
-    PromoteToLeader(String),
+    /// `PromoteToLeader(unit [, exact])` (`0x573e10`).
+    PromoteToLeader(GroupQuery),
     /// `SetLootMethod(method [, master [, exact]])` (`0x52dc20`) past its gates: the wire method
     /// id, and for master loot the looter the app resolves and refuses (`0x52dda2`-`0x52ddd5`).
     /// The send carries the stored threshold (`0x52de1d`).
     LootMethod {
         method: u32,
-        master: Option<LootMaster>,
+        master: Option<GroupQuery>,
     },
     /// `SetLootThreshold(n)` (`0x52de60`) past its gates, `n` in 2..=6; the send carries the
     /// stored method and looter (`0x52defa`-`0x52df08`).
@@ -300,8 +312,9 @@ pub enum PartyRequest {
     /// `SwapRaidSubgroup(index, other)`: trade two raid rows' subgroups
     /// (`CMSG_GROUP_SWAP_SUB_GROUP`, two names on the wire).
     SwapSubgroup { index: u32, other: u32 },
-    /// `PromoteToAssistant(name)` / `DemoteAssistant(name)` (`CMSG_GROUP_ASSISTANT_LEADER`).
-    AssistantLeader { name: String, grant: bool },
+    /// `PromoteToAssistant(name [, exact])` / `DemoteAssistant(name [, exact])`
+    /// (`CMSG_GROUP_ASSISTANT_LEADER`).
+    AssistantLeader { member: GroupQuery, grant: bool },
     /// `SetPartyAssignment`/`ClearPartyAssignment` (`MSG_PARTY_ASSIGNMENT`, `0x6d7200`): 0 main
     /// tank, 1 main assist, set or clear, on the member's guid (0 with no name given).
     PartyAssignment {
@@ -1012,13 +1025,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // PromoteToLeader(unit [, exact]) (`0x573e10`): a non-string raises the usage error.
     g.set(
         "PromoteToLeader",
-        lua.create_function(|lua, unit: Value| {
+        lua.create_function(|lua, (unit, exact): (Value, Value)| {
             let Some(unit) = optional_string(lua, &unit) else {
                 return Err(mlua::Error::runtime("Usage: PromoteToLeader(name)"));
             };
+            let exact = bool_or_default(Some(&exact), false);
+            let member = group_query(&crate::script::model_mut_of(lua), unit, exact);
             super::calls::make(
                 lua,
-                super::ScriptCall::Party(PartyRequest::PromoteToLeader(unit)),
+                super::ScriptCall::Party(PartyRequest::PromoteToLeader(member)),
             );
             Ok(())
         })?,
@@ -1058,15 +1073,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     return Ok(());
                 };
                 let exact = bool_or_default(args.next().as_ref(), false);
-                // The resolver's token half (`0x520190` -> `0x60abf0`); nobody falls to the scan.
-                let token = lua
-                    .app_data_ref::<crate::script::ModelCell>()
-                    .expect("model app_data")
-                    .resolve_token(&name)
-                    .ok()
-                    .flatten()
-                    .filter(|&g| g != super::focus::NOBODY);
-                master = Some(LootMaster { name, exact, token });
+                master = Some(group_query(&crate::script::model_mut_of(lua), name, exact));
             }
             party_request(lua, PartyRequest::LootMethod { method, master });
             Ok(())
@@ -1180,13 +1187,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    for (binding, grant) in [("PromoteToAssistant", true), ("DemoteAssistant", false)] {
+    // PromoteToAssistant / DemoteAssistant(name [, exact]) (`0x573ef0`, `0x573fd0`).
+    for (binding, grant, usage) in [
+        (
+            "PromoteToAssistant",
+            true,
+            "Usage: PromoteToAssistant(name)",
+        ),
+        ("DemoteAssistant", false, "Usage: DemoteAssistant(name)"),
+    ] {
         g.set(
             binding,
-            lua.create_function(move |lua, name: String| {
+            lua.create_function(move |lua, (name, exact): (Value, Value)| {
+                let Some(name) = optional_string(lua, &name) else {
+                    return Err(mlua::Error::runtime(usage));
+                };
+                let exact = bool_or_default(Some(&exact), false);
+                let member = group_query(&crate::script::model_mut_of(lua), name, exact);
                 super::calls::make(
                     lua,
-                    super::ScriptCall::Party(PartyRequest::AssistantLeader { name, grant }),
+                    super::ScriptCall::Party(PartyRequest::AssistantLeader { member, grant }),
                 );
                 Ok(())
             })?,
@@ -1575,7 +1595,7 @@ fn ready_check_force_close(lua: &Lua, model: &mut Model) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use crate::script::{
-        LootMaster, PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, UiScript,
+        GroupQuery, PartyMemberInfo, PartyRequest, PartyState, RaidMemberInfo, UiScript,
     };
 
     fn two_member_party() -> PartyState {
@@ -1928,7 +1948,7 @@ mod tests {
                     unit: "Bob".into(),
                     reason: "afk".into()
                 },
-                PartyRequest::PromoteToLeader("party2".into()),
+                PartyRequest::PromoteToLeader(query("party2", true, None)),
                 PartyRequest::LootMethod {
                     method: 3,
                     master: None,
@@ -1937,6 +1957,14 @@ mod tests {
             ]
         );
         assert!(s.take_party_requests().is_empty());
+    }
+
+    fn query(name: &str, exact: bool, token: Option<u64>) -> GroupQuery {
+        GroupQuery {
+            name: name.into(),
+            exact,
+            token,
+        }
     }
 
     /// [`two_member_party`] with us leading.
@@ -2033,7 +2061,7 @@ mod tests {
             vec![
                 PartyRequest::LootMethod {
                     method: 2,
-                    master: Some(LootMaster {
+                    master: Some(GroupQuery {
                         name: "party2".into(),
                         exact: true,
                         token: Some(0x41),
@@ -2041,7 +2069,7 @@ mod tests {
                 },
                 PartyRequest::LootMethod {
                     method: 2,
-                    master: Some(LootMaster {
+                    master: Some(GroupQuery {
                         name: "Zed".into(),
                         exact: false,
                         token: None,
@@ -2399,13 +2427,13 @@ mod tests {
                     index: 7,
                     other: 12
                 },
-                PartyRequest::PromoteToLeader("Alice".into()),
+                PartyRequest::PromoteToLeader(query("Alice", false, None)),
                 PartyRequest::AssistantLeader {
-                    name: "Bob".into(),
+                    member: query("Bob", false, None),
                     grant: true
                 },
                 PartyRequest::AssistantLeader {
-                    name: "Bob".into(),
+                    member: query("Bob", false, None),
                     grant: false
                 },
                 PartyRequest::RequestRaidInfo,

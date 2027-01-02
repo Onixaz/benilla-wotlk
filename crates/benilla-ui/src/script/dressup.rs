@@ -106,12 +106,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "TryOn",
         lua.create_function(|lua, (this, item): (Table, Value)| {
             let h = frame_handle_of(lua, &this)?;
-            // `lua_isnumber` first, so a digit string is an id.
+            // `lua_isnumber` first, so a digit string is an id, then `_ftol2` (`0x59887f`): its
+            // dword is the id asked for, so a negative is an id past 2^31 and NaN or a number past
+            // the i32 range is 0x8000_0000.
             if let Some(n) = lua.coerce_number(item.clone())? {
-                if let Ok(id) = u32::try_from(n.trunc() as i64) {
-                    if id != 0 {
-                        dress(lua, h, DressUpIntent::TryOn(id, [0; 4]));
-                    }
+                let id = super::binding_abi::ftol(n) as u32;
+                if id != 0 {
+                    dress(lua, h, DressUpIntent::TryOn(id, [0; 4]));
                 }
                 return Ok(());
             }
@@ -185,6 +186,38 @@ mod tests {
         }
     }
 
+    /// A number is `_ftol2` (`0x59887f`) and its dword the id asked for: NaN and every number past
+    /// the i32 range ask for 0x8000_0000, a negative for the id 2^32 above it, where a 64-bit
+    /// truncation asked for 2^31 + 5 as itself and dropped the rest.
+    #[test]
+    fn try_on_takes_12340s_ftol_id() {
+        let mut s = room();
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 10,
+            ..Default::default()
+        });
+        let mut loan_v = crate::script::live::TestView::default();
+        loan_v.unit_model_alphas.insert(10, 1.0);
+        crate::script::live::lending(&mut loan_v, || {
+            s.run(
+                "DM:TryOn(117.9) DM:TryOn('0x75') DM:TryOn(2 ^ 31 + 5) DM:TryOn(2 ^ 32 + 117) \
+                 DM:TryOn(0 / 0) DM:TryOn(-5) DM:TryOn(0.5)",
+            )
+            .unwrap();
+            let asked = crate::script::live::test_view(|v| std::mem::take(&mut v.dressup))
+                .into_iter()
+                .map(|(_, i)| i)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                asked,
+                [117, 117, 0x8000_0000, 0x8000_0000, 0x8000_0000, 0xffff_fffb]
+                    .map(|id| DressUpIntent::TryOn(id, [0; 4]))
+                    .to_vec(),
+                "0.5 is id 0, which asks for nothing"
+            );
+        });
+    }
+
     /// Stock `DressUpItemLink` passes the link itself: a digit string is an id, a link its item's,
     /// and nothing it can read answers ERR_NOT_EQUIPPABLE (`0x598830`); each edit reaches the lent
     /// view inside its own call, naming its pane.
@@ -236,6 +269,8 @@ mod tests {
                     DressUpIntent::Dress,
                     DressUpIntent::Dress,
                     DressUpIntent::TryOn(117, [0; 4]),
+                    // -5 is `_ftol2`'s dword 2^32 - 5 (`0x59887f`), an id like any other.
+                    DressUpIntent::TryOn(0xffff_fffb, [0; 4]),
                 ]
             );
             assert_eq!(
@@ -508,5 +543,35 @@ mod tests {
             s.take_item_stat_asks().is_empty(),
             "both reads pass no callback (`0x517530`): a miss asks nothing"
         );
+    }
+
+    /// `IsDressableItem` reads a number with `is-number` and `lua_tointeger` (`0x517546`,
+    /// `0x517555`): a numeric string is an id, a fraction rounds half to even, and anything past
+    /// the i32 range is 0x80000000. The old read truncated, kept the low 32 bits of a 64-bit cast
+    /// and looked a numeric string up as a name.
+    #[test]
+    fn is_dressable_item_reads_its_number_with_lua_tointeger() {
+        let mut s = room();
+        let template = |inventory_type, recipe_creates| crate::script::ItemTemplateView {
+            inventory_type,
+            recipe_creates,
+            ..Default::default()
+        };
+        s.set_item_template(7000, template(11, 0));
+        s.set_item_template(7001, template(0, 7000));
+        s.set_item_template(7002, template(0, 0));
+        s.run(
+            r#"
+            assert(IsDressableItem("7000") == 1, "a numeric string is an id")
+            assert(IsDressableItem(" 7001 ") == 1, "with spaces too")
+            assert(IsDressableItem(7000.6) == 1 and IsDressableItem(7000.4) == 1)
+            assert(IsDressableItem(6999.6) == 1, "rounds up to 7000")
+            assert(IsDressableItem(7001.5) == nil, "half to even: 7002")
+            assert(IsDressableItem(7000.5) == 1, "half to even: 7000")
+            assert(IsDressableItem(2 ^ 32 + 7000) == nil, "past i32 is 0x80000000")
+            assert(IsDressableItem(-(2 ^ 32) + 7000) == nil)
+            "#,
+        )
+        .unwrap();
     }
 }

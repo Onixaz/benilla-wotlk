@@ -88,12 +88,17 @@ fn zone_reverb(
     applied.0 = Some(pref);
 }
 
-/// `OnExit(InWorld)`: dry the send and forget the latch, so the next login re-applies.
-fn leave_world(mut applied: ResMut<AppliedPreset>, mut out: NonSendMut<SoundOutput>) {
-    if applied.0.take().is_some_and(|p| p != 0) {
+/// With the zone sounds' end: dry the send and forget the latch, so the next login re-applies.
+pub(crate) fn leave_world(world: &mut World) {
+    let latched = world
+        .get_resource_mut::<AppliedPreset>()
+        .and_then(|mut applied| applied.0.take());
+    if latched.is_some_and(|p| p != 0) {
         info!("reverb: off (left world)");
-        if let Some(mixer) = out.mixer.as_mut() {
-            mixer.set_reverb(None);
+        if let Some(mut out) = world.get_non_send_resource_mut::<SoundOutput>() {
+            if let Some(mixer) = out.mixer.as_mut() {
+                mixer.set_reverb(None);
+            }
         }
     }
 }
@@ -107,10 +112,6 @@ pub(super) fn plugin(app: &mut App) {
             zone_reverb
                 .run_if(super::world_audio_live)
                 .in_set(WorldStage::Present),
-        )
-        .add_systems(
-            OnExit(crate::char_select::ClientState::InWorld),
-            leave_world,
         );
 }
 

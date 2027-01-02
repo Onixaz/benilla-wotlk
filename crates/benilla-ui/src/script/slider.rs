@@ -5,12 +5,13 @@
 //! between the stock scrollbar's `OnValueChanged` and its ScrollFrame's `OnVerticalScroll`. The
 //! methods exist only on Slider frames, as in the client's per-class method sets.
 
+use crate::script::event::fire_value_changed;
 use mlua::{Lua, Table, Value};
 
 use super::object::{draw_layer_from_str, frame_handle_of};
 use super::pointer::point_in_rect;
 use super::region::region_wrapper;
-use super::{event, Model, RegionData};
+use super::{Model, RegionData};
 use crate::layout::Rect;
 use crate::order::DrawLayer;
 use crate::widget::{
@@ -241,15 +242,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     // A solid thumb and a path share one slot; each clears the other.
                     Value::Number(_) | Value::Integer(_) => {
                         data.texture = None;
-                        data.fill = Some([
-                            num_f32(&a1),
-                            num_f32(&a2),
-                            num_f32(&a3),
-                            match &a4 {
-                                Value::Nil => 1.0,
-                                v => num_f32(v),
-                            },
-                        ]);
+                        data.fill = Some(crate::script::binding_abi::colour_rgba(
+                            lua, &a1, &a2, &a3, &a4,
+                        ));
                     }
                     _ => {}
                 }
@@ -274,34 +269,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     lua.set_named_registry_value(REG_SLIDER_METHODS, m)?;
     Ok(())
-}
-
-/// Fire `OnValueChanged` (slot `+0x330`) when `changed` carries a new value, outside any model
-/// borrow; errors are recorded in [`Model::errors`].
-fn fire_value_changed(lua: &Lua, this: &Table, changed: Option<f32>) -> mlua::Result<()> {
-    let Some(value) = changed else { return Ok(()) };
-    let id = {
-        let h = frame_handle_of(lua, this)?;
-        let mut model = crate::script::model_mut_of(lua);
-        model.frame_id(h)
-    };
-    if let Err(e) = event::fire_widget_handler(
-        lua,
-        id,
-        "OnValueChanged",
-        vec![Value::Number(f64::from(value))],
-    ) {
-        crate::script::model_mut_of(lua).record_lua_error(&e);
-    }
-    Ok(())
-}
-
-fn num_f32(v: &Value) -> f32 {
-    match v {
-        Value::Number(n) => *n as f32,
-        Value::Integer(i) => *i as f32,
-        _ => 0.0,
-    }
 }
 
 // ── Thumb geometry and drag ──────────────────────────────────────────────────────────────────

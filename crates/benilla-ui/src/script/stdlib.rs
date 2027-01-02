@@ -491,18 +491,11 @@ fn install_debuglocals(lua: &Lua) -> mlua::Result<()> {
             {
                 return Ok(mlua::MultiValue::new());
             }
-            // `lua_tonumber` and a C `int` cast: a numeric string counts, anything else is 0.
-            let level = match &level {
-                Value::Integer(i) => *i as i32,
-                Value::Number(n) => *n as i32,
-                Value::String(s) => s
-                    .to_str()
-                    .ok()
-                    .and_then(|s| s.trim().parse::<f64>().ok())
-                    .map_or(0, |n| n as i32),
-                _ => 0,
-            }
-            .max(1);
+            // `lua_tonumber`, then the runtime's float-to-integer call (`0x819a8c`): a numeric
+            // string counts, anything else is 0, and NaN or anything past the 32-bit range is
+            // -2147483648, which is below 1 and so the caller.
+            let level =
+                super::binding_abi::ftol(super::binding_abi::bare_number(lua, level)).max(1);
             let named = frame_variables(lua, level)?;
             let mut buffer = Vec::new();
             for [name, value] in named.as_chunks::<2>().0 {
@@ -526,8 +519,14 @@ fn frame_variables(lua: &Lua, level: i32) -> mlua::Result<Vec<Value>> {
     let pairs: mlua::MultiValue = unsafe {
         lua.exec_raw((), |state| {
             // Level 0 is `exec_raw`'s own C frame and 1 this function's, so the caller is 2.
+            // 12340 asks for `level` itself (`0x819abe`), so 2147483647 is no frame there, and
+            // here the one more has no 32-bit level: no frame either. (A wrap to -2147483648 would
+            // be taken as a lost tail call's frame.)
             let mut ar: ffi::lua_Debug = std::mem::zeroed();
-            if ffi::lua_getstack(state, level + 1, &mut ar) == 0 {
+            let Some(level) = level.checked_add(1) else {
+                return;
+            };
+            if ffi::lua_getstack(state, level, &mut ar) == 0 {
                 return;
             }
             let mut n = 1;
@@ -592,14 +591,17 @@ fn pack_variable(lua: &Lua, name: &[u8], value: &Value, depth: usize, buffer: &m
             push_line(buffer, line);
             if depth == 0 {
                 for (key, entry) in t.clone().pairs::<Value, Value>().flatten() {
-                    // `lua_isnumber` keys print as `%d`; any other `lua_tostring`, NULL as MSVC's.
+                    // `lua_isnumber` keys print as `%d` of the runtime's float-to-integer call
+                    // (`0x819519`: -2147483648 past the 32-bit range); any other `lua_tostring`,
+                    // NULL as MSVC's.
                     let key_text = match &key {
-                        Value::Integer(i) => i.to_string().into_bytes(),
-                        Value::Number(n) => (*n as i32).to_string().into_bytes(),
-                        Value::String(s) => {
-                            match s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()) {
-                                Some(n) => (n as i32).to_string().into_bytes(),
-                                None => c_str(&s.as_bytes()).to_vec(),
+                        Value::Integer(_) | Value::Number(_) | Value::String(_) => {
+                            match super::binding_abi::number_of(lua, &key) {
+                                Ok(Some(n)) => super::binding_abi::ftol(n).to_string().into_bytes(),
+                                _ => match &key {
+                                    Value::String(s) => c_str(&s.as_bytes()).to_vec(),
+                                    _ => b"(null)".to_vec(),
+                                },
                             }
                         }
                         _ => b"(null)".to_vec(),
@@ -925,9 +927,10 @@ fn install_extras(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     // strreplace(string, search, replace[, limit]): the text with up to `limit` plain matches
-    // replaced (every one at 0) and the count, the result capped at the reference's 4096-byte
-    // buffer. Deviation: an empty search answers the string unchanged, where the reference never
-    // leaves its loop.
+    // replaced (every one at 0, none below it) and the count, the result capped at the reference's
+    // 4096-byte buffer. `limit` is `luaL_optinteger`'s (`0x816c87`): half to even, and NaN or
+    // anything past the 32-bit range is -2147483648, no match replaced. Deviation: an empty search
+    // answers the string unchanged, where the reference never leaves its loop.
     g.set(
         "strreplace",
         lua.create_function(
@@ -936,11 +939,11 @@ fn install_extras(lua: &Lua) -> mlua::Result<()> {
                 mlua::String,
                 mlua::String,
                 mlua::String,
-                Option<i64>,
+                Option<f64>,
             )| {
                 const BUFFER: usize = 4096;
                 let (src, find, with) = (string.as_bytes(), search.as_bytes(), replace.as_bytes());
-                let limit = limit.unwrap_or(0);
+                let limit = i64::from(limit.map_or(0, super::binding_abi::tointeger));
                 let (mut out, mut count, mut at) = (Vec::new(), 0i64, 0usize);
                 if !find.is_empty() {
                     while limit == 0 || count < limit {
@@ -978,34 +981,133 @@ fn install_extras(lua: &Lua) -> mlua::Result<()> {
             ))
         })?,
     )?;
-    // difftime(t2[, t1]): both truncated to whole seconds, as the C `time_t` casts do.
+    // difftime(t2[, t1]): both through the runtime's float-to-integer call into 32-bit times
+    // (`0x8178b8`, `0x8178c7`), so NaN and anything past the 32-bit range are -2147483648; the
+    // runtime's `difftime` (`0x88e87c`) answers 0 when either time is negative, else the 32-bit
+    // difference. `t1` is read first (`0x8178b3`, then `0x8178c2`), so when both are bad the
+    // error names argument 2: `t2` comes in untyped, and is read after `t1`'s typed read.
     g.set(
         "difftime",
-        lua.create_function(|_, (t2, t1): (f64, Option<f64>)| {
-            Ok(t2.trunc() - t1.unwrap_or(0.0).trunc())
+        lua.create_function(|lua, (t2, t1): (Value, Option<f64>)| {
+            use mlua::FromLua;
+            let t2 = f64::from_lua_arg(t2, 1, None, lua)?;
+            let (t2, t1) = (
+                super::binding_abi::ftol(t2),
+                super::binding_abi::ftol(t1.unwrap_or(0.0)),
+            );
+            Ok(if t2 < 0 || t1 < 0 {
+                0.0
+            } else {
+                f64::from(t2 - t1)
+            })
         })?,
     )?;
     g.set("debughook", lua.create_function(|_, _: MultiValue| Ok(()))?)?;
     Ok(())
 }
 
-/// `time()` and `date([format [, when]])`: 1.12 engine globals, Lua 5.0's `os.time`/`os.date`
-/// hoisted. `time` is wall-clock epoch seconds, as addons persist it across sessions.
+/// `time(t)`'s fields, in 12340's order (`0x8176aa`-`0x817843`): `sec`, `min` and `hour` (0, 0 and
+/// 12 when not a number), `day`, `month` and `year` (required), each through `lua_isnumber` and
+/// `lua_tointeger`, then `isdst`, which a UTC time has no use for. `None` where the runtime's
+/// 32-bit `mktime` (`0x88e157`) fails.
+fn time_of_table(lua: &Lua, t: &mlua::Table) -> mlua::Result<Option<i32>> {
+    let field = |key: &str, default: Option<i32>| -> mlua::Result<i32> {
+        let v: Value = t.get(key)?;
+        match super::binding_abi::number_of(lua, &v)? {
+            Some(n) => Ok(super::binding_abi::tointeger(n)),
+            None => default.ok_or_else(|| {
+                super::formatted_text::raise(lua, &format!("field '{key}' missing in date table"))
+            }),
+        }
+    };
+    let sec = field("sec", Some(0))?;
+    let min = field("min", Some(0))?;
+    let hour = field("hour", Some(12))?;
+    let day = field("day", None)?;
+    let month = field("month", None)?.wrapping_sub(1);
+    let year = field("year", None)?.wrapping_sub(1900);
+    let _isdst: Value = t.get("isdst")?;
+    Ok(mktime32(sec, min, hour, day, month, year))
+}
+
+/// The runtime's 32-bit `mktime` (`0x88e157`) on a UTC zone: years 1969 to 2039 (`tm_year` 69 to
+/// 139), before and after the month is brought into 0..11 (`0x88e190`, `0x88e1c3`); the days to
+/// the month (`0xab7970`) and the leap day of a year divisible by 4; then the day, hours, minutes
+/// and seconds added and multiplied in, any 32-bit overflow failing. A time before 1970 fails in
+/// the runtime's `localtime` (`0x88df06`). A zone without summer time has no shift for `isdst`.
+fn mktime32(sec: i32, min: i32, hour: i32, day: i32, mut month: i32, mut year: i32) -> Option<i32> {
+    const DAYS: [i32; 12] = [-1, 30, 58, 89, 119, 150, 180, 211, 242, 272, 303, 333];
+    const YEARS: std::ops::RangeInclusive<i32> = 69..=139;
+    if !YEARS.contains(&year) {
+        return None;
+    }
+    if !(0..=11).contains(&month) {
+        year += month / 12;
+        month %= 12;
+        if month < 0 {
+            month += 12;
+            year -= 1;
+        }
+        if !YEARS.contains(&year) {
+            return None;
+        }
+    }
+    let mut to_month = DAYS[month as usize];
+    if year % 4 == 0 && month > 1 {
+        to_month += 1;
+    }
+    let days = year * 365 + ((year - 1) >> 2) - 25567 + to_month;
+    let t = days.checked_add(day)?.checked_mul(24)?.checked_add(hour)?;
+    let t = t
+        .checked_mul(60)?
+        .checked_add(min)?
+        .checked_mul(60)?
+        .checked_add(sec)?;
+    (t >= 0).then_some(t)
+}
+
+/// `time([t])` and `date([format [, when]])`: engine globals, Lua 5.1's `os.time`/`os.date`
+/// hoisted. `time()` is wall-clock epoch seconds, as addons persist it across sessions, and
+/// `time(t)` the epoch seconds of a date table.
 ///
-/// Deviation: `date` formats UTC where the reference uses local time, because the tree has no
-/// timezone database.
+/// Deviation: `date` formats UTC and `time(t)` reads UTC where the reference uses local time,
+/// because the tree has no timezone database.
 fn install_time(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
+    // time([t]): now without a table, else the table's time, as 5.1's `os.time` reads it
+    // (`0x817650`). Deviation: the table is UTC, as `date` is.
     g.set(
         "time",
-        lua.create_function(|_, ()| Ok(crate::civil::unix_seconds()))?,
+        lua.create_function(|lua, t: Value| {
+            // An integer answer, nil where mktime fails: pushed as lua_pushinteger/lua_pushnil,
+            // without building a Value.
+            if matches!(t, Value::Nil) {
+                return Ok(Some(crate::civil::unix_seconds()));
+            }
+            // `luaL_checktype(L, 1, LUA_TTABLE)` (`0x81767e`): luaL's "table expected" error.
+            let Value::Table(t) = t else {
+                use super::formatted_text::{arg_error, type_name};
+                return Err(arg_error(lua, 1, "table", type_name(&t)));
+            };
+            Ok(time_of_table(lua, &t)?.map(i64::from))
+        })?,
     )?;
     g.set(
         "date",
-        lua.create_function(|lua, (fmt, when): (Option<String>, Option<i64>)| {
+        lua.create_function(|lua, (fmt, when): (Option<String>, Option<f64>)| {
             // Bare `date()` is `%c`, as in Lua.
             let fmt = fmt.unwrap_or_else(|| "%c".to_string());
-            let secs = when.unwrap_or_else(crate::civil::unix_seconds);
+            // `when` takes the runtime's float-to-integer call (`0x817498`) into a 32-bit time, so
+            // NaN and anything past the 32-bit range are -2147483648. The runtime's time conversions
+            // (`0x88e133`, `0x88dee2` for `!`) refuse a time before 1970, and `date` answers nil
+            // (`0x8174cf`), whatever the format.
+            let secs = match when {
+                Some(n) => match super::binding_abi::ftol(n) {
+                    t if t < 0 => return Ok(mlua::Value::Nil),
+                    t => i64::from(t),
+                },
+                None => crate::civil::unix_seconds(),
+            };
             // A leading `!` selects UTC, which every time here already is, so it is only consumed.
             let body = fmt.strip_prefix('!').unwrap_or(&fmt);
             // `*t` answers a table, as in Lua: an addon that loops until its `wday` matches

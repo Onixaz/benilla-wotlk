@@ -374,9 +374,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // 1, not 0; the server skips it.
     g.set(
         "SignPetition",
-        lua.create_function(|lua, n: Option<f64>| {
-            // `trunc` toward zero, then narrowed the way the `Put8` does.
-            let byte = n.map_or(1i8, |v| v.trunc() as i64 as i8);
+        lua.create_function(|lua, n: Value| {
+            // `lua_isnumber`, else 1 (`0x5cf14c`); chopped to a qword, its low dword narrowed the
+            // way the `Put8` does (`0x5cf17b`).
+            let byte = super::binding_abi::number_of(lua, n)?
+                .map_or(1i8, |v| super::binding_abi::chop(v) as i8);
             petition_act(lua, PetitionRequest::Sign(byte));
             Ok(())
         })?,
@@ -627,13 +629,11 @@ fn click_petition_button(model: &mut crate::script::ModelGuard<'_>, vendor_open:
     }
 }
 
-/// The script colour read into the packed colour (`0x5a2793`): each channel clamped to
-/// `[0, 1]` and rounded as `(int)(f * 255 + 0.5)` in single precision, alpha opaque.
+/// The script colour read into the packed colour (`0x5a2793`): each channel through the colour read
+/// (`0x61be50`, [`binding_abi::clamp_channel`]: clamped to 0..1, NaN 1) and its packer
+/// (`0x48bd20`, [`binding_abi::colour_byte`]), alpha opaque.
 fn pack_color(r: f64, g: f64, b: f64) -> u32 {
-    let byte = |c: f64| {
-        let c = (c as f32).clamp(0.0, 1.0);
-        (c * 255.0 + 0.5) as u32 & 0xFF
-    };
+    let byte = |c: f64| u32::from(binding_abi::colour_byte(binding_abi::clamp_channel(c)));
     0xFF00_0000 | byte(r) << 16 | byte(g) << 8 | byte(b)
 }
 
@@ -642,6 +642,15 @@ mod tests {
     use super::*;
     use crate::script::live::TestView;
     use crate::script::UiScript;
+
+    /// The banner colours through the colour read (`0x61be50`) and its packer (`0x48bd20`): NaN
+    /// is 1, out of range clamps, and the product is exact.
+    #[test]
+    fn the_banner_colour_reads_nan_as_one_and_packs_exactly() {
+        assert_eq!(pack_color(f64::NAN, 2.0, -1.0), 0xFF_FF_FF_00);
+        let c = f64::from(f32::from_bits(0x3f01_0101));
+        assert_eq!(pack_color(c, 0.25, 0.75), 0xFF_80_40_BF);
+    }
 
     /// A view that records the charter acts the verbs make inside their calls.
     fn acts() -> TestView {
@@ -829,6 +838,32 @@ mod tests {
                     PetitionRequest::Sign(3),
                 ],
                 "absent = 1, present = truncated toward zero"
+            );
+        });
+    }
+
+    /// 12340 tests `lua_isnumber` (else 1, `0x5cf14c`), then chops to a qword and sends the low
+    /// byte of its low dword (`0x5cf17b`): 2^32 + 5 is 5, 255 is -1, 2^63 is 0 and a non-number 1.
+    #[test]
+    fn the_sign_byte_takes_12340s_chop() {
+        let s = UiScript::new().unwrap();
+        let mut loan_v = acts();
+        crate::script::live::lending(&mut loan_v, || {
+            s.run(
+                "SignPetition(4294967301) SignPetition(255.9) SignPetition(2^63) \
+                 SignPetition('x') SignPetition('0x7') SignPetition(0/0)",
+            )
+            .unwrap();
+            assert_eq!(
+                take(),
+                vec![
+                    PetitionRequest::Sign(5),
+                    PetitionRequest::Sign(-1),
+                    PetitionRequest::Sign(0),
+                    PetitionRequest::Sign(1),
+                    PetitionRequest::Sign(7),
+                    PetitionRequest::Sign(0),
+                ]
             );
         });
     }

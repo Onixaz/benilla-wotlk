@@ -522,6 +522,29 @@ impl AnimPlayer {
         }
     }
 
+    /// Goes on at `now_ms` from where this player stood at `since_ms`, as a model frame's scene
+    /// that stood from `since_ms` to `now_ms` goes on from its time when it stopped
+    /// ([`super::resume_scene`]). A slot armed before the stop moves on by the whole span; one
+    /// armed while it stood was armed at the scene's standing time, so it opens now. Each slot's
+    /// start and end move together, the blend's end with the current slot, a freeze's stamp as a
+    /// slot does, so every sample, blend weight and loop end reads as it did when the scene
+    /// stopped.
+    pub fn resume_clock(&mut self, since_ms: i64, now_ms: i64) {
+        let shift = |t: i64| now_ms - t.max(since_ms);
+        for (_, state) in &mut self.armed {
+            let current = shift(state.current.start_ms);
+            state.current.start_ms += current;
+            state.current.end_ms += current;
+            let outgoing = shift(state.outgoing.start_ms);
+            state.outgoing.start_ms += outgoing;
+            state.outgoing.end_ms += outgoing;
+            state.blend_end_ms += current;
+        }
+        if let Some(at) = &mut self.frozen_at_ms {
+            *at += shift(*at);
+        }
+    }
+
     /// Stop all sequences on all bones.
     pub fn stop_all(&mut self) {
         self.armed.clear();

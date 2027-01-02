@@ -13,6 +13,8 @@ fn seed_level_strings(s: &mut UiScript) {
         TOOLTIP_UNIT_LEVEL_CLASS      = "[LEVEL_CLASS %s %s]"
         TOOLTIP_UNIT_LEVEL_TYPE       = "[LEVEL_TYPE %s %s]"
         TOOLTIP_UNIT_LEVEL_CLASS_TYPE = "[LEVEL_CLASS_TYPE %s %s %s]"
+        TOOLTIP_UNIT_LEVEL_RACE_CLASS = "[LEVEL_RACE_CLASS %s %s %s]"
+        TOOLTIP_UNIT_LEVEL_RACE_CLASS_TYPE = "[LEVEL_RACE_CLASS_TYPE %s %s %s %s]"
         CORPSE = "[CORPSE]"
         PLAYER = "[PLAYER]"
         ELITE  = "[ELITE]"
@@ -58,7 +60,7 @@ fn the_plates_bar_is_built_at_the_health_field() {
         local tt = CreateFrame("GameTooltip", "TT")
         local bar = CreateFrame("StatusBar", "TTStatusBar", tt)
         tt:SetOwner(a, "ANCHOR_RIGHT")
-        assert(tt:SetUnit("target") == 1)
+        tt:SetUnit("target") assert(tt:IsShown())
         assert(bar:GetValue() == 42, "got " .. bar:GetValue())
     "#,
     )
@@ -83,7 +85,7 @@ fn creature_line_law() {
         local a = CreateFrame("Button", "UF1"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
         local tt = CreateFrame("GameTooltip", "TT")
         tt:SetOwner(a, "ANCHOR_RIGHT")
-        assert(tt:SetUnit("target") == 1, "SetUnit returns 1 on a live unit")
+        tt:SetUnit("target") assert(tt:IsShown())
         assert(TTTextLeft1:GetText() == "Timber Wolf")
         assert(TTTextLeft2:GetText() == "Alpha")
         assert(TTTextLeft3:GetText() == "[LEVEL_CLASS_TYPE 10 Beast [ELITE]]", "got " .. TTTextLeft3:GetText())
@@ -117,7 +119,7 @@ fn the_skinnable_line_reads_its_kind_and_a_player_has_none() {
         local a = CreateFrame("Button", "UF1"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
         TT = CreateFrame("GameTooltip", "TT")
         TT:SetOwner(a, "ANCHOR_RIGHT")
-        assert(TT:SetUnit("target") == 1)
+        TT:SetUnit("target") assert(TT:IsShown())
         assert(TTTextLeft3:GetText() == "[SKINNABLE_ROCK]", "got " .. tostring(TTTextLeft3:GetText()))
     "#,
     )
@@ -131,7 +133,7 @@ fn the_skinnable_line_reads_its_kind_and_a_player_has_none() {
     );
     s.run(
         r#"
-        assert(TT:SetUnit("target") == 1)
+        TT:SetUnit("target") assert(TT:IsShown())
         assert(TT:NumLines() == 2, "no skinnable line, got " .. TT:NumLines())
     "#,
     )
@@ -174,7 +176,7 @@ fn a_pending_name_titles_unknownobject_and_the_answer_replaces_it() {
         local a = CreateFrame("Button", "UF1"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
         local tt = CreateFrame("GameTooltip", "TT")
         tt:SetOwner(a, "ANCHOR_RIGHT")
-        assert(tt:SetUnit("target") == 1, "a resolved unit shows, name or no name")
+        tt:SetUnit("target") assert(tt:IsShown())
         assert(TTTextLeft1:GetText() == UNKNOWNOBJECT,
                "the title is the GlobalString, got '" .. tostring(TTTextLeft1:GetText()) .. "'")
         -- The record's other lines are absent with it: no subtitle, and the level line takes the
@@ -195,7 +197,7 @@ fn a_pending_name_titles_unknownobject_and_the_answer_replaces_it() {
     s.set_unit("target", Some(answered));
     s.run(
         r#"
-        assert(TT:SetUnit("target") == 1)
+        TT:SetUnit("target") assert(TT:IsShown())
         assert(TTTextLeft1:GetText() == "Timber Wolf", "the answer replaced UNKNOWNOBJECT")
         assert(TTTextLeft2:GetText() == "Alpha")
         assert(TTTextLeft3:GetText() == "[LEVEL_CLASS_TYPE 10 Beast [ELITE]]", "got " .. TTTextLeft3:GetText())
@@ -209,7 +211,7 @@ fn a_pending_name_titles_unknownobject_and_the_answer_replaces_it() {
     s.run(
         r#"
         UNKNOWNOBJECT = ""
-        assert(TT:SetUnit("target") == 1)
+        TT:SetUnit("target") assert(TT:IsShown())
         assert(TTTextLeft1:GetText() == "Unknown Being", "got " .. TTTextLeft1:GetText())
     "#,
     )
@@ -233,7 +235,7 @@ fn a_pending_name_titles_unknownobject_and_the_answer_replaces_it() {
         r#"
         UNKNOWNOBJECT = "Unknown"
         assert(UnitName("player") == nil, "the binding's own fast path still pushes nil")
-        assert(TT:SetUnit("player") == 1)
+        TT:SetUnit("player") assert(TT:IsShown())
         assert(TTTextLeft1:GetText() == UNKNOWNOBJECT,
                "the builder has no player fast path, got " .. tostring(TTTextLeft1:GetText()))
     "#,
@@ -289,11 +291,13 @@ fn tooltip_titles(s: &mut UiScript) {
     let title = |s: &UiScript| -> String { s.eval("return TTTextLeft1:GetText()").unwrap() };
 
     s.set_unit("target", Some(player(2, 46)));
-    s.run(r#"assert(TT:SetUnit("target") == 1)"#).unwrap();
+    s.run(r#"TT:SetUnit("target") assert(TT:IsShown())"#)
+        .unwrap();
     assert_eq!(title(s), "Pfedh the Explorer");
 
     s.set_unit("target", Some(player(3, 46)));
-    s.run(r#"assert(TT:SetUnit("target") == 1)"#).unwrap();
+    s.run(r#"TT:SetUnit("target") assert(TT:IsShown())"#)
+        .unwrap();
     assert_eq!(
         title(s),
         "Pfedh the Exploress",
@@ -301,7 +305,8 @@ fn tooltip_titles(s: &mut UiScript) {
     );
 
     s.set_unit("target", Some(player(2, 0)));
-    s.run(r#"assert(TT:SetUnit("target") == 1)"#).unwrap();
+    s.run(r#"TT:SetUnit("target") assert(TT:IsShown())"#)
+        .unwrap();
     assert_eq!(
         title(s),
         "Pfedh",
@@ -311,7 +316,8 @@ fn tooltip_titles(s: &mut UiScript) {
     let mut protector = player(2, 46);
     protector.pvp_medal = 1;
     s.set_unit("target", Some(protector));
-    s.run(r#"assert(TT:SetUnit("target") == 1)"#).unwrap();
+    s.run(r#"TT:SetUnit("target") assert(TT:IsShown())"#)
+        .unwrap();
     assert_eq!(
         title(s),
         "Pfedh the Explorer
@@ -335,7 +341,8 @@ Guardian of Stormwind",
             let mut protector = player(2, 46);
             protector.pvp_medal = 1;
             s.set_unit("target", Some(protector));
-            s.run(r#"assert(TT:SetUnit("target") == 1)"#).unwrap();
+            s.run(r#"TT:SetUnit("target") assert(TT:IsShown())"#)
+                .unwrap();
             assert_eq!(
                 title(s),
                 "Pfedh the Explorer
@@ -343,7 +350,8 @@ Guardian of Stormwind - Icecrown"
             );
 
             s.set_unit("target", Some(player(2, 0)));
-            s.run(r#"assert(TT:SetUnit("target") == 1)"#).unwrap();
+            s.run(r#"TT:SetUnit("target") assert(TT:IsShown())"#)
+                .unwrap();
             assert_eq!(title(s), "Pfedh - Icecrown");
         },
     );
@@ -351,7 +359,8 @@ Guardian of Stormwind - Icecrown"
     let mut beast = wolf();
     beast.chosen_title = 46;
     s.set_unit("target", Some(beast));
-    s.run(r#"assert(TT:SetUnit("target") == 1)"#).unwrap();
+    s.run(r#"TT:SetUnit("target") assert(TT:IsShown())"#)
+        .unwrap();
     assert_eq!(title(s), "Timber Wolf", "a creature takes no title");
     assert!(s.take_errors().is_empty());
 }
@@ -452,7 +461,7 @@ fn level_line_variants() {
         local tt = CreateFrame("GameTooltip", "TT")
         tt:SetOwner(a, "ANCHOR_RIGHT")
         tt:SetUnit("target")
-        assert(TTTextLeft2:GetText() == "[LEVEL_CLASS_TYPE 32 Human Rogue [PLAYER]]", "got " .. TTTextLeft2:GetText())
+        assert(TTTextLeft2:GetText() == "[LEVEL_RACE_CLASS_TYPE 32 Human Rogue [PLAYER]]", "got " .. TTTextLeft2:GetText())
         assert(TTTextLeft3:GetText() == "PvP")
     "#,
     )
@@ -555,7 +564,7 @@ fn level_line_variants() {
     s.run(
         r#"
         TT:SetOwner(UF2, "ANCHOR_RIGHT"); TT:SetUnit("target")
-        assert(TTTextLeft2:GetText() == "[LEVEL_CLASS_TYPE ?? Orc Shaman [PLAYER]]", "hostile player, got " .. TTTextLeft2:GetText())
+        assert(TTTextLeft2:GetText() == "[LEVEL_RACE_CLASS_TYPE ?? Orc Shaman [PLAYER]]", "hostile player, got " .. TTTextLeft2:GetText())
     "#,
     )
     .unwrap();
@@ -564,7 +573,7 @@ fn level_line_variants() {
     s.run(
         r#"
         TT:SetOwner(UF2, "ANCHOR_RIGHT"); TT:SetUnit("target")
-        assert(TTTextLeft2:GetText() == "[LEVEL_CLASS_TYPE 70 Orc Shaman [PLAYER]]", "friendly player, got " .. TTTextLeft2:GetText())
+        assert(TTTextLeft2:GetText() == "[LEVEL_RACE_CLASS_TYPE 70 Orc Shaman [PLAYER]]", "friendly player, got " .. TTTextLeft2:GetText())
     "#,
     )
     .unwrap();
@@ -609,7 +618,7 @@ fn a_players_level_line_ignores_the_snapshots_creature_type() {
             s.run(
                 r#"
                 TT:SetOwner(UF3, "ANCHOR_RIGHT"); TT:SetUnit("target")
-                assert(TTTextLeft2:GetText() == "[LEVEL_CLASS_TYPE 40 Night Elf Druid [PLAYER]]",
+                assert(TTTextLeft2:GetText() == "[LEVEL_RACE_CLASS_TYPE 40 Night Elf Druid [PLAYER]]",
                     "got " .. TTTextLeft2:GetText())
             "#,
             )
@@ -916,5 +925,350 @@ fn a_building_plate_shows_its_health_and_follows_it() {
     "#,
     )
     .unwrap();
+    assert!(s.take_errors().is_empty());
+}
+
+/// Stand-ins for the strings of `0x620950`'s lines, marked so each key shows.
+const LORE_STRINGS: &str = r#"
+    SINGLE_DAMAGE_TEMPLATE = "[ONE %d]"
+    DAMAGE_TEMPLATE        = "[DMG %d %d]"
+    ARMOR_TEMPLATE         = "[ARMOR %d]"
+    HP_TEMPLATE            = "[HP %d]"
+    RESISTANCE_TEMPLATE    = "[RES %d %s]"
+    RESISTANCE2_NAME       = "[FIRE]"
+    RESISTANCE6_NAME       = "[ARCANE]"
+    PET_DIET_TEMPLATE      = "[DIET %s]"
+    TAMEABLE               = "[TAMEABLE]"
+    TAMEABLE_EXOTIC        = "[EXOTIC]"
+    NOT_TAMEABLE           = "[NOT]"
+    PET_SPELLS_TEMPLATE    = "[SPELLS %s]"
+"#;
+
+/// The tooltip's white and red lines under the level line for a wolf with `flags`, over `lore`.
+fn lore_lines(flags: u32, lore: BeastLore) -> Vec<String> {
+    let mut s = script();
+    seed_level_strings(&mut s);
+    s.run(LORE_STRINGS).unwrap();
+    s.set_screen_size(800.0, 600.0);
+    let u = UnitState {
+        dynamic_flags: flags,
+        pvp: true,
+        ..wolf()
+    };
+    let mut view = crate::script::live::TestView::default();
+    view.beast_lore.insert(u.guid, lore);
+    s.set_unit("target", Some(u));
+    s.with_live(&mut view, |s| {
+        s.run(
+            r#"
+            local a = CreateFrame("Button", "UF1"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
+            TT = CreateFrame("GameTooltip", "TT")
+            TT:SetOwner(a, "ANCHOR_RIGHT")
+            TT:SetUnit("target") assert(TT:IsShown())
+            LINES = {}
+            for i = 2, TT:NumLines() do
+                local line = _G["TTTextLeft" .. i]
+                local r, g, b = line:GetTextColor()
+                local colour = g > 0.9 and b > 0.9 and "" or "red:"
+                LINES[#LINES + 1] = colour .. line:GetText()
+            end
+            JOINED = table.concat(LINES, "\n")
+        "#,
+        )
+        .unwrap();
+    });
+    assert!(s.take_errors().is_empty());
+    let joined: String = s.lua().globals().get("JOINED").unwrap();
+    joined.lines().map(str::to_string).collect()
+}
+
+fn lore() -> BeastLore {
+    BeastLore {
+        min_damage: 11.9,
+        max_damage: 15.2,
+        armor: 20,
+        health: 30,
+        resistances: [0, 5, 0, 0, -3, 7],
+        diet: vec!["Meat".into(), "Fish".into()],
+        tameable: Some(false),
+        abilities: vec!["Bite".into(), "Growl".into()],
+    }
+}
+
+/// The seven parts, white, after "PvP" and before the skinnable line, only while the bit `0x10` is
+/// set (`0x621d84`): the minimum truncated, the maximum rounded up, a resistance only above 0.
+#[test]
+fn beast_lore_lines_in_order_while_the_bit_is_set() {
+    assert_eq!(
+        lore_lines(0x10, lore())[1..],
+        [
+            "PvP",
+            "[DMG 11 16]",
+            "[ARMOR 20]",
+            "[HP 30]",
+            "[RES 5 [FIRE]]",
+            "[RES 7 [ARCANE]]",
+            "[DIET Meat, Fish]",
+            "[TAMEABLE]",
+            "[SPELLS Bite, Growl]",
+            "red:[SKINNABLE_LEATHER]",
+        ]
+    );
+    assert_eq!(
+        lore_lines(0, lore())[1..],
+        ["PvP", "red:[SKINNABLE_LEATHER]"]
+    );
+}
+
+/// Equal figures take the single template, a negative armor reads 0, and an unsent field prints as 0.
+#[test]
+fn beast_lore_prints_one_damage_figure_when_the_two_round_alike() {
+    let lines = lore_lines(
+        0x10,
+        BeastLore {
+            min_damage: 7.0,
+            max_damage: 6.5,
+            armor: -4,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        lines[1..],
+        [
+            "PvP",
+            "[ONE 7]",
+            "[ARMOR 0]",
+            "[HP 0]",
+            "[NOT]",
+            "red:[SKINNABLE_LEATHER]"
+        ]
+    );
+}
+
+/// An exotic creature's line, a tameable one with no ability left, and a not tameable one, which
+/// nothing follows (`0x620ea1`).
+#[test]
+fn beast_lore_tameable_line_by_kind() {
+    let tail = |tameable, abilities: &[&str]| {
+        let lines = lore_lines(
+            0x10,
+            BeastLore {
+                tameable,
+                abilities: abilities.iter().map(|a| a.to_string()).collect(),
+                ..Default::default()
+            },
+        );
+        lines[5..lines.len() - 1].to_vec()
+    };
+    assert_eq!(tail(Some(true), &["Bite"]), ["[EXOTIC]", "[SPELLS Bite]"]);
+    assert_eq!(tail(Some(false), &[]), ["[TAMEABLE]"]);
+    assert_eq!(tail(None, &["Bite"]), ["[NOT]"]);
+}
+
+/// A level 41 party or raid member off their group record, online or not, in `zone`.
+fn unheld_member(online: bool, zone: Option<&str>) -> UnitState {
+    UnitState {
+        exists: true,
+        guid: 7,
+        name: Some("Brisca".into()),
+        level: 41,
+        is_player: true,
+        is_connected: online,
+        unheld_member: Some(UnheldMember {
+            name_record: true,
+            zone: zone.map(str::to_string),
+        }),
+        ..Default::default()
+    }
+}
+
+/// The lines `SetUnit` builds for `unit`, joined by `|`, and what `OnTooltipSetUnit` saw.
+fn unit_lines(s: &mut UiScript, unit: UnitState, args: &str) -> String {
+    s.set_unit("target", Some(unit));
+    s.run(&format!(
+        r#"
+        if not TT then
+            local a = CreateFrame("Button", "Own"); a:SetPoint("CENTER", 0, 0)
+            a:SetWidth(10); a:SetHeight(10)
+            CreateFrame("GameTooltip", "TT")
+            TT:SetScript("OnTooltipSetUnit", function(self) Seen = self:NumLines() end)
+        end
+        Seen = nil
+        TT:SetOwner(Own, "ANCHOR_RIGHT")
+        TT:SetUnit("target"{args})
+        assert(Seen == TT:NumLines(), "OnTooltipSetUnit ran on the built lines")
+        assert(TT:IsShown())
+    "#
+    ))
+    .unwrap();
+    assert!(s.take_errors().is_empty());
+    s.eval(
+        r#"local t = {}
+        for i = 1, TT:NumLines() do t[i] = _G["TTTextLeft" .. i]:GetText() end
+        return table.concat(t, "|")"#,
+    )
+    .unwrap()
+}
+
+fn member_strings() -> UiScript {
+    let mut s = script();
+    seed_level_strings(&mut s);
+    s.set_screen_size(800.0, 600.0);
+    s.run(r#"PLAYER_OFFLINE = "[OFFLINE]"; RESURRECTABLE = "[RESURRECTABLE]""#)
+        .unwrap();
+    s
+}
+
+/// An unheld member ends with their zone (`0x621ddd`), or with "Offline" right under the level
+/// line (`0x621b4b`) unless `SetUnit`'s `hideStatus` is set; no "PvP" either way (`0x621bbb`).
+#[test]
+fn an_unheld_member_reads_their_zone_or_offline() {
+    let mut s = member_strings();
+    let level = "Brisca|[LEVEL_TYPE 41 [PLAYER]]";
+    let flagged = |online, zone| UnitState {
+        pvp: true,
+        ..unheld_member(online, zone)
+    };
+    assert_eq!(
+        unit_lines(&mut s, flagged(true, Some("Darnassus")), ""),
+        format!("{level}|Darnassus")
+    );
+    assert_eq!(unit_lines(&mut s, unheld_member(true, None), ""), level);
+    // Nothing the later lines would print follows "Offline".
+    let offline = flagged(false, Some("Darnassus"));
+    assert_eq!(
+        unit_lines(&mut s, offline.clone(), ""),
+        format!("{level}|[OFFLINE]")
+    );
+    assert_eq!(
+        unit_lines(&mut s, offline, ", true"),
+        format!("{level}|Darnassus")
+    );
+    // A held unit reads no record: no zone, and a held "not connected" no "Offline".
+    let held = UnitState {
+        has_object: true,
+        unheld_member: None,
+        health: 10,
+        ..unheld_member(false, None)
+    };
+    assert_eq!(unit_lines(&mut s, held, ""), level);
+}
+
+/// A held player at 0 health whom we may assist reads "Resurrectable" under "PvP"
+/// (`0x621d30`-`0x621d7f`).
+#[test]
+fn a_dead_friendly_player_is_resurrectable() {
+    let mut s = member_strings();
+    let dead = UnitState {
+        exists: true,
+        has_object: true,
+        guid: 7,
+        name: Some("Brisca".into()),
+        level: 41,
+        is_player: true,
+        can_assist: true,
+        dead: true,
+        pvp: true,
+        racial_leader: true,
+        field_health: Some(0),
+        ..Default::default()
+    };
+    let lines = |s: &mut UiScript, u| unit_lines(s, u, "");
+    let top = "Brisca|[LEVEL_CLASS_TYPE 41 [CORPSE] [PLAYER]]|PvP";
+    assert_eq!(
+        lines(&mut s, dead.clone()),
+        format!("{top}|[RESURRECTABLE]|Leader")
+    );
+    let (r, g, b): (f32, f32, f32) = s.eval("return TTTextLeft4:GetTextColor()").unwrap();
+    assert_eq!((r, g, b), (0.0, 1.0, 0.0));
+    let hostile = UnitState {
+        can_assist: false,
+        ..dead.clone()
+    };
+    assert_eq!(lines(&mut s, hostile), format!("{top}|Leader"));
+    let creature = UnitState {
+        is_player: false,
+        ..dead.clone()
+    };
+    assert!(!lines(&mut s, creature).contains("[RESURRECTABLE]"));
+    // Alive, and a ghost, whose health is 1.
+    let living = UnitState {
+        dead: false,
+        field_health: Some(1),
+        ..dead
+    };
+    assert!(!lines(&mut s, living).contains("[RESURRECTABLE]"));
+}
+
+/// An unheld member's level line takes race and class off the name record (`0x6218d4`), both or
+/// neither (`0x6218ed`); with no record it has no "Player" either (`0x621959`).
+#[test]
+fn an_unheld_members_level_line_reads_the_name_record() {
+    let mut s = member_strings();
+    let mut member = UnitState {
+        race: Some("Human".into()),
+        class: Some("Paladin".into()),
+        ..unheld_member(true, None)
+    };
+    assert_eq!(
+        unit_lines(&mut s, member.clone(), ""),
+        "Brisca|[LEVEL_RACE_CLASS_TYPE 41 Human Paladin [PLAYER]]"
+    );
+    member.level = 0;
+    assert_eq!(
+        unit_lines(&mut s, member.clone(), ""),
+        "Brisca|[LEVEL_RACE_CLASS_TYPE ?? Human Paladin [PLAYER]]"
+    );
+    member.level = 41;
+    member.class = None;
+    assert_eq!(
+        unit_lines(&mut s, member, ""),
+        "Brisca|[LEVEL_TYPE 41 [PLAYER]]"
+    );
+    let mut unnamed = unheld_member(true, None);
+    unnamed.unheld_member = Some(UnheldMember::default());
+    assert_eq!(unit_lines(&mut s, unnamed, ""), "Brisca|[LEVEL 41]");
+}
+
+/// `SetUnit` answers 1 only once the builder added the threat line (`0x6223da`, `0x625eca`).
+#[test]
+fn set_unit_answers_only_with_the_threat_line() {
+    const ME: u64 = 0x10;
+    let mut s = member_strings();
+    s.run(r#"THREAT_TOOLTIP = "[THREAT %d]""#).unwrap();
+    s.set_unit_guids(&crate::script::UnitGuids {
+        player: ME,
+        ..Default::default()
+    });
+    s.set_unit("target", Some(wolf()));
+    s.run(
+        r#"local a = CreateFrame("Button", "UF1"); a:SetPoint("CENTER", 0, 0)
+        a:SetWidth(10); a:SetHeight(10)
+        CreateFrame("GameTooltip", "TT"); TT:SetOwner(a, "ANCHOR_RIGHT")"#,
+    )
+    .unwrap();
+    let ask = r#"local answer = TT:SetUnit("target") assert(TT:IsShown()) return answer"#;
+    let mut view = crate::script::live::TestView::default();
+    s.with_live(&mut view, |s| {
+        assert_eq!(s.eval::<Option<i64>>(ask).unwrap(), None, "no threat");
+    });
+    view.threat.lists.insert(
+        wolf().guid,
+        ThreatList {
+            highest: ME,
+            entries: vec![ThreatEntry {
+                guid: ME,
+                status: 3,
+                percent: 255,
+                threat: 100,
+                in_melee: true,
+            }],
+        },
+    );
+    s.with_live(&mut view, |s| {
+        assert_eq!(s.eval::<Option<i64>>(ask).unwrap(), Some(1));
+        s.set_unit("target", Some(unheld_member(false, None)));
+        assert_eq!(s.eval::<Option<i64>>(ask).unwrap(), None, "offline");
+    });
     assert!(s.take_errors().is_empty());
 }

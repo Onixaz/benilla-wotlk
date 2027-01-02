@@ -51,6 +51,8 @@ pub struct MailAttachmentView {
     pub quality: i32,
     pub link: Option<String>,
     pub random_property_id: i32,
+    /// The attachment's spell charges off the list (`0x62fb79`).
+    pub spell_charges: i32,
 }
 
 /// One auction invoice, `GetInboxInvoiceInfo`'s answer (`0x56e9b0`).
@@ -279,9 +281,7 @@ fn num_send_items(model: &Model) -> usize {
     model.mail_send_items.iter().flatten().count()
 }
 
-/// The reason the outgoing-mail add (`0x56fff0`) refuses an item, by its message key. Its holiday
-/// and zone- or instance-bound arms read template fields the VM does not carry; the server refuses
-/// those.
+/// The reason the outgoing-mail add (`0x56fff0`) refuses an item, by its message key.
 fn attach_refusal(model: &Model, item: &CursorItem) -> Option<&'static str> {
     if model.mail_lock_send_items {
         return Some("ERR_CLIENT_LOCKED_OUT");
@@ -303,8 +303,13 @@ fn attach_refusal(model: &Model, item: &CursorItem) -> Option<&'static str> {
     if t.flags & 0x2 != 0 {
         return Some("ERR_MAIL_CONJURED_ITEM");
     }
-    if t.flags & 0x1_0000 != 0 || s.is_some_and(|s| s.duration_ms.is_some()) {
+    // Flag `0x10000` counts with no template lifetime here (`0x5700f5`).
+    if t.flags & 0x1_0000 != 0 || t.holiday != 0 || s.is_some_and(|s| s.duration_ms.is_some()) {
         return Some("ERR_MAIL_LIMITED_DURATION_ITEM");
+    }
+    // A zone- or map-bound template reads as conjured (`0x57011f`, `0x57012a`).
+    if t.area != 0 || t.map != 0 {
+        return Some("ERR_MAIL_CONJURED_ITEM");
     }
     // An equipped bag that still holds items.
     if t.container_slots > 0 && item.bag == cursor::EQUIPMENT_BAG {
@@ -483,17 +488,6 @@ impl super::UiScript {
     /// A successful send's form reset (`0x571856`, `ClearSendMail(true)`).
     pub fn mail_sent(&mut self) {
         clear_send_mail(&mut self.model_mut(), true);
-    }
-
-    /// `SendMail`'s abort when an attachment is gone at send time (`0x570a7c`): the slot clears
-    /// and `MAIL_SEND_INFO_UPDATE` fires.
-    pub fn drop_mail_send_item(&mut self, send_slot: u8) {
-        let mut model = self.model_mut();
-        if let Some(s) = model.mail_send_items.get_mut(usize::from(send_slot)) {
-            if s.take().is_some() {
-                signal_event(&mut model, "MAIL_SEND_INFO_UPDATE", vec![]);
-            }
-        }
     }
 
     #[cfg(any(test, feature = "fixtures"))]
@@ -1269,7 +1263,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetSendMailCOD(copper) (`0x56d610`): stored only with an attachment.
+    // SetSendMailCOD(copper) (`0x56d610`): stored only with an attachment, chopped to a qword and
+    // its low dword kept (`0x56d65b`).
     g.set(
         "SetSendMailCOD",
         lua.create_function(|lua, copper: Value| {
@@ -1278,7 +1273,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .ok_or_else(|| mlua::Error::RuntimeError("Usage: SetSendMailCOD(amount)".into()))?;
             let mut model = crate::script::model_mut_of(lua);
             if num_send_items(&model) != 0 {
-                model.mail_send_cod = n as i64 as u32;
+                model.mail_send_cod = super::binding_abi::chop(n) as u32;
                 signal_event(&mut model, "SEND_MAIL_COD_CHANGED", vec![]);
             }
             Ok(())

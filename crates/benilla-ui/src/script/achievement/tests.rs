@@ -14,6 +14,14 @@ fn db() -> AchievementDb {
 
 /// [`db`] with `edit` over the achievement rows.
 fn db_with(edit: impl FnOnce(&mut Vec<AchievementRow>)) -> AchievementDb {
+    db_with_criteria(edit, |_| {})
+}
+
+/// [`db`] with `edit` over the achievement rows and `edit_criteria` over the criteria rows.
+fn db_with_criteria(
+    edit: impl FnOnce(&mut Vec<AchievementRow>),
+    edit_criteria: impl FnOnce(&mut Vec<AchievementCriteriaRow>),
+) -> AchievementDb {
     let row = |id, category, points, ui_order, flags| AchievementRow {
         id,
         faction: -1,
@@ -55,18 +63,20 @@ fn db_with(edit: impl FnOnce(&mut Vec<AchievementRow>)) -> AchievementDb {
         description: format!("K{id}"),
         ..Default::default()
     };
+    let mut criteria = vec![
+        crit(100, 9, 5),
+        crit(101, 9, 3),
+        crit(102, 10, 0),
+        AchievementCriteriaRow {
+            timer_time: 60,
+            ..crit(103, 12, 1)
+        },
+    ];
+    edit_criteria(&mut criteria);
     AchievementDb::new(
         rows,
         vec![cat(92, -1), cat(1, -1), cat(130, 1), cat(81, -1)],
-        vec![
-            crit(100, 9, 5),
-            crit(101, 9, 3),
-            crit(102, 10, 0),
-            AchievementCriteriaRow {
-                timer_time: 60,
-                ..crit(103, 12, 1)
-            },
-        ],
+        criteria,
     )
 }
 
@@ -752,4 +762,189 @@ fn the_same_uncached_owner_set_twice_rebuilds_once_and_a_zero_guid_waits_on_noth
     assert!(s.view.name_asks.is_empty());
     assert_eq!(s.eval::<i64>("return set").unwrap(), 2);
     assert!(s.s.model_mut().achievement.name_waits.is_empty());
+}
+
+/// The id casts (2c-3): `_ftol2` for every verb but two, so NaN and anything past the i32 range are
+/// `0x8000_0000`, matching no row (`GetNextAchievement` `0x5b3f26`, the supersedes compare at
+/// `0x5b3f4c`; `RemoveTrackedAchievement` `0x5b48e2`, whose raise tests only 0). `GetCategoryInfo`
+/// (`0x5b1601`) and `GetAchievementComparisonInfo` (`0x5b47b7`) chop to a qword and keep its low
+/// dword, so 2^32 more is the same id.
+#[test]
+fn the_ids_take_12340s_casts_past_the_i32_range() {
+    let mut s = script();
+    let count = |s: &mut Rig, call: &str| {
+        s.eval::<i64>(&format!("return select('#', {call})"))
+            .unwrap()
+    };
+    // Row 6 supersedes none, so id 0 finds it; NaN is not 0.
+    assert_eq!(s.eval::<i64>("return GetNextAchievement(0)").unwrap(), 6);
+    assert_eq!(s.eval::<i64>("return GetNextAchievement(6.9)").unwrap(), 7);
+    assert_eq!(count(&mut s, "GetNextAchievement(0/0)"), 0);
+    assert_eq!(count(&mut s, "GetNextAchievement(2^32 + 6)"), 0);
+    assert_eq!(count(&mut s, "GetNextAchievement(-2^31 - 1)"), 0);
+    // Only an id of 0 raises; NaN removes nothing.
+    assert!(s.run("RemoveTrackedAchievement(0.5)").is_err());
+    s.run("RemoveTrackedAchievement(0/0)").unwrap();
+    s.run("RemoveTrackedAchievement(2^32)").unwrap();
+    assert!(s.run("AddTrackedAchievement(0/0)").is_err());
+    assert!(s.run("AddTrackedAchievement(2^32 + 9)").is_err());
+    s.run("AddTrackedAchievement(9.7)").unwrap();
+    assert!(!s
+        .eval::<bool>("return IsTrackedAchievement(2^32 + 9)")
+        .unwrap());
+    assert!(s.eval::<bool>("return IsTrackedAchievement('9')").unwrap());
+    // The other `_ftol2` verbs miss past the range.
+    for call in [
+        "GetAchievementInfo(2^32 + 6)",
+        "GetAchievementInfo(92, 2^32 + 1)",
+        "GetAchievementLink(2^32 + 6)",
+        "GetAchievementCategory(2^32 + 6)",
+        "GetPreviousAchievement(2^32 + 7)",
+        "GetAchievementNumCriteria(2^32 + 9)",
+        "GetAchievementCriteriaInfo(2^32 + 9, 1)",
+        "GetAchievementCriteriaInfo(9, 2^32 + 1)",
+        "GetAchievementCriteriaInfo(2^32 + 100)",
+        "GetAchievementInfoFromCriteria(2^32 + 100)",
+        "GetStatistic(2^32 + 10)",
+    ] {
+        assert_eq!(count(&mut s, call), 0, "{call}");
+    }
+    assert_eq!(
+        s.eval::<Option<i64>>("return GetAchievementNumRewards(2^32 + 6)")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        s.eval::<i64>("return GetAchievementCategory(7.9)").unwrap(),
+        92
+    );
+    // The two chops wrap.
+    assert_eq!(
+        s.eval::<String>("return (GetCategoryInfo(2^32 + 130))")
+            .unwrap(),
+        "C130"
+    );
+    assert_eq!(
+        s.eval::<String>("return (GetCategoryInfo(-2^32 + 92))")
+            .unwrap(),
+        "C92"
+    );
+    assert_eq!(count(&mut s, "GetCategoryInfo(0/0)"), 0);
+    assert_eq!(count(&mut s, "GetCategoryInfo(2^63 + 2^53 * 130)"), 0);
+    s.s.set_unit_guids(&crate::script::UnitGuids {
+        target: 0x77,
+        ..Default::default()
+    });
+    s.run("SetAchievementComparisonUnit('target')").unwrap();
+    s.apply(AchievementUpdate::Inspect {
+        guid: 0x77,
+        achievements: vec![(6, date(2, 3, 9))],
+        criteria: Vec::new(),
+        now: 0,
+    });
+    assert!(s
+        .eval::<bool>("return (GetAchievementComparisonInfo(2^32 + 6))")
+        .unwrap());
+    assert!(s
+        .eval::<bool>("return (GetAchievementComparisonInfo(6.5))")
+        .unwrap());
+    assert_eq!(count(&mut s, "GetAchievementComparisonInfo(2^31 + 6)"), 0);
+}
+
+/// A rig whose statistic 10 counts money: criterion 102 with `flags` and `quantity`, and the coin
+/// templates set.
+fn money_script(flags: u32, quantity: u32) -> Rig {
+    let mut s = script();
+    s.view.achievement_db = Some(Arc::new(db_with_criteria(
+        |_| {},
+        |c| {
+            c[2].flags = flags;
+            c[2].quantity = quantity;
+        },
+    )));
+    s.run(
+        r#"GOLD_AMOUNT_TEXTURE = "%dG:%d:%d" SILVER_AMOUNT_TEXTURE = "%dS:%d:%d"
+           COPPER_AMOUNT_TEXTURE = "%dC:%d:%d"
+           GOLD_AMOUNT_SYMBOL = "g" SILVER_AMOUNT_SYMBOL = "s" COPPER_AMOUNT_SYMBOL = "c""#,
+    )
+    .unwrap();
+    s
+}
+
+fn colorblind(s: &mut Rig) {
+    s.s.register_cvars([("colorblindMode", "0")]);
+    s.run("SetCVar('colorblindMode', '1')").unwrap();
+}
+
+fn statistic(s: &mut Rig) -> String {
+    s.eval::<String>("return GetStatistic(10)").unwrap()
+}
+
+/// `0x5b0f96` → `0x7e7e10`: a money statistic is the coin texture text at height 0, of the
+/// value's low 32 bits split signed (`0x7e7c70`), so an amount past 2^31 stays whole in copper.
+#[test]
+fn a_money_statistic_is_the_coin_texture_text_split_signed() {
+    let mut s = money_script(0x20, 0);
+    list(&mut s, Vec::new(), vec![progress(102, 12_345, 0)]);
+    assert_eq!(statistic(&mut s), "1G:0:0 23S:0:0 45C:0:0");
+    list(
+        &mut s,
+        Vec::new(),
+        vec![progress(102, (1 << 32) - 12_345, 0)],
+    );
+    assert_eq!(statistic(&mut s), "-12345C:0:0");
+    list(&mut s, Vec::new(), vec![progress(102, (1 << 32) + 250, 0)]);
+    assert_eq!(statistic(&mut s), "2S:0:0 50C:0:0");
+}
+
+/// `0x5b0f7e` → `0x7e7ee0`: in colorblind mode it is the coin symbol text joined by a space
+/// (`0x9e1050`), split signed too.
+#[test]
+fn a_colorblind_money_statistic_is_the_coin_symbol_text() {
+    let mut s = money_script(0x20, 0);
+    colorblind(&mut s);
+    list(&mut s, Vec::new(), vec![progress(102, 12_345, 0)]);
+    assert_eq!(statistic(&mut s), "1g 23s 45c");
+    list(
+        &mut s,
+        Vec::new(),
+        vec![progress(102, (1 << 32) - 12_345, 0)],
+    );
+    assert_eq!(statistic(&mut s), "-12345c");
+}
+
+/// `0x7e7e9a`, `0x7e7f58`: each template is the engine's string lookup (`0x819d40`, -1, 0), the
+/// plural twin first (enUS `_P1`), a number as its text.
+#[test]
+fn a_money_statistic_reads_its_templates_through_the_string_lookup() {
+    let mut s = money_script(0x20, 0);
+    s.run(r#"GOLD_AMOUNT_TEXTURE_P1 = "%dG+" SILVER_AMOUNT_TEXTURE = 7"#)
+        .unwrap();
+    list(&mut s, Vec::new(), vec![progress(102, 12_345, 0)]);
+    assert_eq!(statistic(&mut s), "1G+ 7 45C:0:0");
+    colorblind(&mut s);
+    s.run(r#"COPPER_AMOUNT_SYMBOL_P1 = " copper" SILVER_AMOUNT_SYMBOL = 0"#)
+        .unwrap();
+    assert_eq!(statistic(&mut s), "1g 230 45 copper");
+}
+
+/// The buffers: the text 3000 bytes (`0x5b586e`), the required amount 128 (`0x5b130c`,
+/// `0x5b132c`), and the two joined by `"%s / %s"` into the text's 3000 (`0x5b1373`).
+#[test]
+fn a_money_statistic_keeps_to_its_buffers() {
+    let mut s = money_script(0x21, 7);
+    s.run(r#"COPPER_AMOUNT_TEXTURE = string.rep("x", 4000) .. "%d""#)
+        .unwrap();
+    list(&mut s, Vec::new(), vec![progress(102, 5, 0)]);
+    assert_eq!(
+        statistic(&mut s),
+        format!("{} / {}", "x".repeat(1023), "x".repeat(127))
+    );
+    s.run(r#"GOLD_AMOUNT_TEXTURE = COPPER_AMOUNT_TEXTURE SILVER_AMOUNT_TEXTURE = COPPER_AMOUNT_TEXTURE"#)
+        .unwrap();
+    list(&mut s, Vec::new(), vec![progress(102, 10_101, 0)]);
+    assert_eq!(
+        statistic(&mut s),
+        format!("{0} {0} {1}", "x".repeat(1023), "x".repeat(951))
+    );
 }

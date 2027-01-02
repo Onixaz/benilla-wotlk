@@ -2,18 +2,7 @@
 //! Every link the client shows comes out of one builder (`0x61e290`) and every reader goes through
 //! one parser (`0x50f630`), so a shape can only change here.
 
-/// The item-quality palette (`0xad2d84`, eight entries), and the escape strings (`0xad2a84`).
-/// `GetItemQualityColor` answers each channel times 1/255; a quality past the table reads Common.
-pub(super) const QUALITY_COLORS: [(u8, u8, u8, &str); 8] = [
-    (0x9d, 0x9d, 0x9d, "|cff9d9d9d"), // 0 Poor
-    (0xff, 0xff, 0xff, "|cffffffff"), // 1 Common
-    (0x1e, 0xff, 0x00, "|cff1eff00"), // 2 Uncommon
-    (0x00, 0x70, 0xdd, "|cff0070dd"), // 3 Rare
-    (0xa3, 0x35, 0xee, "|cffa335ee"), // 4 Epic
-    (0xff, 0x80, 0x00, "|cffff8000"), // 5 Legendary
-    (0xe6, 0xcc, 0x80, "|cffe6cc80"), // 6 Artifact
-    (0xe6, 0xcc, 0x80, "|cffe6cc80"), // 7 Heirloom
-];
+use super::palette::quality_entry;
 
 /// What an item string carries past its id. The builder writes the gem past the third as 0, and
 /// the level is the link's own, never written back: a build stamps the active player's.
@@ -70,31 +59,24 @@ impl ItemLinkFields {
     }
 }
 
-/// The reference's integer parse over an `item:` field: an optional `-`, then digits up to the
-/// first non-digit, with no whitespace skip and no `+`. Deviation: an overflow saturates at
-/// `u32::MAX` where the reference wraps, because only a script can overflow it.
-pub(super) fn reference_atoi(s: &str) -> i64 {
+/// The reference's integer parse (`0x76f0d0`), over an `item:` field and the XML loader's integer
+/// attributes: an optional `-`, then digits up to the first non-digit, with no whitespace skip and
+/// no `+`, wrapped in 32 bits (`0x76f116`-`0x76f119`).
+pub(crate) fn reference_atoi(s: &str) -> i64 {
     let b = s.as_bytes();
     let (neg, mut i) = match b.first() {
         Some(b'-') => (true, 1),
         _ => (false, 0),
     };
-    let mut n: i64 = 0;
+    let mut n: i32 = 0;
     while let Some(&c) = b.get(i) {
         if !c.is_ascii_digit() {
             break;
         }
-        n = n
-            .saturating_mul(10)
-            .saturating_add(i64::from(c - b'0'))
-            .min(i64::from(u32::MAX));
+        n = n.wrapping_mul(10).wrapping_add(i32::from(c - b'0'));
         i += 1;
     }
-    if neg {
-        -n
-    } else {
-        n
-    }
+    i64::from(if neg { n.wrapping_neg() } else { n })
 }
 
 /// The item-link builder (`0x61e290`, format `0xa24f04`): the quality's escape, a past-the-table
@@ -107,10 +89,7 @@ pub fn item_hyperlink(
     level: u32,
     name: &str,
 ) -> String {
-    let hex = QUALITY_COLORS
-        .get(quality as usize)
-        .unwrap_or(&QUALITY_COLORS[1])
-        .3;
+    let hex = quality_entry(quality).3;
     let [g1, g2, g3] = fields.gems;
     format!(
         "{hex}|Hitem:{item_id}:{}:{g1}:{g2}:{g3}:0:{}:{}:{level}|h[{name}]|h|r",

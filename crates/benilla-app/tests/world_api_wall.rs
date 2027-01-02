@@ -69,12 +69,20 @@ const INSTRUMENT_ROOTS: &[&str] = &["art_scope", "debug_panel", "perf", "pipe_wa
 /// The `benilla-app` instruments (probes, the crash hook, the dev panels) that consume
 /// `benilla-world` like any caller. An API shaped by what a debugger wanted to poke is not the
 /// designed API, so what only they name is counted separately, outside the gate.
-const INSTRUMENT_CONSUMERS: &[&str] = &["capture", "crash", "debug_panel", "perf", "pipe_warm"];
+const INSTRUMENT_CONSUMERS: &[&str] = &[
+    "dev/capture",
+    "runtime/crash",
+    "dev/debug_panel",
+    "runtime/perf",
+    "runtime/pipe_warm",
+];
 
 /// Is this file one of the app-side instruments?
 fn is_instrument_consumer(rel: &str) -> bool {
-    let root = rel.split(['/', '.']).next().unwrap_or("");
-    INSTRUMENT_CONSUMERS.contains(&root)
+    INSTRUMENT_CONSUMERS.iter().any(|c| {
+        rel.strip_prefix(c)
+            .is_some_and(|rest| rest.starts_with(['/', '.']))
+    })
 }
 
 /// The designed API: every engine item game code may name, with the record that published it
@@ -123,11 +131,9 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("interact::WorldObject", "record"),
     ("interact::WorldPick", "record"),
     ("interact::cast_pick_ray", "record"),
-    ("interior::NodeAmbient", "record"),
     ("lighting::CharacterAmbient", "record"),
     ("lighting::LightBlob", "record"),
     ("lighting::LightOverrides", "record"),
-    ("lighting::WorldTime", "record"),
     ("lighting::WowLighting", "record"),
     ("mac_quit::MacQuitPlugin", "record"),
     ("mat_anim_table::MatAnimMirrors", "record"),
@@ -166,6 +172,9 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("rig_anim::RigAnchor", "wall"),
     ("rig_anim::RigFrame", "wall"),
     ("rig_anim::RigPose", "wall"),
+    ("rig_anim::SceneStopped", "wall"),
+    ("rig_anim::resume_scene", "wall"),
+    ("rig_anim::stop_scene", "wall"),
     ("rig_palette::RigPalettes", "record"),
     ("rig_palette::RigSkin", "record"),
     ("rig_rider::RigRider", "record"),
@@ -175,9 +184,9 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("scene_list::SceneBounds", "record"),
     ("scene_list::SetStep", "record"),
     ("schedule::SceneQueries", "record"),
-    ("schedule::WorldLive", "record"),
     ("schedule::WorldStage", "record"),
     ("schedule::WorldWork", "record"),
+    ("schedule::leave_world", "record"),
     ("sky_order::Rung", "wall"),
     ("surface::TerrainHeight", "wall"),
     ("terrain_stream::SPAWN_XY", "wall"),

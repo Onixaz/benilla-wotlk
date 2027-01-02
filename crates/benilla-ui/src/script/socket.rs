@@ -4,9 +4,9 @@
 //!
 //! The engine holds the socketed item's guid and a gem guid per socket; the stock window reads it
 //! through the verbs on `SOCKET_INFO_UPDATE` and closes on `SOCKET_INFO_CLOSE`. The socketed item
-//! is locked while it is set (`0x5c4680`). The reference re-signals the window when the item's
-//! fields change (`0x5c4ef0`) and drops a gem whose object goes (
-//! `0x5c4f40`); here [`watch`] reads both off the bag and doll snapshots each tick.
+//! is locked while it is set (`0x5c4680`). The item's enchantment update re-signals the window
+//! (`0x5c4ef0`, [`UiScript::socket_item_updated`]); an item's removal closes it or drops the gem
+//! (`0x5c4f40`, [`UiScript::socket_item_removed`]).
 
 use mlua::{Lua, Value};
 
@@ -27,8 +27,6 @@ pub struct SocketInfo {
     pub(crate) item: u64,
     /// The gem placed per socket; 0 for an empty socket.
     pub(crate) gems: [u64; MAX_SOCKETS],
-    /// The socketed item's enchant slots when last signalled, so a change re-signals the window.
-    seen: Vec<EnchantView>,
 }
 
 /// An item the player holds, found by guid: its slot, as the lock and the tooltip address it.
@@ -200,18 +198,16 @@ pub(super) fn set_item(model: &mut crate::script::ModelGuard<'_>, guid: u64) {
     let info = &mut model.socket_info;
     info.gems = [0; MAX_SOCKETS];
     info.item = guid;
-    let new = find(model, guid).map(|h| (h.position(), h.item_id(), h.enchants().to_vec()));
-    let stats = new.filter(|&(_, id, _)| super::item_stats::item_record_cached(model, id));
+    let new = find(model, guid).map(|h| (h.position(), h.item_id()));
+    let stats = new.filter(|&(_, id)| super::item_stats::item_record_cached(model, id));
     match stats {
-        Some(((bag, slot), _, enchants)) => {
-            model.socket_info.seen = enchants;
+        Some(((bag, slot), _)) => {
             cursor::set_item_lock(model, bag, slot, true);
             signal_event(model, "SOCKET_INFO_UPDATE");
         }
         // No template (`0x5c4740`): every reader tests it beside the guid, so the item reads as none.
         None => {
             model.socket_info.item = 0;
-            model.socket_info.seen.clear();
             signal_event(model, "SOCKET_INFO_CLOSE");
         }
     }
@@ -266,30 +262,6 @@ fn set_gem(
             signal_event(model, "SOCKET_INFO_UPDATE");
             Ok(true)
         }
-    }
-}
-
-/// The item watchers (`0x5c4ef0`, `0x5c4f40`) off the snapshots: the socketed item gone closes the window, its
-/// enchants changing re-signals it, and a gem gone empties its socket.
-pub(super) fn watch(model: &mut crate::script::ModelGuard<'_>) {
-    let item = model.socket_info.item;
-    let Some(held) = find(model, item) else {
-        set_item(model, 0);
-        return;
-    };
-    let mut changed = held.enchants() != model.socket_info.seen.as_slice();
-    if changed {
-        model.socket_info.seen = held.enchants().to_vec();
-    }
-    for i in 0..MAX_SOCKETS {
-        let gem = model.socket_info.gems[i];
-        if gem != 0 && find(model, gem).is_none() {
-            model.socket_info.gems[i] = 0;
-            changed = true;
-        }
-    }
-    if changed {
-        signal_event(model, "SOCKET_INFO_UPDATE");
     }
 }
 
@@ -423,16 +395,50 @@ impl super::UiScript {
         })
     }
 
+    /// Seat the engine's cells for a fixture with no bags: the socketed item and its placed gems.
+    #[cfg(any(test, feature = "fixtures"))]
+    pub fn seat_socketing(&mut self, item: u64, gems: [u64; MAX_SOCKETS]) {
+        let info = &mut self.model_mut().socket_info;
+        info.item = item;
+        info.gems = gems;
+    }
+
     /// The socketed item's guid, 0 while the window is closed.
     pub fn socket_item(&self) -> u64 {
         self.model_ref().socket_info.item
     }
 
-    /// Run [`watch`] while an item is set; idle otherwise, never touching the model.
-    pub(super) fn watch_socket_item(&mut self) {
-        if self.model_ref().socket_info.item != 0 {
-            watch(&mut self.model_mut());
+    /// An item of ours ran its enchantment update (`0x5c4ef0`, from `0x708007`): the socketed one
+    /// re-signals the window.
+    pub fn socket_item_updated(&mut self, guid: u64) {
+        if guid != 0 && self.model_ref().socket_info.item == guid {
+            signal_event(&mut self.model_mut(), "SOCKET_INFO_UPDATE");
         }
+    }
+
+    /// An item of ours left the object manager (`0x5c4f40`, from `0x70b109`): the socketed one
+    /// closes the window, a placed gem empties its socket and signals.
+    pub fn socket_item_removed(&mut self, guid: u64) {
+        let (item, gem) = {
+            let model = self.model_ref();
+            let info = &model.socket_info;
+            (info.item, info.gems.iter().position(|&g| g == guid))
+        };
+        if guid == 0 || item == 0 {
+            return;
+        }
+        if item == guid {
+            set_item(&mut self.model_mut(), 0);
+        } else if let Some(i) = gem {
+            let mut model = self.model_mut();
+            model.socket_info.gems[i] = 0;
+            signal_event(&mut model, "SOCKET_INFO_UPDATE");
+        }
+    }
+
+    /// The world leave's part (`0x5c4ee0`): the window closes.
+    pub fn leave_socketing_world(&mut self) {
+        set_item(&mut self.model_mut(), 0);
     }
 }
 
@@ -696,13 +702,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // GetSocketItemBoundTradeable() (`0x5c4ea0` → `0x5c4970`): bound, but still in its trade
-    // window (`0x709550`).
+    // window, which a binding enchant ends here (`0x709550`).
     g.set(
         "GetSocketItemBoundTradeable",
         lua.create_function(|lua, ()| {
             let model = crate::script::model_mut_of(lua);
-            let tradeable = find(&model, model.socket_info.item)
-                .is_some_and(|h| h.bound() && super::refund::bound_trade_open(&model, h.guid()));
+            let tradeable = find(&model, model.socket_info.item).is_some_and(|h| {
+                h.bound()
+                    && super::refund::bound_trade_open(&model, h.guid())
+                    && !crate::script::read_live(|l| l.trade_item_facts(h.guid()))
+                        .flatten()
+                        .is_some_and(|f| f.soulbound_enchant)
+            });
             Ok(flag(tradeable))
         })?,
     )?;
@@ -833,6 +844,32 @@ mod tests {
                 "SOCKET_INFO_CLOSE nil nil",
             ]
         );
+    }
+
+    /// The item's own updates drive the window, each signal inside the step: its enchants re-signal
+    /// it, a placed gem's removal empties its socket, the item's closes it (`0x5c4ef0`,
+    /// `0x5c4f40`); a tick signals nothing.
+    #[test]
+    fn the_items_update_and_removal_signal_as_they_land() {
+        let mut s = socketing();
+        s.run("SocketContainerItem(0, 1) PickupContainerItem(0, 2) ClickSocketButton(1)")
+            .unwrap();
+        let _ = log(&s);
+        s.socket_item_updated(14);
+        s.socket_item_removed(14);
+        s.tick(0.1);
+        assert!(log(&s).is_empty(), "another item's");
+        s.socket_item_updated(11);
+        assert_eq!(log(&s), ["SOCKET_INFO_UPDATE nil First Chest"]);
+        s.socket_item_removed(12);
+        assert_eq!(log(&s), ["SOCKET_INFO_UPDATE nil First Chest"]);
+        assert!(s.eval::<bool>("return GetNewSocketInfo(1) == nil").unwrap());
+        s.socket_item_removed(11);
+        assert_eq!(
+            log(&s).last().map(String::as_str),
+            Some("SOCKET_INFO_CLOSE nil nil")
+        );
+        assert_eq!(s.socket_item(), 0);
     }
 
     /// The socket click's clear leaves the placed gem locked (`0x5c4e5c`), and the gem it replaced comes back through the item setter as locked as it was, with no lock signal (`0x5c4e85`).

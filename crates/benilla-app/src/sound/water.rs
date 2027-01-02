@@ -1,10 +1,15 @@
-//! The water splash. The reference's per-frame water decision compares `surface − feet` against
-//! `0.4·collisionHeight`. On a crossing in either direction it plays a positioned unit sound and
-//! makes a full ring of foam, waist-deep and before swimming starts at `0.75·h`, in magma and slime
-//! as in water. Wading below the line makes only the footstep splashes, and a unit that swims makes
-//! neither ([`Splasher`]).
+//! The water splash. Every swim decision that finds its unit not swimming runs the splash line,
+//! `0.4·collisionHeight` against the depth over the feet (`0x730ded`-`0x730e4a`,
+//! [`crate::player::splash_line`]). On a crossing in either direction it plays a positioned unit
+//! sound and makes a full ring of foam, waist-deep and before swimming starts at `0.75·h`, in
+//! magma and slime as in water. Wading below the line makes only the footstep splashes, and a unit
+//! that swims makes neither.
 //!
-//! The ring is the foam's ([`crate::unit_liquid`]), which is handed the crossings
+//! The decisions are the swim deciders' own, which hand theirs over as they run
+//! ([`DryDecisions`], [`MoverDryDecisions`]): the splash decides nothing of its own, so it comes
+//! when and as the decision does, with the depth and height that decision read.
+//!
+//! The ring is the foam's ([`crate::units::unit_liquid`]), which is handed the crossings
 //! ([`LineCrossings`]): it asks for neither a race nor a sound.
 //!
 //! The sound is the race's ([`RaceSplashes`]), so a unit with no race, as servers send creatures,
@@ -15,20 +20,11 @@ use std::collections::HashMap;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::prelude::*;
 
-use benilla_assets::coords::bevy_to_wow;
-
-use crate::creature_anim::select::unify;
-use crate::creature_anim::{move_flags, MovementState};
-use crate::entities::CollisionHeight;
-use crate::net::{
-    ActiveMover, CreatureSwimming, Embodied, NetEntity, ObjectStore, RemoteMotion, Spline,
-    UnitBody, UnitMoveModes,
-};
-use crate::player::{Player, SKIPS_SWIM_DECISION};
+use crate::player::{splash_line, Decided, DryDecision, DryDecisions, MoverDryDecisions};
 use benilla_assets::WorldAssets;
 use benilla_protocol::EntityKind;
+use benilla_session::net::{ActiveMover, Embodied, NetEntity, ObjectStore};
 use benilla_world::schedule::WorldStage;
-use benilla_world::world_point::{Subject, WorldPoint};
 
 use super::kit::{play_kit_ext, KitRef, PlayExtras, Priority, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
@@ -52,83 +48,25 @@ pub(crate) struct SplashLine;
 /// (`0x7467cd`; the cap table at `0x9f2268`).
 const SPLASHES_AT_ONCE: usize = 2;
 
-/// The splash line as a fraction of the unit's collision height, on depth below the surface from
-/// the feet.
-const SPLASH_DEPTH_FRAC: f32 = 0.4;
-
-/// What [`water_splashes`] reads per unit: where it stands, then what [`unify`] makes its movement
-/// flags of, the second flags word and the race. `WorldPoint` looks up the unit's room by entity.
-type SplashQuery = (
-    Entity,
-    &'static NetEntity,
-    Ref<'static, Transform>,
-    Option<Ref<'static, CollisionHeight>>,
-    Option<&'static MovementState>,
-    Option<&'static RemoteMotion>,
-    Option<&'static Spline>,
-    Has<CreatureSwimming>,
-    Option<&'static UnitMoveModes>,
-    Option<&'static UnitBody>,
-    Has<Embodied>,
-    Option<&'static ObjectStore>,
-    Has<ActiveMover>,
-);
-
-/// Units whose depth or movement flags can have changed: depth is a function of pose and collision
-/// height, so an unmoved unit cannot cross the line. A first frame counts as changed.
-type SplashGate = Or<(
-    Changed<Transform>,
-    Changed<CollisionHeight>,
-    Changed<MovementState>,
-    Changed<RemoteMotion>,
-    Changed<UnitMoveModes>,
-    Added<CreatureSwimming>,
-)>;
-
-/// The depth of any liquid over a unit's feet at `wow`, 0 for none (`0x730d42`).
-fn depth_over_feet(world: &WorldPoint, unit: Entity, wow: [f32; 3]) -> f32 {
-    world
-        .liquid_at(Subject::Unit(unit), wow)
-        .map_or(0.0, |hit| hit.surface_z - wow[2])
-}
-
-/// What the swim decision (`0x730d10`) keeps of a unit for its splash and ring.
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// What a unit keeps for its splash.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 struct Splasher {
     /// The depth of the last decision that found the unit not swimming (`[unit+0x784]`, stored at
     /// `0x730e4a`); 0 as the unit is made (`0x73f6bf`).
     depth: f32,
-    /// Whether the unit swam as the last decision ended, which is what the next one finds.
-    swims: bool,
     /// The race byte of `UNIT_FIELD_BYTES_0` the unit was made with, which picks its sound once
     /// (`0x73feca`; `[unit+0x8f0]` has no later writer). `None` until its fields are here.
     race: Option<u8>,
 }
 
-impl Splasher {
-    /// A unit as it is made, with the swimming flag it was sent.
-    fn made(swims: bool) -> Self {
-        Self {
-            depth: 0.0,
-            swims,
-            race: None,
-        }
-    }
-
-    /// One decision of a unit `h` tall and `depth` deep, which leaves it swimming if `swims`: whether
-    /// it crossed the splash line. The flag is read before the decision changes it (`0x730db9`), so
-    /// the one that starts a swim still counts. One that finds the unit swimming neither crosses
-    /// nor keeps the depth, even as it ends the swim.
-    fn decide(&mut self, depth: f32, h: f32, swims: bool) -> bool {
-        if std::mem::replace(&mut self.swims, swims) {
-            return false;
-        }
-        // The line stays unrounded on the x87 (`0x730ded`-`0x730df3`): `0.4f · h` is exact in `f64`.
-        let line = f64::from(SPLASH_DEPTH_FRAC) * f64::from(h);
-        let before = std::mem::replace(&mut self.depth, depth);
-        (line < f64::from(depth)) != (line < f64::from(before))
-    }
-}
+/// What [`water_splashes`] reads of a decided unit: its kind, where it is, its fields for the race,
+/// and whether it is the active mover.
+type SplashQuery = (
+    &'static NetEntity,
+    &'static Transform,
+    Option<&'static ObjectStore>,
+    Has<ActiveMover>,
+);
 
 /// Whether [`SPLASHES_AT_ONCE`] splashes sound already, whichever units made them.
 fn splashes_full(out: &SoundOutput, splashes: &RaceSplashes) -> bool {
@@ -136,12 +74,15 @@ fn splashes_full(out: &SoundOutput, splashes: &RaceSplashes) -> bool {
     out.channels.iter().filter(|c| is_splash(c.kit)).count() >= SPLASHES_AT_ONCE
 }
 
-/// Finds the units that cross their `0.4·h` depth line, in either direction, while they do not swim:
-/// states them for the foam and plays their splash.
+/// Runs the splash line of each of the frame's decisions that found its unit not swimming, in the
+/// order they ran: states the crossings for the foam and plays their splash.
+#[allow(clippy::too_many_arguments)]
 fn water_splashes(
-    units: Query<SplashQuery, (With<NetEntity>, SplashGate)>,
-    world: WorldPoint,
-    player: Option<Res<Player>>,
+    units: Query<SplashQuery>,
+    mover: Query<Entity, With<Embodied>>,
+    mut decided: ResMut<DryDecisions>,
+    mut ours: Option<ResMut<MoverDryDecisions>>,
+    mut gone: RemovedComponents<NetEntity>,
     splashes: Option<Res<RaceSplashes>>,
     mut splashers: Local<EntityHashMap<Splasher>>,
     mut crossings: ResMut<LineCrossings>,
@@ -152,69 +93,51 @@ fn water_splashes(
     listener: Res<AudioListener>,
 ) {
     crossings.0.clear();
+    for e in gone.read() {
+        splashers.remove(&e);
+    }
     let listener = listener.pos;
-    for (
-        entity,
-        net,
-        transform,
-        collision,
-        movement,
-        remote,
-        spline,
-        marked,
-        modes,
-        body,
-        embodied,
-        store,
-        own,
-    ) in &units
+    let mut all = std::mem::take(&mut decided.0);
+    if let Some(ours) = ours.as_deref_mut().filter(|o| !o.0.is_empty()) {
+        all.append(&mut ours.0);
+    }
+    for DryDecision {
+        unit,
+        depth,
+        h,
+        create,
+    } in all
     {
+        let entity = match unit {
+            Decided::Unit(e) => e,
+            Decided::Mover => match mover.single() {
+                Ok(e) => e,
+                Err(_) => continue,
+            },
+        };
+        let Ok((net, transform, store, own)) = units.get(entity) else {
+            continue;
+        };
         // Only a unit has the race byte: a corpse keeps an item there.
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
         }
-        let flags2 = match player.as_deref().filter(|_| embodied) {
-            Some(player) => player.move_flags2(),
-            None => body.map_or(0, |b| b.block.flags2),
-        };
-        // The second word's `0x4` skips the whole decision (`0x730d1f`).
-        if flags2 & SKIPS_SWIM_DECISION != 0 {
-            continue;
-        }
-        let swims = |marked| {
-            unify(movement, remote, spline, None, marked, modes)
-                .flags
-                .intersects(move_flags::SWIMMING)
-        };
-        let first = !splashers.contains_key(&entity);
-        // The mark is the decision's own, so a new unit has only the flag it was sent.
-        let splasher = splashers
-            .entry(entity)
-            .or_insert_with(|| Splasher::made(swims(false)));
+        let splasher = splashers.entry(entity).or_default();
         if let (None, Some(store)) = (splasher.race, store) {
             splasher.race = Some(store.0.unit_race().unwrap_or(0));
         }
-        let moved = transform.is_changed() || collision.as_ref().is_some_and(|c| c.is_changed());
-        if !moved {
-            splasher.swims = swims(marked);
-            continue;
-        }
-        let wow = bevy_to_wow(transform.translation);
-        // `None` only before the stamp runs; the constructor default covers it, as in the
-        // reference.
-        let h = collision.map_or_else(CollisionHeight::default, |c| *c).0;
-        // By the unit's room claim, so a lake overhead does not splash a unit dry beneath it.
-        let depth = depth_over_feet(&world, entity, wow);
-        if !splasher.decide(depth, h, swims(marked)) {
+        if !splash_line(&mut splasher.depth, depth, h) {
             continue;
         }
         // Everything below is the sound's alone.
         crossings.0.insert(entity);
-        // The first decision of a unit that is no player has no sound: its create runs it
-        // (`0x73fd0b`) before it sets the splash kit (`0x73fef2`). A player's runs after both
-        // (`0x6e8397`), so one that comes into view waist-deep splashes.
-        let silent = first && net.kind != EntityKind::Player;
-        if silent {
+        // A decision on the constructor's height has no sound: it runs (`0x73fd0b`, or in the
+        // constructor for a body created still, `0x73fb44`) before the create sets the splash kit
+        // (`0x73fef2`). The constructor's reads no liquid (no map entity yet, `0x77f1e8`), so dry
+        // it stores 0 and never crosses, and swimming it stops the swim (`0x730e8f`), which makes
+        // the next decision a dry one. A player's init runs after both (`0x6e8397`), on its own
+        // height at the real depth, and sounds when that line lies under the depth, still or moving.
+        if create {
             continue;
         }
         // A race with no `ChrRaces` row has no sound (`0x73fed6`), whatever the unit's kind or model.
@@ -254,27 +177,30 @@ fn water_splashes(
 
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
-    app.init_resource::<LineCrossings>().add_systems(
-        PostUpdate,
-        water_splashes
-            .in_set(SplashLine)
-            .in_set(super::SoundPlays)
-            .in_set(WorldStage::Present),
-    );
+    app.init_resource::<LineCrossings>()
+        .init_resource::<DryDecisions>()
+        .init_resource::<MoverDryDecisions>()
+        .add_systems(
+            PostUpdate,
+            water_splashes
+                .in_set(SplashLine)
+                .in_set(super::SoundPlays)
+                .in_set(WorldStage::Present),
+        );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_formats::LiquidKind::*;
-    use bevy::ecs::system::{RunSystemOnce, SystemId};
+    use bevy::ecs::system::SystemId;
 
     /// `CharacterSplashSoundMedium`, every race's but the Dwarf's, and `CharacterSplashSoundSmall`.
     const MEDIUM: u32 = 1096;
     const SMALL: u32 = 1090;
-
     const HUMAN: u8 = 1;
     const DWARF: u8 = 3;
+    /// The tests' units are 2 yd tall, with the splash line at 0.8 yd.
+    const H: f32 = 2.0;
 
     /// The fields of a unit of `race`; its class byte is set, as a creature's is too.
     fn of_race(race: u8) -> ObjectStore {
@@ -284,51 +210,20 @@ mod tests {
         )]))
     }
 
-    /// A dry unit; the tests' are 2 yd tall, with the splash line at 0.8 yd.
-    const DRY: Splasher = Splasher {
-        depth: 0.0,
-        swims: false,
-        race: None,
-    };
-
-    /// The depth over the feet, and so the splash line, is the same in every kind of liquid.
-    #[test]
-    fn magma_and_slime_have_a_splash_line_as_water_has() {
-        for kind in [Still, Ocean, Slime, Magma] {
-            for (depth, past) in [(0.7, false), (0.9, true)] {
-                let mut world = World::new();
-                benilla_world::world_point::init_world_point_resources(&mut world);
-                benilla_world::world_point::lay_liquid_for_tests(&mut world, kind, depth);
-                let unit = world.spawn_empty().id();
-                let got = world
-                    .run_system_once(move |point: WorldPoint| {
-                        depth_over_feet(&point, unit, [0.0; 3])
-                    })
-                    .unwrap();
-                let mut splasher = DRY;
-                assert_eq!(
-                    splasher.decide(got, 2.0, false),
-                    past,
-                    "{kind:?} {depth} yd"
-                );
-            }
-        }
-    }
-
     /// Either way over the line splashes, once; at the line itself a unit is not past it.
     #[test]
     fn a_crossing_splashes_either_way() {
-        let mut unit = DRY;
-        let line = SPLASH_DEPTH_FRAC * 2.0;
+        let mut last = 0.0;
         for (depth, splashes) in [
             (0.5, false),
-            (line, false),
+            (0.8, false),
             (0.9, true),
             (1.2, false),
-            (line, true),
+            (0.8, true),
             (0.0, false),
         ] {
-            assert_eq!(unit.decide(depth, 2.0, false), splashes, "to {depth}");
+            assert_eq!(splash_line(&mut last, depth, H), splashes, "to {depth}");
+            assert_eq!(last, depth, "every dry decision keeps its depth");
         }
     }
 
@@ -340,96 +235,74 @@ mod tests {
         let h = f32::from_bits(0x4001fbe7);
         let at = f32::from_bits(0x3f4ff972);
         let under = f32::from_bits(0x3f4ff971);
-        let past = |depth| {
-            let mut unit = DRY;
-            unit.decide(depth, h, false)
-        };
+        let past = |depth| splash_line(&mut 0.0, depth, h);
         assert!(past(at), "the line's f32 is past it");
         assert!(!past(under), "one step less is not");
         assert!(!past(f32::NAN), "a NaN depth is not past it");
-        let mut unit = DRY;
-        assert!(unit.decide(at, h, false));
-        assert!(unit.decide(under, h, false), "back over it");
-        assert!(unit.decide(1.5, h, false));
+        let mut last = 0.0;
+        assert!(splash_line(&mut last, at, h));
+        assert!(splash_line(&mut last, under, h), "back over it");
+        assert!(splash_line(&mut last, 1.5, h));
         assert!(
-            unit.decide(f32::NAN, h, false),
+            splash_line(&mut last, f32::NAN, h),
             "nor is a NaN after a deep one"
         );
     }
 
-    /// The decision that starts a swim splashes (a jump into deep water); none that finds the unit
-    /// swimming does, or keeps its depth, the one that ends the swim included.
-    #[test]
-    fn a_swimmer_crosses_the_line_in_silence() {
-        let mut unit = DRY;
-        assert!(unit.decide(3.0, 2.0, true), "the jump in");
-        assert!(!unit.decide(0.2, 2.0, true), "swimming, out of the water");
-        assert!(!unit.decide(3.0, 2.0, true), "and back");
-        assert!(!unit.decide(0.2, 2.0, false), "the decision that ends it");
-        assert_eq!(unit.depth, 3.0, "the depth before the swim");
-        assert!(unit.decide(0.2, 2.0, false), "the next one, on foot");
-    }
-
-    /// A unit sent as swimming has crossed nothing yet: it splashes as it stops, waist-deep, and
-    /// again as it leaves the water.
-    #[test]
-    fn a_unit_first_seen_swimming_splashes_when_it_stands() {
-        let mut unit = Splasher::made(true);
-        assert!(!unit.decide(3.0, 2.0, true));
-        assert!(!unit.decide(1.4, 2.0, false));
-        assert!(unit.decide(1.4, 2.0, false), "it stands");
-        assert!(unit.decide(0.5, 2.0, false), "it walks out");
-    }
-
-    /// The splash system with no sounds at all, and a unit of the default height, about 2 yd, its feet
-    /// at `feet`, in a liquid of kind `liquid` whose surface is at 1 yd.
-    fn soundless(
-        liquid: benilla_formats::LiquidKind,
-        kind: EntityKind,
-        race: u8,
-        feet: f32,
-    ) -> (World, Entity, SystemId) {
+    /// The splash system with no sounds at all, and a unit of `kind` and `race` at the origin.
+    fn soundless(kind: EntityKind, race: u8) -> (World, Entity, SystemId) {
         let mut world = World::new();
-        benilla_world::world_point::init_world_point_resources(&mut world);
-        benilla_world::world_point::lay_liquid_for_tests(&mut world, liquid, 1.0);
         super::super::glue::test_rig(&mut world);
         world.init_resource::<AudioListener>();
         world.init_resource::<LineCrossings>();
+        world.init_resource::<DryDecisions>();
+        world.init_resource::<MoverDryDecisions>();
         let net = NetEntity {
             kind,
             display_id: None,
             scale: 1.0,
         };
-        let at = Transform::from_xyz(0.0, feet, 0.0);
-        let unit = world.spawn((net, at, of_race(race))).id();
+        let unit = world.spawn((net, Transform::default(), of_race(race))).id();
         let splashes = world.register_system(water_splashes);
         (world, unit, splashes)
     }
 
     /// [`soundless`] with the install's sounds.
-    fn liquids(
-        liquid: benilla_formats::LiquidKind,
-        kind: EntityKind,
-        race: u8,
-        feet: f32,
-    ) -> Option<(World, Entity, SystemId)> {
+    fn sounding(kind: EntityKind, race: u8) -> Option<(World, Entity, SystemId)> {
         let data = benilla_formats::wow_data_or_skip!(None);
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let (mut world, unit, splashes) = soundless(liquid, kind, race, feet);
+        let (mut world, unit, splashes) = soundless(kind, race);
         let kits = benilla_formats::load_race_splash_sounds(&mut chain).expect("ChrRaces");
         world.insert_resource(RaceSplashes(kits));
         super::super::deviceless_rig(&mut world, chain);
         Some((world, unit, splashes))
     }
 
-    /// [`liquids`] in still water, with a unit that has a Human's splash.
-    fn waters(kind: EntityKind, feet: f32) -> Option<(World, Entity, SystemId)> {
-        liquids(Still, kind, HUMAN, feet)
+    /// A dry decision of `unit` at `depth`, not a create's.
+    fn dry(unit: Entity, depth: f32) -> DryDecision {
+        DryDecision {
+            unit: Decided::Unit(unit),
+            depth,
+            h: H,
+            create: false,
+        }
     }
 
-    /// Runs the system and says which of the two splashes were ever played.
-    fn sounds(world: &mut World, splashes: SystemId) -> Vec<u32> {
+    /// Hands the system `decisions` and runs it: which units it states for the ring.
+    fn crossings(world: &mut World, splashes: SystemId, decisions: &[DryDecision]) -> Vec<Entity> {
+        world
+            .resource_mut::<DryDecisions>()
+            .0
+            .extend_from_slice(decisions);
         world.run_system(splashes).unwrap();
+        assert!(world.resource::<DryDecisions>().0.is_empty(), "all taken");
+        let crossings = &world.resource::<LineCrossings>().0;
+        crossings.iter().copied().collect()
+    }
+
+    /// Hands the system `decisions` and runs it: which of the two splashes were ever played.
+    fn sounds(world: &mut World, splashes: SystemId, decisions: &[DryDecision]) -> Vec<u32> {
+        crossings(world, splashes, decisions);
         let kits = world.resource::<SoundKits>();
         [SMALL, MEDIUM]
             .into_iter()
@@ -437,94 +310,169 @@ mod tests {
             .collect()
     }
 
-    /// Runs the system with the unit over the liquid, then on the bed, 1 yd deep, and says which
-    /// splashes were played.
+    /// The decision over the liquid, then the one on the bed, 1 yd deep: which splashes played.
     fn sinks(world: &mut World, unit: Entity, splashes: SystemId) -> Vec<u32> {
-        assert!(sounds(world, splashes).is_empty(), "over it");
-        world.get_mut::<Transform>(unit).unwrap().translation.y = 0.0;
-        sounds(world, splashes)
+        assert!(
+            sounds(world, splashes, &[dry(unit, -1.0)]).is_empty(),
+            "over it"
+        );
+        sounds(world, splashes, &[dry(unit, 1.0)])
     }
 
-    /// Runs the system and says whether a splash was ever played.
-    fn splashed(world: &mut World, splashes: SystemId) -> bool {
-        !sounds(world, splashes).is_empty()
-    }
-
-    /// Runs the system and says which units it states for the ring.
-    fn crossings(world: &mut World, splashes: SystemId) -> Vec<Entity> {
-        world.run_system(splashes).unwrap();
-        let crossings = &world.resource::<LineCrossings>().0;
-        crossings.iter().copied().collect()
-    }
-
-    /// The ring asks for no sound: not for a loaded kit, nor for a race. It comes in the frame of the
-    /// crossing alone, out of the liquid as into it.
+    /// The ring asks for no sound: not for a loaded kit, nor for a race. It comes with the
+    /// decision that crosses alone, out of the liquid as into it.
     #[test]
     fn a_crossing_is_stated_for_the_ring_without_a_sound() {
-        for liquid in [Still, Slime, Magma] {
-            for (kind, race) in [
-                (EntityKind::Player, HUMAN),
-                (EntityKind::Unit, HUMAN),
-                (EntityKind::Unit, 0),
-            ] {
-                let (mut world, unit, splashes) = soundless(liquid, kind, race, 3.0);
-                let case = format!("{liquid:?} {kind:?} race {race}");
-                for (feet, crosses) in [(3.0, false), (0.0, true), (-0.1, false), (0.5, true)] {
-                    world.get_mut::<Transform>(unit).unwrap().translation.y = feet;
-                    let want = Vec::from_iter(crosses.then_some(unit));
-                    assert_eq!(crossings(&mut world, splashes), want, "{case}, to {feet}");
-                    let still = crossings(&mut world, splashes);
-                    assert!(still.is_empty(), "{case}, unmoved at {feet}");
-                }
+        for (kind, race) in [
+            (EntityKind::Player, HUMAN),
+            (EntityKind::Unit, HUMAN),
+            (EntityKind::Unit, 0),
+        ] {
+            let (mut world, unit, splashes) = soundless(kind, race);
+            let case = format!("{kind:?} race {race}");
+            for (depth, crosses) in [(-2.0, false), (1.0, true), (1.1, false), (0.5, true)] {
+                let want = Vec::from_iter(crosses.then_some(unit));
+                let got = crossings(&mut world, splashes, &[dry(unit, depth)]);
+                assert_eq!(got, want, "{case}, to {depth}");
+                assert!(
+                    crossings(&mut world, splashes, &[]).is_empty(),
+                    "{case}, no decision"
+                );
             }
         }
     }
 
-    /// A creature first seen waist-deep is silent, but its decision has crossed the line. One sent as
-    /// swimming has not, nor has a corpse, which makes no decision.
+    /// A unit that moves makes no crossing of its own: only a decision does, so a unit carried
+    /// over its line with no decision (a still rider, a seated passenger) makes none, and one whose
+    /// decisions found it swimming keeps the depth of its last dry one (`[unit+0x784]`).
     #[test]
-    fn a_first_sight_waist_deep_is_stated_for_the_ring() {
-        use move_flags::{MoveFlags, SWIMMING};
-        for (kind, sent, crosses) in [
-            (EntityKind::Player, MoveFlags::empty(), true),
-            (EntityKind::Unit, MoveFlags::empty(), true),
-            (EntityKind::Player, SWIMMING, false),
-            (EntityKind::Unit, SWIMMING, false),
-            (EntityKind::Corpse, MoveFlags::empty(), false),
+    fn only_a_decision_crosses_the_line() {
+        let (mut world, unit, splashes) = soundless(EntityKind::Unit, HUMAN);
+        world.get_mut::<Transform>(unit).unwrap().translation.y = -1.0;
+        assert!(
+            crossings(&mut world, splashes, &[]).is_empty(),
+            "moved alone"
+        );
+        assert_eq!(crossings(&mut world, splashes, &[dry(unit, 1.0)]), [unit]);
+        // Swimming decisions hand nothing on; the next dry one is measured from 1.0.
+        assert!(crossings(&mut world, splashes, &[]).is_empty());
+        assert_eq!(crossings(&mut world, splashes, &[dry(unit, 0.2)]), [unit]);
+    }
+
+    /// Each of a frame's decisions runs the line in turn, each on its own unit's last depth.
+    #[test]
+    fn decisions_run_in_order_each_on_its_own_unit() {
+        let (mut world, unit, splashes) = soundless(EntityKind::Unit, HUMAN);
+        let net = NetEntity {
+            kind: EntityKind::Unit,
+            display_id: None,
+            scale: 1.0,
+        };
+        let other = world
+            .spawn((net, Transform::default(), of_race(HUMAN)))
+            .id();
+        let got = crossings(&mut world, splashes, &[dry(unit, 1.0), dry(other, 0.5)]);
+        assert_eq!(got, [unit]);
+        let got = crossings(&mut world, splashes, &[dry(other, 1.0), dry(unit, 1.2)]);
+        assert_eq!(got, [other]);
+    }
+
+    /// A creature's create decision, on the constructor's height, crosses for the ring but has no
+    /// sound yet (`0x73fd0b` before `0x73fef2`); a player's init, and any later decision, splashes.
+    /// The record's `create` is what silences it, whatever the unit's kind.
+    #[test]
+    fn a_create_s_crossing_is_silent() {
+        for (kind, create, want) in [
+            (EntityKind::Unit, true, None),
+            (EntityKind::Unit, false, Some(MEDIUM)),
+            (EntityKind::Player, true, None),
+            (EntityKind::Player, false, Some(MEDIUM)),
         ] {
-            let (mut world, unit, splashes) = soundless(Still, kind, HUMAN, 0.0);
-            world.entity_mut(unit).insert(UnitMoveModes(sent));
-            let want = Vec::from_iter(crosses.then_some(unit));
-            assert_eq!(crossings(&mut world, splashes), want, "{kind:?} {sent:?}");
+            let Some((mut world, unit, splashes)) = sounding(kind, HUMAN) else {
+                return;
+            };
+            let first = DryDecision {
+                create,
+                ..dry(unit, 1.0)
+            };
+            let got = sounds(&mut world, splashes, &[first]);
+            assert_eq!(got, Vec::from_iter(want), "{kind:?} create {create}");
+            assert_eq!(world.resource::<LineCrossings>().0.len(), 1, "the ring");
         }
     }
 
-    /// The sound is the race's, for a player and a creature alike, in every kind of liquid. A race
-    /// with no row has none: 0, which servers send for creatures, and one past the last.
+    /// A player created still, waist-deep: the constructor's decision reads no liquid, since the
+    /// unit's map entity is made after it (`0x743760` -> `0x7438b0`; `0x77f1e8`), so at depth 0 it
+    /// neither crosses nor stores anything but 0 (`0x730e4a`). The init's at the real depth, on its
+    /// own height and with the splash kit set (`0x6e8397` after `0x73fef2`), crosses and sounds when
+    /// its line lies under the depth (`0x730df9`/`0x730e0c`). Each decision runs on its own.
+    #[test]
+    fn a_still_player_waist_deep_splashes_on_its_own_height() {
+        use crate::player::DEFAULT_COLLISION_HEIGHT as CTOR;
+        // Lines at 0.4·h against depth 1.0: 0.5's 0.2 and 2.0's 0.8 under it, 3.0's 1.2 over.
+        for (own, want) in [(0.5, Some(MEDIUM)), (2.0, Some(MEDIUM)), (3.0, None)] {
+            let Some((mut world, unit, splashes)) = sounding(EntityKind::Player, HUMAN) else {
+                return;
+            };
+            let ctor = DryDecision {
+                h: CTOR,
+                create: true,
+                ..dry(unit, 0.0)
+            };
+            let init = DryDecision {
+                h: own,
+                ..dry(unit, 1.0)
+            };
+            let first = crossings(&mut world, splashes, &[ctor]);
+            assert!(first.is_empty(), "no crossing at depth 0, own height {own}");
+            let got = sounds(&mut world, splashes, &[init]);
+            assert_eq!(got, Vec::from_iter(want), "the init's, own height {own}");
+            let rang = !world.resource::<LineCrossings>().0.is_empty();
+            assert_eq!(rang, want.is_some(), "its ring, own height {own}");
+        }
+    }
+
+    /// The mover's decisions are the player's, handed on as the movement idle ends
+    /// ([`crate::player::Player::dry_decisions`] to [`MoverDryDecisions`]), for the body we drive.
+    #[test]
+    fn the_mover_s_decisions_are_the_body_we_drive() {
+        let (mut world, unit, splashes) = soundless(EntityKind::Player, HUMAN);
+        world.entity_mut(unit).insert(Embodied);
+        let mut player = crate::player::Player::default();
+        player.dry_decisions.push(DryDecision {
+            unit: Decided::Mover,
+            ..dry(unit, 1.0)
+        });
+        world.insert_resource(player);
+        crate::player::hand_mover_decisions_on(&mut world);
+        let player = world.resource::<crate::player::Player>();
+        assert!(player.dry_decisions.is_empty(), "handed on");
+        assert_eq!(crossings(&mut world, splashes, &[]), [unit]);
+        assert!(world.resource::<MoverDryDecisions>().0.is_empty(), "taken");
+    }
+
+    /// The sound is the race's, for a player and a creature alike. A race with no row has none: 0,
+    /// which servers send for creatures, and one past the last.
     #[test]
     fn a_unit_splashes_with_its_races_sound() {
-        for (liquid, race, want) in [
-            (Still, HUMAN, Some(MEDIUM)),
-            (Still, DWARF, Some(SMALL)),
-            (Still, 0, None),
-            (Still, 22, None),
-            (Slime, HUMAN, Some(MEDIUM)),
-            (Slime, 0, None),
-            (Magma, HUMAN, Some(MEDIUM)),
-            (Magma, 0, None),
+        for (race, want) in [
+            (HUMAN, Some(MEDIUM)),
+            (DWARF, Some(SMALL)),
+            (0, None),
+            (22, None),
         ] {
             for kind in [EntityKind::Player, EntityKind::Unit] {
-                let Some((mut world, unit, splashes)) = liquids(liquid, kind, race, 3.0) else {
+                let Some((mut world, unit, splashes)) = sounding(kind, race) else {
                     return;
                 };
                 let got = sinks(&mut world, unit, splashes);
-                assert_eq!(got, Vec::from_iter(want), "{liquid:?} {kind:?} race {race}");
+                assert_eq!(got, Vec::from_iter(want), "{kind:?} race {race}");
             }
         }
     }
 
-    /// The sound is picked once, as the unit is made: neither a later race byte nor a morph and a
-    /// mount change it.
+    /// The sound is picked once, at the unit's first decision: neither a later race byte nor a
+    /// morph and a mount change it.
     #[test]
     fn a_later_race_or_model_does_not_change_the_splash() {
         use benilla_protocol::field::{
@@ -543,84 +491,30 @@ mod tests {
                 SMALL,
             ),
         ] {
-            let Some((mut world, unit, splashes)) = liquids(Still, EntityKind::Player, made, 3.0)
-            else {
+            let Some((mut world, unit, splashes)) = sounding(EntityKind::Player, made) else {
                 return;
             };
-            assert!(
-                !splashed(&mut world, splashes),
-                "over it, with the race it was made with"
-            );
+            assert!(sounds(&mut world, splashes, &[dry(unit, -1.0)]).is_empty());
             world.entity_mut(unit).insert(later);
-            assert_eq!(sinks(&mut world, unit, splashes), [want]);
+            assert_eq!(sounds(&mut world, splashes, &[dry(unit, 1.0)]), [want]);
         }
     }
 
     /// Only a unit splashes: a corpse has an item where a unit has its race.
     #[test]
     fn a_corpse_does_not_splash() {
-        let Some((mut world, corpse, splashes)) = waters(EntityKind::Corpse, 3.0) else {
+        let Some((mut world, corpse, splashes)) = sounding(EntityKind::Corpse, HUMAN) else {
             return;
         };
         assert!(sinks(&mut world, corpse, splashes).is_empty());
-    }
-
-    /// A player that comes into view waist-deep splashes, but not one sent as swimming, nor a
-    /// creature, though it has a race.
-    #[test]
-    fn a_player_first_seen_in_water_splashes_and_a_creature_does_not() {
-        for (kind, sent, splash) in [
-            (EntityKind::Player, move_flags::MoveFlags::empty(), true),
-            (EntityKind::Unit, move_flags::MoveFlags::empty(), false),
-            (EntityKind::Player, move_flags::SWIMMING, false),
-        ] {
-            let Some((mut world, unit, splashes)) = waters(kind, 0.0) else {
-                return;
-            };
-            world.entity_mut(unit).insert(UnitMoveModes(sent));
-            assert_eq!(splashed(&mut world, splashes), splash, "{kind:?} {sent:?}");
-        }
-    }
-
-    /// A unit that swims, by the mark or by the flag it was sent, crosses the line in silence and
-    /// without a ring, and so does one whose second word skips the decision.
-    #[test]
-    fn a_swimming_unit_is_silent_through_the_system() {
-        for case in ["on foot", "marked", "sent", "skips"] {
-            let Some((mut world, unit, splashes)) = waters(EntityKind::Unit, 3.0) else {
-                return;
-            };
-            assert!(!splashed(&mut world, splashes), "over the water");
-            let mut e = world.entity_mut(unit);
-            match case {
-                "marked" => {
-                    e.insert(CreatureSwimming);
-                }
-                "sent" => {
-                    e.insert(UnitMoveModes(move_flags::SWIMMING));
-                }
-                "skips" => {
-                    let mut body = UnitBody::default();
-                    body.block.flags2 = SKIPS_SWIM_DECISION;
-                    e.insert(body);
-                }
-                _ => {}
-            }
-            // Its flags change while it stands still, so the next decision finds it swimming.
-            assert!(!splashed(&mut world, splashes), "{case}, unmoved");
-            world.get_mut::<Transform>(unit).unwrap().translation.y = 0.0;
-            let on_foot = case == "on foot";
-            assert_eq!(splashed(&mut world, splashes), on_foot, "{case}");
-            let crossed = world.resource::<LineCrossings>().0.contains(&unit);
-            assert_eq!(crossed, on_foot, "{case}, the ring");
-        }
+        assert!(world.resource::<LineCrossings>().0.is_empty());
     }
 
     /// With no `ChrRaces` loaded, or no fields yet, there is no race to go by.
     #[test]
     fn missing_data_is_silent() {
         for table in [false, true] {
-            let Some((mut world, unit, splashes)) = waters(EntityKind::Player, 3.0) else {
+            let Some((mut world, unit, splashes)) = sounding(EntityKind::Player, HUMAN) else {
                 return;
             };
             let unit = if table {
@@ -629,10 +523,7 @@ mod tests {
                     display_id: None,
                     scale: 1.0,
                 };
-                let at = Transform::from_xyz(0.0, 3.0, 0.0);
-                let bare = world.spawn((net, at)).id();
-                world.run_system(splashes).unwrap();
-                bare
+                world.spawn((net, Transform::default())).id()
             } else {
                 world.remove_resource::<RaceSplashes>();
                 unit
@@ -656,7 +547,7 @@ mod tests {
             (vec![], vec![MEDIUM, MEDIUM], false),
             (vec![MEDIUM], vec![OTHER, OTHER], true),
         ] {
-            let Some((mut world, unit, splashes)) = waters(EntityKind::Player, 3.0) else {
+            let Some((mut world, unit, splashes)) = sounding(EntityKind::Player, HUMAN) else {
                 return;
             };
             let mut device = mock_manager();
@@ -679,7 +570,7 @@ mod tests {
     #[test]
     fn the_active_movers_splash_has_no_position() {
         for (kind, case, own, _) in super::super::OWN_CASES {
-            let Some((mut world, unit, splashes)) = liquids(Still, kind, HUMAN, 3.0) else {
+            let Some((mut world, unit, splashes)) = sounding(kind, HUMAN) else {
                 return;
             };
             super::super::stand_off(&mut world, unit, case);

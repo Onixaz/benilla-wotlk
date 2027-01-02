@@ -13,6 +13,8 @@ use bevy::ecs::entity::EntityHashSet;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
 
+use benilla_protocol::EntityKind;
+use benilla_session::net::NetEntity;
 use benilla_world::billboard::BillboardCard;
 use benilla_world::mesh_tag::HIGHLIGHT_BIT;
 
@@ -42,28 +44,44 @@ pub(super) fn apply_highlight(
     hovered: Res<Hovered>,
     hovered_go: Res<HoveredObject>,
     selection: Res<Selection>,
-    stores: Query<&crate::net::ObjectStore>,
-    templates: Option<Res<crate::go_templates::GameObjectTemplates>>,
-    destructibles: Option<Res<crate::entities::destructible::Destructibles>>,
+    stores: Query<&benilla_session::net::ObjectStore>,
+    templates: Option<Res<crate::game_world::go_templates::GameObjectTemplates>>,
+    destructibles: Option<Res<crate::units::entities::destructible::Destructibles>>,
     no_glow: Query<(), NoGlow>,
+    (units, creatures): (
+        Query<&NetEntity>,
+        Option<Res<crate::units::entities::Creatures>>,
+    ),
     children: Query<&Children>,
     mut cards: Query<(&BillboardCard, &mut MeshTag)>,
     mut tags: Query<&mut MeshTag, Without<BillboardCard>>,
     // The entities of the trees lit in the last frame and of those lit now, kept for their capacity.
     (mut was_glowing, mut glowing): (Local<EntityHashSet>, Local<EntityHashSet>),
-    (world_ui, unit_highlights): (Res<crate::ui_script::WorldUiShown>, Res<UnitHighlights>),
+    (world_ui, unit_highlights): (
+        Res<crate::ui_host::script::WorldUiShown>,
+        Res<UnitHighlights>,
+    ),
 ) {
     // Both reasons are set while the UI shows or `unitHighlights` is on (`0x51f84a`, `0x524d1b`),
     // and re-tested when either moves (`0x513cf0`).
     let lit = world_ui.0 || unit_highlights.0;
-    // A GameObject's own suppression check runs for the mouseover and the target reason alike, and
-    // a suppressed one sets no glow (`0x743c70`, `0x70ca90`); a unit or a corpse is never gated.
+    // The set asks the object for both reasons and leaves a refusing one's model alone
+    // (`0x743c90`). A unit or a player refuses by its current display's model flag (`0x6e6ed0`),
+    // a GameObject by its own check (`0x70ca90`), a corpse never (`0x8e5250`).
+    let model_lights = |e: Entity| {
+        let display = units
+            .get(e)
+            .ok()
+            .filter(|net| matches!(net.kind, EntityKind::Unit | EntityKind::Player))
+            .and_then(|net| net.display_id);
+        !display.is_some_and(|d| creatures.as_deref().is_some_and(|c| c.refuses_highlight(d)))
+    };
     let allowed = |e: Entity, guid: Option<u64>| {
         let Some(guid) = guid.filter(|&g| benilla_protocol::guid::is_gameobject(g)) else {
             return true;
         };
         stores.get(e).map_or(true, |store| {
-            crate::entities::destructible::highlight_allowed(
+            crate::units::entities::destructible::highlight_allowed(
                 store,
                 templates.as_deref().and_then(|t| t.get(guid)),
                 destructibles.as_deref(),
@@ -75,7 +93,9 @@ pub(super) fn apply_highlight(
         .target
         .filter(|_| hovered.any().is_none() || go_is_nearest(&hovered, &hovered_go));
     // A suppressed GameObject still holds the mouseover, so a unit behind it stays dark.
-    let unit_hover = hovered.target.filter(|_| go_pick.is_none());
+    let unit_hover = hovered
+        .target
+        .filter(|&e| go_pick.is_none() && model_lights(e));
     // A hovered corpse brightens too: the mouseover brighten runs before the publisher's type
     // switch. Gated like its name plate: a bone pile with nothing to take publishes no mouseover.
     let corpse_hover = hovered
@@ -83,7 +103,9 @@ pub(super) fn apply_highlight(
         .filter(|_| go_pick.is_none())
         .filter(|e| stores.get(*e).is_ok_and(super::corpse_mouseover_eligible));
     let go = go_pick.filter(|&e| allowed(e, hovered_go.guid));
-    let target = selection.target.filter(|&e| allowed(e, selection.guid));
+    let target = selection
+        .target
+        .filter(|&e| model_lights(e) && allowed(e, selection.guid));
     let mut want: Vec<Entity> = Vec::new();
     for root in [unit_hover, corpse_hover, go, target]
         .into_iter()
@@ -117,7 +139,7 @@ pub(super) fn apply_highlight(
 /// groups (`0x7964a0`), and an attached model with its own look, which adds none of its parent's
 /// glow (`0x82e1d0`).
 type NoGlow = Or<(
-    With<crate::entities::WmoDoodadProp>,
+    With<crate::units::entities::WmoDoodadProp>,
     With<benilla_world::model_fade::OwnLook>,
 )>;
 
@@ -161,11 +183,11 @@ fn set_bit(mut tag: Mut<MeshTag>, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entities::destructible::Destructibles;
-    use crate::entities::WmoDoodadProp;
-    use crate::net::ObjectStore;
+    use crate::units::entities::destructible::Destructibles;
+    use crate::units::entities::WmoDoodadProp;
     use benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1;
     use benilla_protocol::ObjectFields;
+    use benilla_session::net::ObjectStore;
 
     /// A hovered WMO GameObject lights its WMO group parts and leaves its M2 doodad props
     /// unhighlighted (`0x7964a0`), and a type-33 building lights only in GO state 1 (`0x70ca90`),
@@ -177,7 +199,7 @@ mod tests {
             .init_resource::<HoveredObject>()
             .init_resource::<Selection>()
             .init_resource::<Destructibles>()
-            .init_resource::<crate::ui_script::WorldUiShown>()
+            .init_resource::<crate::ui_host::script::WorldUiShown>()
             .init_resource::<UnitHighlights>()
             .add_systems(Update, apply_highlight);
 
@@ -269,6 +291,61 @@ mod tests {
         );
     }
 
+    /// A unit or player display whose model has `CreatureModelData.Flags & 0x40` takes no glow as
+    /// mouseover or target (`0x743c90`, `0x6e6ed0`); a corpse is never asked (`0x8e5250`).
+    #[test]
+    fn a_unit_of_a_flagged_model_never_brightens() {
+        const PLAIN: u32 = 1;
+        const FLAGGED: u32 = 2;
+        let mut app = app_with_highlight();
+        app.insert_resource(crate::units::entities::Creatures::from_catalog(
+            benilla_formats::CreatureCatalog::from_worn_flags([
+                (PLAIN, 0, None),
+                (FLAGGED, 0x40, None),
+            ]),
+        ));
+        let spawn = |app: &mut App, kind, display| {
+            let net = NetEntity {
+                kind,
+                display_id: Some(display),
+                scale: 1.0,
+            };
+            app.world_mut().spawn((net, MeshTag(0))).id()
+        };
+        let lit =
+            |app: &App, e: Entity| app.world().get::<MeshTag>(e).unwrap().0 & HIGHLIGHT_BIT != 0;
+        for (kind, display, glows) in [
+            (EntityKind::Unit, PLAIN, true),
+            (EntityKind::Unit, FLAGGED, false),
+            (EntityKind::Player, FLAGGED, false),
+        ] {
+            let unit = spawn(&mut app, kind, display);
+            app.world_mut().resource_mut::<Hovered>().target = Some(unit);
+            app.update();
+            assert_eq!(
+                lit(&app, unit),
+                glows,
+                "{kind:?} display {display}, hovered"
+            );
+            *app.world_mut().resource_mut::<Hovered>() = Hovered::default();
+            app.world_mut().resource_mut::<Selection>().target = Some(unit);
+            app.update();
+            assert_eq!(
+                lit(&app, unit),
+                glows,
+                "{kind:?} display {display}, targeted"
+            );
+            *app.world_mut().resource_mut::<Selection>() = Selection::default();
+        }
+        let corpse = spawn(&mut app, EntityKind::Corpse, FLAGGED);
+        app.world_mut()
+            .entity_mut(corpse)
+            .insert(ObjectStore(ObjectFields::from_pairs(&[])));
+        app.world_mut().resource_mut::<Hovered>().corpse = Some(corpse);
+        app.update();
+        assert!(lit(&app, corpse), "a corpse is never asked");
+    }
+
     /// A hidden UI ends the brighten only with `unitHighlights` off (`0x513cf0`).
     #[test]
     fn a_hidden_ui_keeps_the_brighten_under_unit_highlights() {
@@ -276,7 +353,7 @@ mod tests {
         app.init_resource::<Hovered>()
             .init_resource::<HoveredObject>()
             .init_resource::<Selection>()
-            .init_resource::<crate::ui_script::WorldUiShown>()
+            .init_resource::<crate::ui_host::script::WorldUiShown>()
             .init_resource::<UnitHighlights>()
             .add_systems(Update, apply_highlight);
         let hovered = app.world_mut().spawn(MeshTag(0)).id();
@@ -291,7 +368,7 @@ mod tests {
             (true, false, true),
         ] {
             app.world_mut()
-                .resource_mut::<crate::ui_script::WorldUiShown>()
+                .resource_mut::<crate::ui_host::script::WorldUiShown>()
                 .0 = shown;
             app.world_mut().resource_mut::<UnitHighlights>().0 = highlights;
             app.update();
@@ -307,7 +384,7 @@ mod tests {
         app.init_resource::<Hovered>()
             .init_resource::<HoveredObject>()
             .init_resource::<Selection>()
-            .init_resource::<crate::ui_script::WorldUiShown>()
+            .init_resource::<crate::ui_host::script::WorldUiShown>()
             .init_resource::<UnitHighlights>()
             .add_systems(Update, apply_highlight);
         app

@@ -286,7 +286,7 @@ pub fn read_realm_list(r: &mut impl Read) -> Result<Vec<RealmInfo>> {
     let mut realms = Vec::with_capacity(usize::from(number_of_realms.min(256)));
     for _ in 0..number_of_realms {
         let realm_type = u32::from(read_u8(r)?);
-        let _locked = read_u8(r)?;
+        let lock = read_u8(r)?;
         let flags = read_u8(r)?;
         let name = read_cstring(r)?;
         let address = read_cstring(r)?;
@@ -294,10 +294,12 @@ pub fn read_realm_list(r: &mut impl Read) -> Result<Vec<RealmInfo>> {
         let characters = read_u8(r)?;
         let category = read_u8(r)?;
         let id = read_u8(r)?;
-        if flags & REALM_FLAG_SPECIFY_BUILD != 0 {
-            let _version = read_array::<3>(r)?;
-            let _build = read_u16_le(r)?;
-        }
+        // The client zeroes both for a realm without the flag (`0x465cc4`).
+        let (version, build) = if flags & REALM_FLAG_SPECIFY_BUILD != 0 {
+            (read_array::<3>(r)?, read_u16_le(r)?)
+        } else {
+            ([0; 3], 0)
+        };
         realms.push(RealmInfo {
             name,
             address,
@@ -305,6 +307,9 @@ pub fn read_realm_list(r: &mut impl Read) -> Result<Vec<RealmInfo>> {
             characters,
             realm_type,
             flags,
+            lock,
+            version,
+            build,
             category,
             id,
         });
@@ -397,15 +402,23 @@ mod tests {
         body.push(2); // category
         body.push(9); // realm id
 
+        // A locked realm that names its build.
+        body.extend_from_slice(&[1, 1, 0x04]); // realm_type, locked, flags
+        body.extend_from_slice(b"Icecrown\x00127.0.0.1:8086\0");
+        body.extend_from_slice(&1f32.to_le_bytes());
+        body.extend_from_slice(&[0, 1, 10]); // characters, category, realm id
+        body.extend_from_slice(&[3, 3, 5]); // major, minor, patch
+        body.extend_from_slice(&12340u16.to_le_bytes());
+
         let mut packet = vec![CMD_REALM_LIST];
         packet.extend_from_slice(&(body.len() as u16 + 6).to_le_bytes()); // size
         packet.extend_from_slice(&0u32.to_le_bytes()); // header padding
-        packet.extend_from_slice(&1u16.to_le_bytes()); // number_of_realms
+        packet.extend_from_slice(&2u16.to_le_bytes()); // number_of_realms
         packet.extend_from_slice(&body);
         packet.extend_from_slice(&0u16.to_le_bytes()); // footer padding
 
         let realms = read_realm_list(&mut packet.as_slice()).unwrap();
-        assert_eq!(realms.len(), 1);
+        assert_eq!(realms.len(), 2);
         let r = &realms[0];
         assert_eq!(r.name, "Onyxia");
         assert_eq!(r.address, "127.0.0.1:8085");
@@ -415,6 +428,10 @@ mod tests {
         assert_eq!(r.characters, 3);
         assert_eq!(r.category, 2);
         assert_eq!(r.id, 9);
+        assert_eq!((r.lock, r.version, r.build), (0, [0; 3], 0));
+        let r = &realms[1];
+        assert_eq!((r.lock, r.version, r.build), (1, [3, 3, 5], 12340));
+        assert_eq!(r.id, 10);
     }
 }
 

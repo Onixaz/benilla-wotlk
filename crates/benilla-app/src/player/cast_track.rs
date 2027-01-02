@@ -5,8 +5,8 @@
 
 use bevy::prelude::*;
 
-use crate::net::{GuidIndex, ObjectStore, SelfPlayer};
-use crate::script_calls::step_ran;
+use crate::ui_host::script_calls::step_ran;
+use benilla_session::net::{GuidIndex, ObjectStore, SelfPlayer};
 
 use super::approach::{Approach, AutoMove};
 use super::mover_sync::end_auto_move;
@@ -95,8 +95,8 @@ mod tests {
     use super::super::movement_net::{Outgoing, Sent};
     use super::super::{approach, mover_sync, Player};
     use super::*;
-    use crate::net::{Embodied, Guid, MoveKind, NetEntity, SelfGuid};
     use crate::spell::{AutoRepeatActive, PendingCast, PendingRecord};
+    use benilla_session::net::{Embodied, Guid, MoveKind, NetEntity, SelfGuid};
 
     const ME: u64 = 0x10;
     const MOB: u64 = 0xF130_0000_0000_0099;
@@ -129,13 +129,13 @@ mod tests {
             let world = app.world_mut();
             world.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
             let (tx, _) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
             world.insert_resource(SelfGuid(Some(ME)));
             let row = |attributes| benilla_formats::SpellDisplay {
                 attributes,
                 ..Default::default()
             };
-            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            let mut spells = crate::frames::action::Spells::empty_for_tests();
             spells.catalog = benilla_formats::SpellCatalog::from_displays(
                 [(TRACKS, row(ATTR_TRACK_TARGET)), (PLAIN, row(0))]
                     .into_iter()
@@ -280,7 +280,7 @@ mod tests {
             follow::steer_follow(world);
             approach::steer_approach(world);
             mover_sync::sync_tracking_bits(world);
-            let now = crate::async_clock::now(world);
+            let now = crate::runtime::async_clock::now(world);
             super::super::driven::run_queue(&mut world.resource_mut::<Player>(), now).0
         }
 
@@ -307,7 +307,7 @@ mod tests {
     }
 
     fn off(yaw: f32, delta: Vec3) -> f32 {
-        crate::creature_anim::wrap_pi(yaw - follow::bearing_to(delta)).abs()
+        crate::units::creature_anim::wrap_pi(yaw - follow::bearing_to(delta)).abs()
     }
 
     fn kinds(out: &[Outgoing]) -> Vec<MoveKind> {
@@ -532,7 +532,7 @@ mod tests {
         rig.start();
         assert_eq!(rig.tracked(), Some(MOB));
         let me = rig.me;
-        crate::auto_combat::enter_melee(rig.world(), me, MOB);
+        crate::spell::auto_combat::enter_melee(rig.world(), me, MOB);
         assert!(!rig.active());
     }
 

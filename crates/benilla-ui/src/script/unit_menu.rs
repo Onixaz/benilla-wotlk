@@ -1,8 +1,9 @@
 //! The state reads 3.3.5a's unit menu gates its rows on; systems benilla does not run answer off.
 
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{flag, optional_string, string_arg};
+use super::binding_abi::{bool_or_default, flag, optional_string, string_arg};
 use super::{Model, UnitState};
 
 /// `PLAYER_FLAGS` bit 9, the PvP-desired flag `GetPVPDesired` (`0x51bca0`) reads.
@@ -47,11 +48,6 @@ impl super::UiScript {
     pub fn set_lfg_restricted(&mut self, restricted: bool) {
         self.model_mut().fixture_lfg_restricted = restricted;
     }
-
-    /// A fixture's Refer-a-Friend state, read where no view is lent.
-    pub fn set_refer_a_friend(&mut self, state: ReferAFriendState) {
-        self.model_mut().fixture_refer_a_friend = state;
-    }
 }
 
 /// The player's recruit-a-friend test (`0x6d7590`):
@@ -81,6 +77,13 @@ pub(crate) fn is_raf_player(model: &Model, guid: u64, unit: Option<&UnitState>) 
 /// The party or raid membership test: a party slot or a raid row holds the guid.
 pub(super) fn in_my_group(model: &Model, guid: u64) -> bool {
     model.tokens().in_party(guid) || model.group_membership(guid).raid_row.is_some()
+}
+
+/// The member a verb's argument finds: the view's resolve, a fixture's own tokens with none.
+fn member_named(model: &Model, query: &super::GroupQuery) -> Option<u64> {
+    super::read_live(|l| l.group_player(query))
+        .flatten()
+        .unwrap_or_else(|| query.token.filter(|&g| assignments_of(model, g).is_some()))
 }
 
 /// `MAINTANK` or `MAINASSIST`, case-insensitively, to its assignment bit; a non-string raises
@@ -115,23 +118,14 @@ fn assignments_of(model: &Model, guid: u64) -> Option<u8> {
     at.party_slot.map(|i| cells.member_assignments[i.min(3)])
 }
 
-fn flag_value(b: bool) -> Value {
-    if b {
-        Value::Integer(1)
-    } else {
-        Value::Nil
-    }
-}
-
 /// The spell is cooling down, as the player's history read answers non-zero (`0x809000`).
 fn spell_cooling(model: &Model, spell: u32, now: f64) -> bool {
     let (anchor, ui_now) = (model.clock_wall.get(), model.now);
     (spell != 0)
         .then(|| super::read_live(|l| l.spell_cooldown(spell, anchor, ui_now)).flatten())
         .flatten()
-        .is_some_and(|(start_ms, duration_ms, enabled)| {
-            !enabled || start_ms as f64 / 1000.0 + f64::from(duration_ms) / 1000.0 > now
-        })
+        .map(super::clock::ms_triple)
+        .is_some_and(|(start, duration, enabled)| !enabled || start + duration > now)
 }
 
 /// The player's summon-friend check (`0x6d7630`): 0 when the summon may go, else the refusal code.
@@ -241,11 +235,6 @@ pub(super) fn guid_of(model: &Model, unit: &str) -> Option<u64> {
     model.token_guid(unit)
 }
 
-fn model_of(lua: &Lua) -> mlua::AppDataRef<'_, crate::script::ModelCell> {
-    lua.app_data_ref::<crate::script::ModelCell>()
-        .expect("model app_data")
-}
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
@@ -253,13 +242,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `PLAYER_REGEN_DISABLED` to just before `PLAYER_REGEN_ENABLED`.
     g.set(
         "InCombatLockdown",
-        lua.create_function(|lua, ()| Ok(flag(!model_of(lua).protected_actions_allowed)))?,
+        lua.create_function(|lua, ()| Ok(flag(!model_ref_of(lua).protected_actions_allowed)))?,
     )?;
     // GetDungeonDifficulty() (`0x515790`): the current dungeon difficulty and the player's, 1-based.
     g.set(
         "GetDungeonDifficulty",
         lua.create_function(|lua, ()| {
-            let d = model_of(lua).difficulty();
+            let d = model_ref_of(lua).difficulty();
             Ok((d.dungeon + 1, d.player_dungeon + 1))
         })?,
     )?;
@@ -267,7 +256,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetRaidDifficulty",
         lua.create_function(|lua, ()| {
-            let d = model_of(lua).difficulty();
+            let d = model_ref_of(lua).difficulty();
             Ok((d.raid + 1, d.player_raid + 1))
         })?,
     )?;
@@ -286,13 +275,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // HasLFGRestrictions() (`0x52c350`): the group list's LFG-restricted bit, a boolean.
     g.set(
         "HasLFGRestrictions",
-        lua.create_function(|lua, ()| Ok(model_of(lua).lfg_restricted()))?,
+        lua.create_function(|lua, ()| Ok(model_ref_of(lua).lfg_restricted()))?,
     )?;
     // GetPVPDesired() (`0x51bca0`): the player's PvP-desired flag, 1 or 0.
     g.set(
         "GetPVPDesired",
         lua.create_function(|lua, ()| {
-            let model = model_of(lua);
+            let model = model_ref_of(lua);
             let flags = model.unit("player").map_or(0, |u| u.player_flags);
             Ok(i32::from(flags & PLAYER_FLAG_PVP_DESIRED != 0))
         })?,
@@ -304,7 +293,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "PlayerIsPVPInactive",
         lua.create_function(|lua, unit: Value| {
             let unit = string_arg(lua, unit, "Usage: PlayerIsPVPInactive(\"unit\")")?;
-            let model = model_of(lua);
+            let model = model_ref_of(lua);
             use super::aura::UnitAuraSlots;
             let slots = model
                 .token_guid(&unit)
@@ -326,7 +315,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // nothing); without, every raid row (or party slot) holding the assignment.
     g.set(
         "GetPartyAssignment",
-        lua.create_function(|lua, (assignment, member): (Value, Value)| {
+        lua.create_function(|lua, (assignment, member, exact): (Value, Value, Value)| {
             let flag = assignment_flag(
                 lua,
                 assignment,
@@ -336,14 +325,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let named = optional_string(lua, &member);
             let model = crate::script::model_mut_of(lua);
             if let Some(name) = named {
-                let Some(bits) = guid_of(&model, &name).and_then(|g| assignments_of(&model, g))
+                let exact = bool_or_default(Some(&exact), false);
+                let query = super::party::group_query(&model, name, exact);
+                let Some(bits) =
+                    member_named(&model, &query).and_then(|g| assignments_of(&model, g))
                 else {
                     drop(model);
+                    let name = query.name;
                     crate::script::ui_errors::show_now_s(lua, "ERR_TARGET_NOT_IN_GROUP_S", name);
                     return Ok(MultiValue::new());
                 };
                 let held = bits & flag != 0;
-                return Ok(MultiValue::from_vec(vec![flag_value(held)]));
+                return Ok(MultiValue::from_vec(vec![super::binding_abi::flag(held)]));
             }
             let cells = model.group_cells();
             let rows: Vec<Value> = if cells.raid_count == 0 {
@@ -362,15 +355,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     // SetPartyAssignment / ClearPartyAssignment("assignment" [, member [, exact]]) (`0x52e1b0`,
     // `0x52e400`): ungrouped prints `ERR_NOT_IN_GROUP`, a member who neither leads nor holds a
-    // raid rank prints `ERR_NOT_LEADER`, an unmatched name prints `ERR_UNIT_NOT_FOUND`; else
-    // `MSG_PARTY_ASSIGNMENT` goes out.
+    // raid rank prints `ERR_NOT_LEADER`. A miss prints one of three lines: a held unit was named
+    // (`0x52e32e`), no target, or no such unit; else `MSG_PARTY_ASSIGNMENT` goes out.
     for (binding, set) in [
         ("SetPartyAssignment", true),
         ("ClearPartyAssignment", false),
     ] {
         g.set(
             binding,
-            lua.create_function(move |lua, (assignment, member): (Value, Value)| {
+            lua.create_function(move |lua, (assignment, member, exact): (Value, Value, Value)| {
                 let model = crate::script::model_mut_of(lua);
                 let cells = model.group_cells();
                 if cells.party_count == 0 && cells.raid_count == 0 {
@@ -397,15 +390,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let model = crate::script::model_mut_of(lua);
                 let guid = match named {
                     Some(name) => {
-                        match guid_of(&model, &name).filter(|&g| in_my_group(&model, g)) {
+                        let exact = bool_or_default(Some(&exact), false);
+                        let query = super::party::group_query(&model, name, exact);
+                        match member_named(&model, &query) {
                             Some(guid) => guid,
                             None => {
-                                let error =
-                                    if name.is_empty() || name.eq_ignore_ascii_case("target") {
-                                        "ERR_GENERIC_NO_TARGET"
-                                    } else {
-                                        "ERR_UNIT_NOT_FOUND"
-                                    };
+                                let outsider =
+                                    super::read_live(|l| l.held_unit_named(&query)).flatten();
+                                let name = &query.name;
+                                let error = if outsider == Some(true) {
+                                    "ERR_MEETING_STONE_TARGET_NOT_IN_PARTY"
+                                } else if name.is_empty() || name.eq_ignore_ascii_case("target") {
+                                    "ERR_GENERIC_NO_TARGET"
+                                } else {
+                                    "ERR_UNIT_NOT_FOUND"
+                                };
                                 drop(model);
                                 crate::script::ui_errors::show_now(lua, error);
                                 return Ok(());
@@ -464,7 +463,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "CanGrantLevel",
         lua.create_function(|lua, unit: Value| {
             let unit = optional_string(lua, &unit).unwrap_or_default();
-            let model = model_of(lua);
+            let model = model_ref_of(lua);
             let can = model.player_guid() != 0 && grant_level_refusal(&model, &unit) == 0;
             Ok(if can { Value::Integer(1) } else { Value::Nil })
         })?,
@@ -475,7 +474,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, unit: Value| {
             let unit = optional_string(lua, &unit).unwrap_or_default();
             let now = super::clock::now(lua);
-            let model = model_of(lua);
+            let model = model_ref_of(lua);
             let can = model.player_guid() != 0 && summon_friend_refusal(&model, &unit, now) == 0;
             Ok(if can { Value::Integer(1) } else { Value::Nil })
         })?,
@@ -488,7 +487,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "UnitIsInMyGuild",
         lua.create_function(|lua, name: Value| {
             let name = string_arg(lua, name, "Usage: UnitIsInMyGuild(\"name\")")?;
-            let model = model_of(lua);
+            let model = model_ref_of(lua);
             // An empty argument is the target (`0x5201e5`, `0x60b029`); the roster walk keeps it raw.
             let token = if name.is_empty() { "target" } else { &name };
             let token_res = model.resolve_token(token);
@@ -522,7 +521,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "UnitIsRaidOfficer",
         lua.create_function(|lua, unit: Value| {
             let unit = optional_string(lua, &unit).unwrap_or_default();
-            let model = model_of(lua);
+            let model = model_ref_of(lua);
             let officer =
                 guid_of(&model, &unit).is_some_and(|guid| super::party::officer(&model, guid));
             Ok(flag(officer))

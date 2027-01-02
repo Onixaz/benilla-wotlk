@@ -180,12 +180,6 @@ impl super::UiScript {
         self.model_ref().macro_run.clone()
     }
 
-    /// Run a macro body as `UseAction` does, under the click's button.
-    pub fn run_macro_body(&self, body: &str) {
-        let button = self.model_ref().click_button.clone();
-        run_macro(&self.lua, None, body, button);
-    }
-
     /// Run a stored macro by 1-based index as `UseAction` does, under the click's button, so
     /// `GetRunningMacro()` (`0x564c10`) answers its index.
     pub fn run_macro_index(&self, index: usize, body: &str) {
@@ -283,16 +277,31 @@ pub(super) fn run_special(lua: &Lua, command: &str, down: bool) -> Option<mlua::
             if !down {
                 let book = super::spellbook::live_book();
                 let model = crate::script::model_mut_of(lua);
-                let spell = super::spellbook::resolve_spell_by_name(&book.book, argument);
-                if let Some(spell_id) = spell.map(|s| s.spell_id) {
+                let pet = super::spellbook::live_pet_book(&model);
+                let spell = super::spellbook::resolve_spell_by_name_with_pet(
+                    &book.book,
+                    Some(&pet),
+                    argument,
+                );
+                // The lookup answers a book index (`0x540650`): a pet bar name has none.
+                let listed = |id| pet.slots.iter().any(|s| s.spell_id == id);
+                if let Some((spell_id, pet_book)) = spell.filter(|&(id, p)| !p || listed(id)) {
                     let at = modified_target(&model);
                     drop(model);
                     super::calls::make(
                         lua,
-                        ScriptCall::CastSpell {
-                            spell_id,
-                            at,
-                            via_book: true,
+                        if pet_book {
+                            ScriptCall::CastPetSpell {
+                                spell_id,
+                                at,
+                                via_book: true,
+                            }
+                        } else {
+                            ScriptCall::CastSpell {
+                                spell_id,
+                                at,
+                                via_book: true,
+                            }
                         },
                     );
                 }

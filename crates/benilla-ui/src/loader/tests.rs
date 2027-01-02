@@ -750,6 +750,33 @@ mod loader_tests {
         assert_eq!(s.eval::<i32>("return FrameXML_Debug(1.9)").unwrap(), 1);
     }
 
+    /// `lua_isnumber` gates the set (`0x50f843`), so a non-numeric string or a boolean only reads,
+    /// and the stored value is `_ftol2` (`0x50f857`): NaN and every number past the i32 range store
+    /// -2^31, which is off.
+    #[test]
+    fn framexml_debug_sets_only_from_a_number_through_12340s_ftol() {
+        let s = UiScript::new().unwrap();
+        let debug = |arg: &str| {
+            s.eval::<i64>(&format!("return FrameXML_Debug({arg})"))
+                .unwrap()
+        };
+        assert_eq!(debug("1"), 1);
+        assert_eq!(debug("true"), 1, "a boolean only reads");
+        assert_eq!(debug("'yes'"), 1, "so does a string that is no number");
+        assert_eq!(debug("'0x2'"), 2, "a numeric string is its number");
+        assert_eq!(debug("2 ^ 32 + 1"), -2_147_483_648);
+        assert!(
+            load(&s, &parse(r#"<Ui><Frame name="Off"/></Ui>"#), &no_files)
+                .traces
+                .is_empty()
+        );
+        assert_eq!(debug("3"), 3);
+        assert_eq!(debug("0 / 0"), -2_147_483_648);
+        assert_eq!(debug("2 ^ 31"), -2_147_483_648);
+        assert_eq!(debug("-2 ^ 31 - 1"), -2_147_483_648);
+        assert_eq!(debug("-3.9"), -3);
+    }
+
     /// The reference logs `Couldn't open %s` and carries on.
     #[test]
     fn missing_include_is_a_missing_file_not_an_error_and_continues() {
@@ -1762,6 +1789,137 @@ mod loader_tests {
         }
         assert_eq!(lines("HistThree", "GetHistoryLines"), 3);
         assert_eq!(lines("LinesFive", "GetMaxLines"), 5);
+    }
+
+    /// Every integer attribute is read with the reference's atoi (`0x76f0d0`: an optional `-`,
+    /// digits to the first other byte, no blank skip, no `+`) and skipped only when empty: `id`
+    /// (`0x49039e`, a negative one skipped), `frameLevel` (`0x4935b4`, one not above 0 warns and
+    /// sets nothing), `order` (`0x49ba5b`, the warning quoting the text), `letters` (`0x967338`),
+    /// `historyLines` (`0x9674b4`) and `maxLines` (`0x96ad8a`). A Rust integer parse of the
+    /// trimmed text took " 3" as 3 and skipped "3x".
+    #[test]
+    fn integer_attributes_are_read_with_the_reference_atoi() {
+        let s = UiScript::new().unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <Frame name="IdSpace" id=" 7"/>
+                <Frame name="IdPlus" id="+7"/>
+                <Frame name="IdTail" id="7x"/>
+                <Frame name="IdNegative" id="-7"/>
+                <Frame name="IdEmpty" id=""/>
+                <Frame name="IdWrapped" id="3000000000"/>
+                <Frame name="LevelTail" frameLevel="4x"/>
+                <Frame name="LevelHost" frameLevel="5">
+                    <Frames>
+                        <Frame name="LevelPlain"/>
+                        <Frame name="LevelZero" frameLevel="0"/>
+                        <Frame name="LevelNegative" frameLevel="-3"/>
+                        <Frame name="LevelSpace" frameLevel=" 4"/>
+                        <Frame name="LevelWrapped" frameLevel="4294967295"/>
+                    </Frames>
+                </Frame>
+                <Frame name="LevelEmpty" frameLevel=""/>
+                <Frame name="AnimHost">
+                    <Animations>
+                        <AnimationGroup name="AnimHostGroup">
+                            <Alpha name="AnimTail" order="3x"/>
+                            <Alpha name="AnimSpace" order=" 2"/>
+                        </AnimationGroup>
+                    </Animations>
+                </Frame>
+                <EditBox name="LettersTail" letters="5x"/>
+                <EditBox name="LettersSpace" letters=" 5"/>
+                <EditBox name="HistTail" historyLines="2x"/>
+                <EditBox name="HistPlus" historyLines="+2"/>
+                <ScrollingMessageFrame name="LinesTail" maxLines="4x"/>
+                <ScrollingMessageFrame name="LinesSpace" maxLines=" 4"/>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        let get = |call: &str| s.eval::<i64>(&format!("return {call}")).unwrap();
+        assert_eq!(
+            get("IdSpace:GetID()"),
+            0,
+            "a leading blank stops the parse at 0"
+        );
+        assert_eq!(get("IdPlus:GetID()"), 0, "no unary plus");
+        assert_eq!(
+            get("IdTail:GetID()"),
+            7,
+            "digits up to the first other byte"
+        );
+        assert_eq!(get("IdNegative:GetID()"), 0, "a negative id is skipped");
+        assert_eq!(get("IdEmpty:GetID()"), 0);
+        assert_eq!(get("IdWrapped:GetID()"), 0, "negative in 32 bits: skipped");
+        // Under a parent at level 5 a child keeps the level it was given (6), not 0.
+        let level = get("LevelPlain:GetFrameLevel()");
+        assert!(level > 0, "{level}");
+        assert_eq!(get("LevelTail:GetFrameLevel()"), 4);
+        assert_eq!(get("LevelZero:GetFrameLevel()"), level, "0 sets nothing");
+        assert_eq!(
+            get("LevelNegative:GetFrameLevel()"),
+            level,
+            "-3 sets nothing"
+        );
+        assert_eq!(
+            get("LevelSpace:GetFrameLevel()"),
+            level,
+            "\" 4\" is 0: nothing"
+        );
+        assert_eq!(
+            get("LevelWrapped:GetFrameLevel()"),
+            level,
+            "-1 in 32 bits: nothing"
+        );
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|w| w.ends_with("Unknown frame level: ")),
+            "an empty attribute is skipped: {:?}",
+            report.warnings
+        );
+        for text in [
+            "Unknown frame level: 0",
+            "Unknown frame level: -3",
+            "Unknown frame level:  4",
+            "Unknown frame level: 4294967295",
+        ] {
+            assert!(
+                report.warnings.iter().any(|w| w.ends_with(text)),
+                "{text}: {:?}",
+                report.warnings
+            );
+        }
+        assert_eq!(get("AnimTail:GetOrder()"), 3);
+        assert_eq!(
+            get("AnimSpace:GetOrder()"),
+            1,
+            "\" 2\" is 0, clamped to the first"
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.ends_with("Invalid order value:  2. Order must be between 1 and 100.")),
+            "{:?}",
+            report.warnings
+        );
+        assert_eq!(get("LettersTail:GetMaxLetters()"), 5);
+        assert_eq!(get("LettersSpace:GetMaxLetters()"), 0);
+        assert_eq!(get("HistTail:GetHistoryLines()"), 2);
+        assert_eq!(
+            get("HistPlus:GetHistoryLines()"),
+            0,
+            "\"+2\" is 0, stored as 0"
+        );
+        assert_eq!(get("LinesTail:GetMaxLines()"), 4);
+        assert_eq!(
+            get("LinesSpace:GetMaxLines()"),
+            8,
+            "\" 4\" is 0: the ctor's 8 stays"
+        );
     }
 
     /// The EditBox ctor leaves autoFocus on (`flags = 1`), so the stock UI writes the attribute

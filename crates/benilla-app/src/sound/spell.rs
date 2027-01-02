@@ -5,15 +5,15 @@
 
 use bevy::prelude::*;
 
-use crate::creature_anim::spell_visual::{kit_sound_by_model, kit_sound_can_be_own};
-use crate::creature_anim::{
+use crate::player::far_sight::Viewer;
+use crate::units::creature_anim::spell_visual::{kit_sound_by_model, kit_sound_can_be_own};
+use crate::units::creature_anim::{
     kit_makes_no_model, KitEffectClear, LoopHold, SpellKitSound, SpellVisuals, UnitEffectClear,
 };
-use crate::entities::dest_fx::{BurstVoice, GroundFx};
-use crate::entities::spell_fx::FxAttached;
-use crate::far_sight::Viewer;
-use crate::net::ActiveMover;
+use crate::units::entities::dest_fx::{BurstVoice, GroundFx};
+use crate::units::entities::spell_fx::FxAttached;
 use benilla_assets::WorldAssets;
+use benilla_session::net::ActiveMover;
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{
@@ -34,7 +34,7 @@ fn route_spell_kit_sounds(
     mut events: MessageReader<SpellKitSound>,
     mut list_clears: MessageReader<UnitEffectClear>,
     mut kit_clears: MessageReader<KitEffectClear>,
-    spells: Option<Res<crate::ui_action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     visuals: Option<Res<SpellVisuals>>,
     transforms: Query<&Transform, Without<Camera3d>>,
     movers: Query<Entity, With<ActiveMover>>,
@@ -110,7 +110,7 @@ fn end_flight_loops(out: &mut SoundOutput, c: &KitEffectClear) {
 fn end_unit_loops(
     out: &mut SoundOutput,
     c: &UnitEffectClear,
-    spells: Option<&crate::ui_action::Spells>,
+    spells: Option<&crate::frames::action::Spells>,
 ) {
     stop_spell_loops(out, c.entity, |l| {
         l.hold != LoopHold::Area && c.mode.ends(spells, l.spell_id)
@@ -489,8 +489,8 @@ impl LoopRig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::creature_anim::EffectListClear;
     use crate::sound::kit::loops;
+    use crate::units::creature_anim::EffectListClear;
 
     /// The shipped impact-area kits that name a looping sound, which must not loop.
     #[test]
@@ -1150,12 +1150,15 @@ mod tests {
         ] {
             let mut rig = advanced_rig(usage);
             let place = Transform::from_xyz(5.0, 0.0, 0.0);
-            let net = crate::net::NetEntity {
+            let net = benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::DynamicObject,
                 display_id: None,
                 scale: 1.0,
             };
-            let object = rig.world.spawn((place, net, crate::net::Guid(9))).id();
+            let object = rig
+                .world
+                .spawn((place, net, benilla_session::net::Guid(9)))
+                .id();
             let gone = |rig: &mut crate::sound::test_rig::Rig| {
                 let ran = rig.world.run_system_cached(stop_on_despawn);
                 ran.expect("the object's end");
@@ -1185,7 +1188,7 @@ mod tests {
     fn our_own_advanced_kit_sound_has_no_position() {
         let mut rig = advanced_rig(advanced::USAGE_ONCE);
         rig.world
-            .insert_resource(crate::ui_action::Spells::empty_for_tests());
+            .insert_resource(crate::frames::action::Spells::empty_for_tests());
         rig.world.insert_resource(visuals(Some(10)));
         let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
         let once = SpellKitSound::Play {
@@ -1217,7 +1220,7 @@ mod tests {
         for (visuals, listed) in [(visuals(Some(10)), 0), (visuals(None), 1)] {
             let mut rig = advanced_rig(advanced::USAGE_LOOP);
             rig.world
-                .insert_resource(crate::ui_action::Spells::empty_for_tests());
+                .insert_resource(crate::frames::action::Spells::empty_for_tests());
             rig.world.insert_resource(visuals);
             rig.world.resource_mut::<SoundConfig>().music_suppressed = true;
             let unit = rig.world.spawn(Transform::from_xyz(5.0, 0.0, 0.0)).id();
@@ -1261,13 +1264,13 @@ mod tests {
         rig.world.init_resource::<Messages<SpellKitSound>>();
         rig.world.init_resource::<Messages<UnitEffectClear>>();
         rig.world.init_resource::<Messages<KitEffectClear>>();
-        crate::entities::spell_fx::resolver_for_tests(&mut rig.world, SLOT);
+        crate::units::entities::spell_fx::resolver_for_tests(&mut rig.world, SLOT);
         rig
     }
 
     /// Arm the state kit `kit_id` of `spell_id` on `unit`, model and sound.
     fn arm(rig: &mut crate::sound::test_rig::Rig, unit: Entity, spell_id: u32, kit_id: u32) {
-        use crate::creature_anim::spell_visual::{FxClass, FxSlot, FxStage, SpellKitFx};
+        use crate::units::creature_anim::spell_visual::{FxClass, FxSlot, FxStage, SpellKitFx};
         rig.world.write_message(SpellKitFx::Begin {
             entity: unit,
             spell_id,
@@ -1296,7 +1299,7 @@ mod tests {
 
     /// Clear `spell_id` on `unit` as an aura's removal does (`0x743b40`).
     fn clear(rig: &mut crate::sound::test_rig::Rig, unit: Entity, spell_id: u32) {
-        use crate::creature_anim::{FxClass, SpellKitFx};
+        use crate::units::creature_anim::{FxClass, SpellKitFx};
         rig.world.write_message(SpellKitFx::Reap {
             entity: unit,
             spell_id,
@@ -1310,7 +1313,7 @@ mod tests {
 
     /// Resolve the models, route the sounds and run `secs`: the unit's models and the channels.
     fn step(rig: &mut crate::sound::test_rig::Rig, unit: Entity, secs: f32) -> (usize, usize) {
-        let models = crate::entities::spell_fx::resolve_for_tests(&mut rig.world, unit);
+        let models = crate::units::entities::spell_fx::resolve_for_tests(&mut rig.world, unit);
         (models, route(rig, [], secs).1)
     }
 
@@ -1430,11 +1433,11 @@ mod tests {
             visual,
             ..Default::default()
         };
-        world.insert_resource(crate::ui_action::Spells {
+        world.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [FREE, IN_PLACE].map(|id| (id, display(id))).into(),
             ),
-            ..crate::ui_action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         world.init_resource::<Messages<SpellKitSound>>();
         world.init_resource::<Messages<UnitEffectClear>>();
@@ -1541,9 +1544,9 @@ mod tests {
     /// and another unit, `field` the unit our `PLAYER_FARSIGHT` names, `engaged` far sight's bit. Both
     /// units play a kit; the answer is whether our character's was flat, then the other's.
     fn flat_kit_sounds(moved: Option<u64>, field: u64, engaged: bool) -> Option<(bool, bool)> {
-        use crate::auto_combat::{CombatModeFlags, MODE_FAR_SIGHT};
-        use crate::net::{GuidIndex, ObjectStore, SelfGuid};
+        use crate::spell::auto_combat::{CombatModeFlags, MODE_FAR_SIGHT};
         use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_PLAYER_FARSIGHT};
+        use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid};
         use bevy::ecs::system::RunSystemOnce;
         let data = benilla_formats::wow_data_or_skip!(None);
         let mut world = kit_world(&data);

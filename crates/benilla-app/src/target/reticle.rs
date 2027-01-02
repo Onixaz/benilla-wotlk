@@ -19,11 +19,11 @@
 
 use bevy::prelude::*;
 
-use crate::entities::PlacementPreview;
-use crate::net::{ObjectStore, SelfPlayer};
+use crate::frames::action::Spells;
 use crate::spell::{ground_cast_radius, SpellTargeting, TargetingWants};
 use crate::target::PickOcclusion;
-use crate::ui_action::Spells;
+use crate::units::entities::PlacementPreview;
+use benilla_session::net::{ObjectStore, SelfPlayer};
 use benilla_world::decal::{DecalFrame, ReceiverStamp, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 use benilla_world::view::WorldCamera;
@@ -546,10 +546,10 @@ mod tests {
         world.init_resource::<crate::spell::SpellModifiers>();
         world.init_resource::<crate::target::Hovered>();
         world.init_resource::<crate::target::HoveredObject>();
-        world.init_resource::<crate::go_templates::GameObjectTemplates>();
+        world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
         world.init_resource::<crate::items::Items>();
-        world.init_resource::<crate::net::GuidIndex>();
-        world.insert_resource(crate::net::Reputations::default());
+        world.init_resource::<benilla_session::net::GuidIndex>();
+        world.insert_resource(benilla_session::net::Reputations::default());
         world.spawn((SelfPlayer, Transform::default()));
         world.insert_resource(PickOcclusion {
             distance: 10.0,

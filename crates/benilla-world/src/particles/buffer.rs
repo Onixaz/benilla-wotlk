@@ -360,7 +360,6 @@ pub struct EffectDraw {
     pub(crate) raster_bias: i32,
     pub(crate) raster_slope: f32,
     pub(crate) cam_relative: bool,
-    pub(crate) no_depth_test: bool,
     /// Vertex range in [`EffectQuads::verts`] (a multiple of 4 for quads, 3 for tris), or
     /// particle range in [`EffectQuads::particles`] for [`EffectTopology::Particles`], or drop
     /// range in [`EffectQuads::streaks`] for [`EffectTopology::Streaks`].
@@ -456,9 +455,6 @@ pub struct EffectDrawSpec {
     /// snow flake's sub-centimetre geometry, which absolute f32 world coordinates cannot hold.
     /// [`Self::anchor`] stays absolute.
     pub cam_relative: bool,
-    /// Depth compare `Always`: the weapon swing trail, whose callback turns the depth test off
-    /// (render state `0x10` = 0) so the swinger's shoulder never eats the arc.
-    pub no_depth_test: bool,
     pub main_entity: Entity,
     pub light: Option<Buffer>,
     /// A target-pixel clip rect `(min.x, min.y, max.x, max.y)`; `None` is the whole target. UI
@@ -611,7 +607,6 @@ impl EffectQuads {
             raster_bias: spec.raster_bias,
             raster_slope: spec.raster_slope,
             cam_relative: spec.cam_relative,
-            no_depth_test: spec.no_depth_test,
             range,
             particle_verts,
             map: 0,
@@ -761,7 +756,6 @@ mod tests {
                     raster_bias: 0,
                     raster_slope: 0.0,
                     cam_relative: false,
-                    no_depth_test: false,
                     main_entity: Entity::PLACEHOLDER,
                     light: None,
                     clip: None,
@@ -852,7 +846,6 @@ impl<'w> WorldEffectDraw<'w> {
                 raster_bias: 0,
                 raster_slope: 0.0,
                 cam_relative: false,
-                no_depth_test: false,
                 main_entity: Entity::PLACEHOLDER,
                 light: None,
                 clip: None,
@@ -877,7 +870,7 @@ impl EffectBatch<'_> {
     }
 
     /// `SRC_ALPHA / INV_SRC_ALPHA`, the default, for a reference alpha state (the swing trail's
-    /// render state `0x07 = 2`).
+    /// render state `6` = 2, `0x7e4e0d`).
     pub fn alpha(mut self) -> Self {
         self.spec.blend = EffectBlend::Alpha;
         self
@@ -917,12 +910,6 @@ impl EffectBatch<'_> {
     pub fn rung(mut self, sort: f32, raster: i32) -> Self {
         self.spec.bias = sort;
         self.spec.raster_bias = raster;
-        self
-    }
-
-    /// Occluded by nothing; see [`EffectDrawSpec::no_depth_test`].
-    pub fn over_everything(mut self) -> Self {
-        self.spec.no_depth_test = true;
         self
     }
 

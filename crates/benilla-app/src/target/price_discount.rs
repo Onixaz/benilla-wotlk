@@ -3,9 +3,9 @@
 //! when the vendor's faction has a reputation slot (`rep_index >= 0`): Friendly 5%, Honored 10%,
 //! Revered 15%, Exalted 20%, and 0 otherwise; no PvP rank term exists in 3.3.5a.
 
-use crate::net::{ObjectStore, Reputations};
+use benilla_session::net::{ObjectStore, Reputations};
 
-use super::{ring::unit_reaction_for_discount, Factions, GroupMembers};
+use super::{ring_reaction, Factions, GroupMembers};
 
 /// The four f32 discount constants at `0x727a27`-`0x727a54` (`0x9f1958`, `0xa349f0`, `0x9f23d4`,
 /// `0x9e8d84`).
@@ -21,7 +21,9 @@ fn price_discount(reaction: u8) -> f64 {
 
 /// [`price_discount`] for `vendor` and `player` (`0x7279a0`): requires the vendor's
 /// `FactionTemplate.dbc` row to point to a `Faction.dbc` row with a reputation slot
-/// (`0x7279fe`-`0x727a0b`), then switches on the vendor's reaction toward the player (`0x7251c0`).
+/// (`0x7279fe`-`0x727a0b`), then switches on the vendor's reaction toward the player (`0x7251c0`,
+/// [`ring_reaction`]) less 4, unsigned, in `0..=3` (`0x727a18`-`0x727a20`), so a reaction above
+/// Exalted, which only the party rung's uncapped leg can answer, earns 0.
 pub(crate) fn vendor_price_discount(
     factions: Option<&Factions>,
     reputations: &Reputations,
@@ -41,7 +43,7 @@ pub(crate) fn vendor_price_discount(
     if catalog.reputation_faction(tpl.faction).is_none() {
         return 0.0;
     }
-    price_discount(unit_reaction_for_discount(
+    price_discount(ring_reaction(
         factions,
         reputations,
         party,
@@ -166,5 +168,36 @@ mod tests {
             );
             assert_eq!(got.to_bits(), want, "standing {total}: got {got:e}");
         }
+    }
+
+    /// The discount reads the vendor's reaction uncapped above Exalted: a grouped vendor whose
+    /// faction the server forces to 9 answers 9 through the party leg (`0x725333`), which is past
+    /// the switch (`0x727a1b`), so it earns 0, not Exalted's 20%.
+    #[test]
+    fn a_reaction_forced_above_exalted_earns_no_discount() {
+        use benilla_protocol::field::{FIELD_OBJECT_GUID, FIELD_OBJECT_TYPE};
+
+        struct Mate;
+        impl GroupMembers for Mate {
+            fn is_member(&self, guid: u64) -> bool {
+                guid == 8
+            }
+        }
+
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let (factions, template, mut reps) = stormwind_fixture(&mut chain, 42000);
+        reps.1 = vec![(72, 9)];
+        let vendor = ObjectStore(ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_GUID, 8),
+            (FIELD_OBJECT_TYPE, 0x19),
+            (FIELD_UNIT_FACTIONTEMPLATE, template),
+            (FIELD_UNIT_FLAGS, 0x8),
+        ]));
+        let mut me = human_warrior_fields().to_vec();
+        me.extend([(FIELD_OBJECT_GUID, 7), (FIELD_OBJECT_TYPE, 0x19)]);
+        let me = ObjectStore(ObjectFields::from_pairs(&me));
+        let got = vendor_price_discount(Some(&factions), &reps, &Mate, &vendor, &me);
+        assert_eq!(got.to_bits(), ZERO, "got {got:e}");
     }
 }

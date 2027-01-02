@@ -763,7 +763,6 @@ pub(crate) fn simulate_ribbons(
                 raster_bias: 0,
                 raster_slope: 0.0,
                 cam_relative: false,
-                no_depth_test: false,
                 main_entity: entity,
                 // A booth's own light buffer, which holds its scene's fog too.
                 light: light_override.map(|l| l.0.clone()),

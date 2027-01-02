@@ -8,6 +8,17 @@
 
 use super::{world_loan, ActionUse, SelectionRequest, UiScript};
 
+/// The one thing a `SpellStopCasting()` stops (`0x809ea0`), in the order it is tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopStep {
+    /// The auto-ranged combat mode, its ranged bit set: the mode's teardown (`0x809ef5` -> `0x800ba0`).
+    AutoRanged,
+    /// The cast in flight (`0x809f19`).
+    Cast,
+    /// The auto-repeating spell (`0x809f42`).
+    AutoRepeat,
+}
+
 /// The host's applier: one call applied with the lent state, inside the Lua call that made it;
 /// `false` when the host has none of the state the call acts on.
 pub type ApplyCall = fn(&mlua::Lua, ScriptCall) -> bool;
@@ -271,8 +282,8 @@ pub enum ScriptCall {
     },
     /// `SpellStopTargeting()`, made while the cursor was up.
     SpellStopTargeting,
-    /// `SpellStopCasting()`, made with something to stop.
-    SpellStopCasting,
+    /// `SpellStopCasting()`, made with something to stop: the step its answer was read from.
+    SpellStopCasting(StopStep),
     /// A move verb's cast abort inside its call (`0x5faa40`): the active player steering itself
     /// ends a cast its movement interrupts. `unless_afloat`: `JumpOrAscendStart`'s, skipped while
     /// swimming or flying (`0x5fbfed`).
@@ -290,9 +301,14 @@ pub enum ScriptCall {
         at: CastAt,
         via_book: bool,
     },
-    /// `CastSpell(id, "pet", onSelf)`, the reference's `CMSG_PET_ACTION` fork, with the same guid
-    /// swap.
-    CastPetSpell { spell_id: u32, on_self: bool },
+    /// `CastSpell(id, "pet", onSelf)`, `CastSpellByName` and the `SPELL ` command on a pet spell,
+    /// aimed at `at`. `via_book`: the book's dispatcher `0x53bc40` and the pet-action send; a
+    /// `!name` takes `CastSpellByName`'s own send (`0x5403bc`).
+    CastPetSpell {
+        spell_id: u32,
+        at: CastAt,
+        via_book: bool,
+    },
     /// `CastShapeshiftForm(index)`, as the form's spell.
     CastShapeshiftForm(u32),
     /// `Stuck()` (`0x510410`): casts the spell book's stuck spell (`[0xbe7d8c]`) through `0x80da40`
@@ -489,6 +505,8 @@ pub enum BagRequest {
     /// The held item's auto-equip (`0x6dfc40`): the lock (`0x6dfe81`), then `CMSG_AUTOEQUIP_ITEM`
     /// (`0x6dfe89`); `ask` false for `EquipCursorItem`'s, which skips the bind question (`0x51a51a`).
     AutoEquip { bag: i64, slot: u32, ask: bool },
+    /// The cursor verbs' `CMSG_SET_AMMO` (`0x268`), `entry` 0 to empty the slot (`0x5e87be`).
+    SetAmmo { entry: u32 },
     /// `PutItemInBag`'s and `PutItemInBackpack`'s store (`0x5e8d30`): `CMSG_AUTOSTORE_BAG_ITEM`
     /// (`0x6dbae0`, at `0x6dbb59`), or a split's `CMSG_SPLIT_ITEM`.
     AutoStore(super::BagAutoStore),

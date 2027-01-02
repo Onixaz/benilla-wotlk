@@ -1441,6 +1441,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     type_id: i.type_id,
                     display_id: i.display_id,
                     name: i.name,
+                    cursor_name: i.icon,
                     open_text: i.cast_bar_caption,
                     close_text: i.close_text,
                     data: i.data,
@@ -1452,6 +1453,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     type_id: 0,
                     display_id: 0,
                     name: String::new(),
+                    cursor_name: String::new(),
                     open_text: String::new(),
                     close_text: String::new(),
                     data: [0; 24],
@@ -1832,6 +1834,30 @@ fn object_scale(t: ObjectType, mask: &ObjectFields) -> f32 {
 mod tests {
     use super::*;
     use crate::messages::{SpellCastTargets, SpellStart};
+
+    /// The template's icon name reaches the client as its cursor name.
+    #[test]
+    fn a_gameobject_template_keeps_its_cursor_name() {
+        let info = crate::messages::GameObjectQueryInfo {
+            type_id: 10,
+            display_id: 0,
+            name: "Dedication of Honor".into(),
+            icon: "Inspect".into(),
+            cast_bar_caption: String::new(),
+            close_text: String::new(),
+            data: [0; 24],
+            scale: 1.0,
+            quest_items: [0; 6],
+        };
+        let events = decode(ServerPacket::GameObjectQueryResponse {
+            entry: 202443,
+            info: Some(info),
+        });
+        assert!(matches!(
+            events.as_slice(),
+            [SessionEvent::GameObjectInfo { cursor_name, .. }] if cursor_name == "Inspect"
+        ));
+    }
 
     /// An open-lock cast names its chest through `TARGET_FLAG_GAMEOBJECT` (0x800); the start's
     /// target is the cast's one object target, as `0x72ab60` stores it at `+0xa70`.

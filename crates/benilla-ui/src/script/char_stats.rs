@@ -13,6 +13,7 @@
 //! vmangos narrows the four buff-split arrays with `uint32(float)` (`Object.cpp:759-763`), so a
 //! negative delta arrives as 0 from an arm64 server and intact from x86.
 
+use crate::frames::items::{BANK_CONTAINER, KEYRING_CONTAINER};
 use crate::script::binding_abi::NumArg;
 use mlua::{IntoLuaMulti, Lua, Value};
 
@@ -329,12 +330,13 @@ pub(super) fn last_slot_id_by_name(model: &Model, name: &str) -> Option<i64> {
         .map(|r| i64::from(r.slot))
 }
 
-/// The slot reader (`0x5e7c00`), 0-based: a number less one (`0x5e7c2c`), a slot name's row
+/// The slot reader (`0x5e7c00`), 0-based: a number's `_ftol2` less one (`0x5e7c24`, `0x5e7c2c`),
+/// so NaN or a number past the i32 range is `0x7fff_ffff`, off the whitelist; a slot name's row
 /// number less one too, where 12340 keeps it a slot higher (`0x5e7c9e`, docs/DEVIATIONS.md),
 /// anything else the callers' 0; `None` off the whitelist.
 pub(super) fn inventory_slot_arg(lua: &Lua, v: &Value) -> mlua::Result<Option<i32>> {
     let slot0 = match lua.coerce_number(v.clone())? {
-        Some(n) => (n as i64 as i32).wrapping_sub(1),
+        Some(n) => binding_abi::ftol(n).wrapping_sub(1),
         None => match v {
             Value::String(name) => {
                 let model = lua
@@ -657,16 +659,9 @@ pub(super) fn player_inv_slot(lua: &Lua, token: &Option<String>, slot: i64) -> O
 const BANK_INV_SLOTS: std::ops::RangeInclusive<usize> = 40..=67;
 const BANK_BAG_INV_SLOTS: std::ops::RangeInclusive<usize> = 68..=74;
 
-/// The vault's container id; must match `ui_items::BANK_CONTAINER` in the app.
-const BANK_CONTAINER: i64 = -1;
-
 /// The keyring's inventory ids: `KeyRingButtonIDToInvSlotID` adds 86 to a 1-based button id
 /// (`0x5e7739`), and the slot reader takes 0-based 86..=117 (`0x5e7cd0`).
 pub(super) const KEYRING_INV_SLOTS: std::ops::RangeInclusive<usize> = 87..=118;
-
-/// The keyring's container id (`KEYRING_CONTAINER`, `MainMenuBarBagButtons.lua:1`); must match
-/// `ui_items::KEYRING_CONTAINER` in the app, which feeds the keys as that container.
-const KEYRING_CONTAINER: i64 = -2;
 
 impl Model {
     /// The item `token` exposes at live-API id `slot`, the one routing the `GetInventoryItem*`
@@ -1260,16 +1255,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })
             .flatten();
             match answer {
-                Some(super::InventoryItemCooldown::History(Some((
-                    start_ms,
-                    duration_ms,
-                    enabled,
-                )))) => (
-                    start_ms as f64 / 1000.0,
-                    f64::from(duration_ms) / 1000.0,
-                    i64::from(enabled),
-                )
-                    .into_lua_multi(lua),
+                Some(super::InventoryItemCooldown::History(Some(read))) => {
+                    let (start, duration, enabled) = super::clock::ms_triple(read);
+                    (start, duration, i64::from(enabled)).into_lua_multi(lua)
+                }
                 Some(super::InventoryItemCooldown::History(None)) => {
                     (0.0f64, 0.0f64, 1i64).into_lua_multi(lua)
                 }
@@ -2245,6 +2234,55 @@ mod tests {
         assert_eq!(id("{}"), Some(100));
         assert_eq!(id("'Bag12'"), None, "row 75 is off the whitelist");
         assert_eq!(id("30"), None);
+    }
+
+    /// The slot reader takes a number's `_ftol2` less one (`0x5e7c24`): NaN and every number past
+    /// the i32 range are `0x7fff_ffff`, off the whitelist, where a 64-bit truncation kept the low
+    /// 32 bits, so 2^32 + 1 read slot 1 and -2^32 + 2 slot 2. One reader serves every caller:
+    /// `GetInventoryItemID` through the live id, `GetInventoryItemCount` and
+    /// `GetInventoryItemGems` directly.
+    #[test]
+    fn the_slot_reader_takes_12340s_ftol() {
+        let mut s = UiScript::new().unwrap();
+        let mut slots: crate::script::InventorySlots = Default::default();
+        slots[1] = Some(InvSlotView {
+            item_id: 100,
+            count: 1,
+            ..Default::default()
+        });
+        slots[2] = Some(InvSlotView {
+            item_id: 200,
+            count: 1,
+            ..Default::default()
+        });
+        s.set_inventory_slots(slots);
+        for (slot, id) in [
+            ("1.9", Some(100)),
+            ("'0x2'", Some(200)),
+            ("2 ^ 32 + 1", None),
+            ("-2 ^ 32 + 2", None),
+            ("2 ^ 31 + 1", None),
+            ("0 / 0", None),
+        ] {
+            assert_eq!(
+                s.eval::<Option<i64>>(&format!("return GetInventoryItemID('player', {slot})"))
+                    .unwrap(),
+                id,
+                "GetInventoryItemID('player', {slot})"
+            );
+            assert_eq!(
+                s.eval::<Option<i64>>(&format!("return GetInventoryItemCount('player', {slot})"))
+                    .unwrap(),
+                id.map(|_| 1),
+                "GetInventoryItemCount('player', {slot})"
+            );
+            assert_eq!(
+                s.eval::<bool>(&format!("return (pcall(GetInventoryItemGems, {slot}))"))
+                    .unwrap(),
+                id.is_some(),
+                "GetInventoryItemGems({slot}) raises for a refused slot"
+            );
+        }
     }
 
     /// Each paper doll's facing is its pane's own `SetRotation` state, so turning one leaves the

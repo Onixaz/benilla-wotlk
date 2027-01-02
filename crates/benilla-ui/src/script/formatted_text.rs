@@ -5,6 +5,7 @@
 //! `luaL_argerror`'s text (`0x84f8b0`). It hands each conversion to MSVC's `_vsnprintf`
 //! (`0x88bbd2`, through a printf wrapper, `0x76f070`) inside the binding's 4096-byte buffer.
 
+use crate::script::binding_abi::ftol;
 use mlua::{Lua, MultiValue, Value};
 
 /// The binding's stack buffer (`0x48d864`, `0x9779e5`: `0x1000`), its terminator included.
@@ -78,7 +79,8 @@ pub(crate) fn format(lua: &Lua, args: &MultiValue) -> mlua::Result<String> {
         let conv = at(p);
         p += 1;
         match conv {
-            // The low byte of `_ftol`'s integer, written raw: no width, no padding.
+            // `_ftol` (`0x88b9c0`) at `0x8181da` here and at `0x8181fa` for `%d` and `%i`. The low
+            // byte, written raw: no width, no padding.
             b'c' => put(&mut out, &mut room, &[ftol(stack.number(lua, arg)?) as u8]),
             // `0x84f030` then swaps `.` and `,` between digits under a locale flag, which an
             // integer's text never holds.
@@ -165,7 +167,7 @@ impl Stack<'_> {
 }
 
 /// `luaL_typename`: Lua's name of the value's type.
-fn type_name(v: &Value) -> &'static str {
+pub(super) fn type_name(v: &Value) -> &'static str {
     match v {
         Value::Nil => "nil",
         Value::Boolean(_) => "boolean",
@@ -184,7 +186,7 @@ fn type_name(v: &Value) -> &'static str {
 /// from its first argument after the object. Lua 5.1's `getinfo "n"` names a function only from a
 /// Lua caller's call instruction, so a call from C, or from one of Benilla's Lua stand-ins for the
 /// reference's C code (a hook wrapper, `securecall`), has no name.
-fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
+pub(super) fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
     let (name, method) = if super::stdlib::runs_as_c(lua, 1) {
         (None, false)
     } else {
@@ -197,9 +199,17 @@ fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
         })
         .unwrap_or((None, false))
     };
-    // The formatter reads slot 2 or later, so a method's count never reaches the object.
-    let narg = if method { slot - 1 } else { slot };
+    // `luaL_argerror` (`0x84f8b0`, `0x84f90f`-`0x84f925`): a method counts from its object, and a
+    // bad object is `bad self` (`0xa473d4`). The formatter reads slot 2 or later, so only
+    // `time`'s slot 1 can reach it.
     let name = name.as_deref().unwrap_or("?");
+    if method && slot == 1 {
+        return raise(
+            lua,
+            &format!("calling '{name}' on bad self ({expected} expected, got {got})"),
+        );
+    }
+    let narg = if method { slot - 1 } else { slot };
     raise(
         lua,
         &format!("bad argument #{narg} to '{name}' ({expected} expected, got {got})"),
@@ -209,7 +219,7 @@ fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
 /// `luaL_error` (`0x84f280`): the message behind `luaL_where(L, 1)` (`0x84f210`), the calling
 /// line as `short_src:line: ` when it has one. Level 1 is the binding's caller; a C caller has no
 /// line, and neither has one of Benilla's Lua stand-ins for the reference's C code.
-fn raise(lua: &Lua, msg: &str) -> mlua::Error {
+pub(super) fn raise(lua: &Lua, msg: &str) -> mlua::Error {
     if super::stdlib::runs_as_c(lua, 1) {
         return mlua::Error::runtime(msg.to_owned());
     }
@@ -225,18 +235,6 @@ fn raise(lua: &Lua, msg: &str) -> mlua::Error {
         .flatten()
         .unwrap_or_default();
     mlua::Error::runtime(format!("{at}{msg}"))
-}
-
-/// `%c`, `%d` and `%i`'s integer: `_ftol` (`0x88b9c0`, called at `0x8181da` and `0x8181fa`), which
-/// runs `cvttsd2si` on every SSE2 machine: the value truncated toward zero, and the integer
-/// indefinite `0x80000000` for NaN, an infinity or a value whose truncation is outside 32 bits.
-fn ftol(n: f64) -> i32 {
-    // -2^31 - 1 and 2^31, exact as doubles: the open range whose truncations fit.
-    if n > -2_147_483_649.0 && n < 2_147_483_648.0 {
-        n as i32
-    } else {
-        i32::MIN
-    }
 }
 
 /// `%o`, `%u`, `%x` and `%X`'s integer: `fistp qword` under a chop control word (`0x818245`), its low

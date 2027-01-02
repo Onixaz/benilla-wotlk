@@ -744,6 +744,28 @@ static const char *scanformat (lua_State *L, const char *strfrmt, char *form) {
 }
 
 
+/*
+** 3.3.5a's casts of a format's integer (0x853c50), whose long is 32 bits
+** wide: '%d' and '%i' take the runtime's float-to-integer call (0x88b9c0,
+** the SSE2 truncation into 32 bits: -2147483648 for NaN and anything past
+** that range), and '%o', '%u', '%x' and '%X' a truncation into 64 bits under
+** the chop control word, of which the low 32 bits are printed (0 for NaN and
+** anything past +-2^63). Stock 5.1 casts to the build's long, 64 bits wide
+** on 64-bit Linux. '%c' casts to an int in both, as before.
+*/
+static int format_ftol (lua_Number n) {
+  if (n > -2147483649.0 && n < 2147483648.0)
+    return (int)n;
+  return -2147483647 - 1;
+}
+
+static unsigned int format_chop (lua_Number n) {
+  if (n >= -9223372036854775808.0 && n < 9223372036854775808.0)
+    return (unsigned int)(unsigned long long)(long long)n;
+  return 0;
+}
+
+
 static void addintlen (char *form) {
   size_t l = strlen(form);
   char spec = form[l - 1];
@@ -779,12 +801,13 @@ static int str_format (lua_State *L) {
         }
         case 'd':  case 'i': {
           addintlen(form);
-          sprintf(buff, form, (LUA_INTFRM_T)luaL_checknumber(L, arg));
+          sprintf(buff, form, (LUA_INTFRM_T)format_ftol(luaL_checknumber(L, arg)));
           break;
         }
         case 'o':  case 'u':  case 'x':  case 'X': {
           addintlen(form);
-          sprintf(buff, form, (unsigned LUA_INTFRM_T)luaL_checknumber(L, arg));
+          sprintf(buff, form,
+                  (unsigned LUA_INTFRM_T)format_chop(luaL_checknumber(L, arg)));
           break;
         }
         case 'e':  case 'E': case 'f':

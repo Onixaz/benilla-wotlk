@@ -515,11 +515,9 @@ impl SpellDisplay {
         self.attributes_ex2 & ATTR_EX2_AUTO_REPEAT != 0 || self.attributes & ATTR_RANGED != 0
     }
 
-    /// `Attributes & 0x200`: the cast aims itself at the equipped main hand, so a weapon imbue
-    /// binds on the press with no item cursor (`CastSpell 0x80ccd0`, the cast begin `0x80c790`, for
-    /// a player caster). Only the shaman weapon imbues carry it.
-    pub fn targets_main_hand_item(&self) -> bool {
-        self.attributes & ATTR_TARGET_MAIN_HAND_ITEM != 0
+    /// `Attributes & 0x200`: the cast picks a worn weapon hand itself, so an imbue binds on the press with no item cursor (`0x80c95a`, the cast begin).
+    pub fn targets_equipped_item(&self) -> bool {
+        self.attributes & ATTR_TARGETS_EQUIPPED_ITEM != 0
     }
 
     /// `AttributesEx2 & 0x20` alone: the cast send sets the client's auto-repeat state from it,
@@ -629,23 +627,28 @@ impl SpellDisplay {
         self.effects[0] == SPELL_EFFECT_ATTACK
     }
 
-    /// The tooltip's cast/cooldown line gate (`0x6239ae`, `0x624432`-`0x624457`): passive, `Effect[0]` 47 or 78, or `Attributes & 0x20` with effect 53, 24, 157 or 59 in any slot; [`Self::passive`] must keep reading the attribute alone.
+    /// `Attributes & 0x20` with effect 53, 24, 157 or 59 in any slot (`0x6239ae`-`0x6239ec`).
+    pub fn is_recipe(&self) -> bool {
+        self.attributes & SPELL_ATTR_IS_TRADESKILL != 0
+            && self.effects.iter().any(|&e| {
+                matches!(
+                    e,
+                    SPELL_EFFECT_ENCHANT_ITEM
+                        | SPELL_EFFECT_CREATE_ITEM
+                        | SPELL_EFFECT_CREATE_ITEM_2
+                        | SPELL_EFFECT_CREATE_RANDOM_ITEM
+                )
+            })
+    }
+
+    /// The tooltip's cast/cooldown line gate (`0x624432`-`0x624457`): passive, `Effect[0]` 47 or 78, or a [`Self::is_recipe`] spell; [`Self::passive`] must keep reading the attribute alone.
     pub fn tooltip_omits_cast_line(&self) -> bool {
         self.passive
             || matches!(
                 self.effects[0],
                 SPELL_EFFECT_TRADE_SKILL | SPELL_EFFECT_ATTACK
             )
-            || (self.attributes & SPELL_ATTR_IS_TRADESKILL != 0
-                && self.effects.iter().any(|&e| {
-                    matches!(
-                        e,
-                        SPELL_EFFECT_ENCHANT_ITEM
-                            | SPELL_EFFECT_CREATE_ITEM
-                            | SPELL_EFFECT_CREATE_ITEM_2
-                            | SPELL_EFFECT_CREATE_RANDOM_ITEM
-                    )
-                }))
+            || self.is_recipe()
     }
 
     /// No tooltip range cell: tested before the range lookup, an on-next-swing spell or

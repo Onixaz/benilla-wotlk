@@ -16,7 +16,7 @@ use std::f32::consts::PI;
 
 use bevy::prelude::*;
 
-use crate::net::{Embodied, GuidIndex, ObjectStore, UnitSpeeds};
+use benilla_session::net::{Embodied, GuidIndex, ObjectStore, UnitSpeeds};
 
 use super::approach::{self, Approach};
 use super::camera::CameraControl;
@@ -39,7 +39,7 @@ pub(crate) const LEASH_SQ: f32 = 900.0;
 
 /// Who we follow; the reference's followee guid (`0xca11f8`), set when follow arms and cleared
 /// when it ends. Every stop of an armed follow fires `AUTOFOLLOW_END` at its step
-/// ([`crate::ui_follow`]).
+/// ([`crate::frames::follow`]).
 #[derive(Resource, Default)]
 pub(crate) struct FollowState {
     pub(crate) guid: Option<u64>,
@@ -127,11 +127,16 @@ pub(super) struct FollowInput<'w, 's> {
     /// The world's mouse buttons and the turn channel, current.
     rig: Res<'w, CameraControl>,
     /// The mover's descriptor block, for the cancel terms that are state: health and stun.
-    mover: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::Embodied>>,
+    mover: Query<
+        'w,
+        's,
+        &'static benilla_session::net::ObjectStore,
+        With<benilla_session::net::Embodied>,
+    >,
     /// The active player's mode word, for the far-sight term.
-    mode: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
+    mode: Option<Res<'w, crate::spell::auto_combat::CombatModeFlags>>,
     /// What the mover's vehicle refuses it.
-    hold: crate::vehicle::MoverHold<'w, 's>,
+    hold: crate::units::vehicle::MoverHold<'w, 's>,
 }
 
 impl FollowInput<'_, '_> {
@@ -163,7 +168,7 @@ impl FollowInput<'_, '_> {
                     player.foreign_mover.is_none(),
                     self.mode
                         .as_ref()
-                        .is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
+                        .is_some_and(|m| m.0 & crate::spell::auto_combat::MODE_FAR_SIGHT != 0),
                 ),
                 vehicle: self.hold.gates(player),
             }
@@ -179,9 +184,9 @@ impl FollowInput<'_, '_> {
 /// `control`, in the world frame's idle (`0x4f8730` -> `0x6deb30` at `0x4f875a`, which walks at
 /// `0x6deb8c` -> `0x7317a0`).
 pub(super) fn steer_follow(world: &mut World) {
-    let ends = crate::script_calls::step_ran(world.run_system_cached(steer_follow_body));
+    let ends = crate::ui_host::script_calls::step_ran(world.run_system_cached(steer_follow_body));
     if ends == Some(true) {
-        crate::ui_follow::end_follow(world);
+        crate::frames::follow::end_follow(world);
     }
 }
 
@@ -189,7 +194,7 @@ pub(super) fn steer_follow(world: &mut World) {
 /// (`0x731963`), which nothing of the walk runs after.
 fn steer_follow_body(
     mut commands: Commands,
-    clock: crate::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
     mut follow: ResMut<FollowState>,
     mut player: ResMut<Player>,
     approach: Res<Approach>,
@@ -244,7 +249,10 @@ fn steer_follow_body(
     let pitch = approach::steer_pitch(&mut player, delta, dt, now);
     if pitch.set {
         commands.queue(|world: &mut World| {
-            crate::script_calls::in_call_step(world, crate::ui_loot::close_on_move_start_now)
+            crate::ui_host::script_calls::in_call_step(
+                world,
+                crate::frames::loot::close_on_move_start_now,
+            )
         });
     }
     player.auto_turning = turning || pitch.pitching;
@@ -416,8 +424,8 @@ mod tests {
         for (engaged, remote) in [(false, true), (true, false)] {
             let mut w = World::new();
             w.init_resource::<CameraControl>();
-            w.insert_resource(crate::auto_combat::CombatModeFlags(
-                u32::from(engaged) * crate::auto_combat::MODE_FAR_SIGHT,
+            w.insert_resource(crate::spell::auto_combat::CombatModeFlags(
+                u32::from(engaged) * crate::spell::auto_combat::MODE_FAR_SIGHT,
             ));
             let subject = w.spawn_empty().id();
             w.insert_resource(super::super::view_subject::ViewSubject {
@@ -429,8 +437,8 @@ mod tests {
                 ..Default::default()
             });
             w.spawn((
-                crate::net::Embodied,
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_session::net::Embodied,
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_UNIT_HEALTH,
                     100,
                 )])),
@@ -463,7 +471,8 @@ mod tests {
     /// listener runs before any later system.
     #[test]
     fn a_lost_followee_ends_the_follow_inside_the_walk() {
-        let mut rig = crate::script_calls::raise_step_tests::RaiseRig::new(&["AUTOFOLLOW_END"], "");
+        let mut rig =
+            crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(&["AUTOFOLLOW_END"], "");
         rig.world().insert_resource(MoveSpeed {
             value: SPEED_NORM,
             env_override: false,

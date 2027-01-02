@@ -24,14 +24,14 @@ use bevy::prelude::*;
 
 use benilla_formats::{impact_slot, WeaponImpactCatalog};
 
-use crate::creature_anim::{
+use crate::units::creature_anim::{
     refuses_wound_anim, AnimDriver, AnimSoundEvent, SpellClang, StrikeSounds, SwingImpact,
     SwingMessage, UnansweredHit, Wielded,
 };
-use crate::entities::HeldAttached;
-use crate::net::{ActiveMover, NetEntity, SelfPlayer};
+use crate::units::entities::HeldAttached;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
+use benilla_session::net::{ActiveMover, NetEntity, SelfPlayer};
 use benilla_world::schedule::WorldStage;
 
 use super::anim_events::strike_play;
@@ -139,7 +139,9 @@ impl LastSwing {
     }
 }
 
-/// The attacker's swinging weapon (`0x755540`) as `(subclass, metal)`, unarmed for an empty hand.
+/// The attacker's swinging weapon (`0x755540`) as its `WeaponImpactSounds` `(subclass, metal)`,
+/// unarmed for an empty hand. The subclass is the item's sound override where it has one
+/// (`0x4d068a`, `0x4d056a`).
 /// `metal` is the item's `Material` with `Flags & 1`, so leather, cloth and the unknown id 0 are
 /// non-metal, as is an empty hand.
 fn swing_weapon(
@@ -161,8 +163,9 @@ fn swing_weapon(
             let material = u32::from(wielded.map_or(0, |w| {
                 w.materials[usize::from(offhand).min(w.materials.len() - 1)]
             }));
+            let sounds_as = wielded.and_then(|w| w.sound_override[usize::from(offhand)]);
             (
-                u32::from(subclass),
+                u32::from(sounds_as.unwrap_or(subclass)),
                 materials.is_some_and(|m| m.is_metal(material)),
             )
         }
@@ -305,7 +308,7 @@ type CombatUnit = (
     &'static Transform,
     Option<&'static Wielded>,
     &'static NetEntity,
-    Option<&'static crate::net::ObjectStore>,
+    Option<&'static benilla_session::net::ObjectStore>,
     // Whose vocal it is ([`own_vocal`]).
     (Has<SelfPlayer>, Has<ActiveMover>),
 );
@@ -335,7 +338,7 @@ struct MeleeTables<'w, 's> {
     swing_sounds: Option<Res<'w, WeaponSwings>>,
     materials: Option<Res<'w, super::Materials>>,
     /// Owned by the tooltip; the whoosh reads the same rows' weight column.
-    sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
+    sub_classes: Option<Res<'w, crate::frames::items::ItemSubClasses>>,
     voices: Voices<'w, 's>,
     strikes: StrikeSounds<'w, 's>,
 }
@@ -353,13 +356,13 @@ fn combat_sounds(
     (time, mut wound_clock, names): (
         Res<Time>,
         Local<Option<Duration>>,
-        Option<Res<crate::names::NameCache>>,
+        Option<Res<crate::units::names::NameCache>>,
     ),
     (units, drivers, held): (Query<CombatUnit>, Query<&AnimDriver>, Query<&HeldAttached>),
     tables: MeleeTables,
     objects: crate::net::Objects,
     items: Option<Res<crate::items::Items>>,
-    net_commands: Res<crate::net::NetCommands>,
+    net_commands: Res<benilla_session::net::NetCommands>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
@@ -656,8 +659,12 @@ fn combat_sounds(
         // (`0x755b5f`, `0x755cda`); it wants both units.
         if let (true, Some((at, wielded, ..)), Some(_)) = (feedback_misses(swing), attacker, victim)
         {
-            let (subclass, _) = swing_weapon(wielded, false, mats);
-            let kit = if TWO_HANDED.contains(&subclass) {
+            // By the subclass, not the sound override (`0x714c80`).
+            let two_handed = matches!(
+                wielded.and_then(Wielded::armed_main),
+                Some((2, subclass)) if TWO_HANDED.contains(&u32::from(subclass))
+            );
+            let kit = if two_handed {
                 COMBAT_MISS_2H
             } else {
                 COMBAT_MISS_1H
@@ -822,15 +829,15 @@ fn combat_sounds(
 /// holds no template (`0x72db11`).
 fn more_audible(
     net: &NetEntity,
-    store: Option<&crate::net::ObjectStore>,
-    names: Option<&crate::names::NameCache>,
+    store: Option<&benilla_session::net::ObjectStore>,
+    names: Option<&crate::units::names::NameCache>,
 ) -> bool {
     store
         .filter(|_| net.kind == EntityKind::Unit)
         .and_then(|s| s.0.object_entry())
         .zip(names)
         .and_then(|(entry, n)| n.creature_record(entry))
-        .is_some_and(|r| r.type_flags & crate::names::type_flags::MORE_AUDIBLE != 0)
+        .is_some_and(|r| r.type_flags & crate::units::names::type_flags::MORE_AUDIBLE != 0)
 }
 
 /// A player's exertion (classes 0/1) and wound (2/3/9) vocals take a Death Knight's voice chain:
@@ -839,7 +846,7 @@ fn more_audible(
 fn player_voice_filter(
     out: &SoundOutput,
     net: &NetEntity,
-    store: Option<&crate::net::ObjectStore>,
+    store: Option<&benilla_session::net::ObjectStore>,
 ) -> Option<super::dsp::VoiceFilter> {
     (net.kind == EntityKind::Player)
         .then(|| super::kit::voice_filter(out, store))
@@ -863,11 +870,11 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entities::mount::{MountBody, MountChild};
-    use crate::net::Embodied;
     use crate::sound::creature::CreatureVoices;
     use crate::sound::test_rig::{kit, Rig};
+    use crate::units::entities::mount::{MountBody, MountChild};
     use benilla_formats::{CreatureVoice, CreatureVoiceCatalog};
+    use benilla_session::net::Embodied;
     use std::collections::HashMap;
 
     /// The reference's `$CSS` split is `{0, 2, 6}`; immune and deflect take the connecting swing.
@@ -1070,6 +1077,135 @@ mod tests {
             3262,
             "no material"
         );
+    }
+
+    /// A staff with the two-handed sword's override, as item 20536.
+    fn overridden_staff() -> Wielded {
+        Wielded {
+            sound_override: [Some(8), None],
+            ..staff()
+        }
+    }
+
+    /// The hit and the clang take the override's row, each hand its own (`0x4d068a`, `0x4d056a`),
+    /// and no override leaves the subclass.
+    #[test]
+    fn a_sound_override_picks_the_impact_subclass() {
+        let both = Wielded {
+            off: Some((2, 7)),
+            sound_override: [Some(8), Some(0)],
+            ..staff()
+        };
+        assert_eq!(picked(Some(&overridden_staff())), 8);
+        assert_eq!(picked(Some(&staff())), STAFF);
+        assert_eq!(swing_weapon(Some(&both), true, None).0, 0, "the off hand");
+        let empty = Wielded {
+            main: None,
+            ..overridden_staff()
+        };
+        assert_eq!(picked(Some(&empty)), UNARMED_SUBCLASS);
+    }
+
+    /// An overridden staff's hit, its parried swing and its parried cast ring the override's row.
+    #[test]
+    fn a_sound_override_is_heard_in_the_hit_and_the_clang() {
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let impacts = benilla_formats::load_weapon_impact_catalog(&mut chain).expect("impacts");
+        let row = |subclass| impacts.get(subclass, false).expect("a row");
+        let kits =
+            |sounds_as, slot| [row(sounds_as), row(STAFF)].map(|r| landed_impact(r, slot, false));
+        let hit = kits(8, impact_slot::FLESH);
+        assert_eq!(hit, [129, 941]);
+        // The wooden parries of 8 and of the staff share a file, which the rig tells kits apart
+        // by; the two-handed axe's (1) does not.
+        let parry = kits(1, impact_slot::PARRY_WOOD);
+
+        // The override, the round's victim state, its kit and the staff's own.
+        for (sounds_as, state, expected) in [(8, 1, hit), (1, VICTIM_PARRY, parry)] {
+            let (mut world, ..) = natural_rig(&data);
+            let net = || NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(999_999),
+                scale: 1.0,
+            };
+            let hands = Wielded {
+                sound_override: [Some(sounds_as), None],
+                ..staff()
+            };
+            let mut attached = world.spawn((net(), Transform::default(), hands));
+            attached.insert(HeldAttached::hung_at(1, Entity::PLACEHOLDER));
+            let attacker = attached.id();
+            // The parry needs something to parry with.
+            let sword = Wielded {
+                main: Some((2, 7)),
+                ..default()
+            };
+            let victim = world.spawn((net(), Transform::default(), sword)).id();
+            world.write_message(SwingImpact {
+                swing: SwingMessage {
+                    attacker,
+                    victim: Some(victim),
+                    hit_info: 0,
+                    victim_state: state,
+                    damage: u32::from(state == 1),
+                    blocked: 0,
+                    displayed: true,
+                    school: 1,
+                    seq: 0,
+                },
+                text_only: false,
+                natural: None,
+                pos: None,
+            });
+            world.run_system_once(combat_sounds).unwrap();
+            let opened = world.resource::<SoundKits>();
+            let got = expected.map(|kit| opened.opened(kit));
+            assert_eq!(got, [true, false], "state {state}");
+        }
+
+        let clang = SpellClang {
+            attacker: None,
+            victim: Entity::PLACEHOLDER,
+            block: false,
+        };
+        let hands = Wielded {
+            sound_override: [Some(1), None],
+            ..staff()
+        };
+        let kit = spell_clang(&clang, Some((&hands, None)), None, &impacts, None);
+        assert_eq!(kit, parry[0], "a parried cast");
+    }
+
+    /// The whoosh's weight (`0x746360`) and the miss sound's hands (`0x714c80`) read the
+    /// subclass, not the override.
+    #[test]
+    fn the_whoosh_and_the_miss_ignore_the_sound_override() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let subs = benilla_formats::load_item_sub_classes(&mut chain).expect("ItemSubClass");
+        let weight = |w: &Wielded| swing_weight(Some(w), false, &subs);
+        // A staff asking for a dagger's sounds.
+        let light = Wielded {
+            sound_override: [Some(15), None],
+            ..staff()
+        };
+        assert_ne!(
+            subs.weapon_swing_size(ITEM_CLASS_WEAPON, STAFF),
+            subs.weapon_swing_size(ITEM_CLASS_WEAPON, 15)
+        );
+        assert_eq!(weight(&light), weight(&staff()));
+
+        // A one-handed sword asking for a two-handed one's.
+        let sword = Wielded {
+            main: Some((2, 7)),
+            sound_override: [Some(8), None],
+            ..default()
+        };
+        let mut rig = Heard::new(&data, sword, (0, HITINFO_MISS, 0), Vec3::ZERO);
+        rig.hit_key();
+        assert_eq!(rig.kits(), MISS_1H);
     }
 
     /// The selector picks the hand the outcome names.
@@ -1315,24 +1451,24 @@ mod tests {
             super::super::deviceless_rig(&mut world, chain);
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(WeaponImpacts(impacts));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
             let visual = benilla_formats::VisualStages {
                 strike_sound: Some(STRIKE),
                 ..Default::default()
             };
             let visuals = [(93, visual)].into();
-            world.insert_resource(crate::creature_anim::SpellVisuals(
+            world.insert_resource(crate::units::creature_anim::SpellVisuals(
                 benilla_formats::SpellVisualCatalog::from_tables(visuals, Default::default()),
             ));
             let display = benilla_formats::SpellDisplay {
                 visual: 93,
                 ..Default::default()
             };
-            world.insert_resource(crate::ui_action::Spells {
+            world.insert_resource(crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays([(MINING, display)].into()),
-                ..crate::ui_action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             });
             world.init_resource::<Messages<SwingMessage>>();
             world.init_resource::<Messages<SwingImpact>>();
@@ -1353,7 +1489,7 @@ mod tests {
             if casts {
                 world
                     .entity_mut(unit)
-                    .insert(crate::creature_anim::Casting {
+                    .insert(crate::units::creature_anim::Casting {
                         spell_id: MINING,
                         cast_count: 1,
                         until: None,
@@ -1387,9 +1523,9 @@ mod tests {
             super::super::deviceless_rig(&mut world, chain);
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(WeaponImpacts(impacts));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
             world.init_resource::<Messages<SwingMessage>>();
             world.init_resource::<Messages<SwingImpact>>();
             world.init_resource::<Messages<UnansweredHit>>();
@@ -1458,9 +1594,9 @@ mod tests {
             super::super::deviceless_rig(&mut world, chain);
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(WeaponImpacts(impacts));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
             world.init_resource::<Messages<SwingMessage>>();
             world.init_resource::<Messages<SwingImpact>>();
             world.init_resource::<Messages<UnansweredHit>>();
@@ -1559,9 +1695,9 @@ mod tests {
         super::super::deviceless_rig(&mut world, chain);
         world.insert_resource(CreatureVoices(voices));
         world.insert_resource(WeaponImpacts(impacts));
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         let (tx, _rx) = crossbeam_channel::unbounded();
-        world.insert_resource(crate::net::NetCommands(tx));
+        world.insert_resource(benilla_session::net::NetCommands(tx));
         world.init_resource::<Messages<SwingMessage>>();
         world.init_resource::<Messages<SwingImpact>>();
         world.init_resource::<Messages<UnansweredHit>>();
@@ -1848,7 +1984,7 @@ mod tests {
             let kit = swings.kit(0, false).expect("a light swing");
             rig.world.insert_resource(WeaponSwings(swings));
             rig.world
-                .insert_resource(crate::ui_items::ItemSubClasses(subs));
+                .insert_resource(crate::frames::items::ItemSubClasses(subs));
             rig.world.write_message(landed(rig.swing, text_only));
             rig.swing_key();
             let heard = rig.world.resource::<SoundKits>().opened(kit);
@@ -1946,20 +2082,20 @@ mod tests {
             super::super::deviceless_rig(&mut world, chain);
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(WeaponImpacts(impacts));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
-            let mut names = crate::names::NameCache::default();
+            world.insert_resource(benilla_session::net::NetCommands(tx));
+            let mut names = crate::units::names::NameCache::default();
             for (entry, type_flags) in [
                 (
                     NEVER_FLINCHES,
-                    crate::names::type_flags::DO_NOT_PLAY_WOUND_ANIM,
+                    crate::units::names::type_flags::DO_NOT_PLAY_WOUND_ANIM,
                 ),
                 (FLINCHES, 0),
             ] {
                 names.insert_creature(
                     entry,
-                    Some(crate::names::CreatureRecord {
+                    Some(crate::units::names::CreatureRecord {
                         type_flags,
                         ..Default::default()
                     }),
@@ -2000,7 +2136,7 @@ mod tests {
                 ..default()
             };
             let fields = [(OBJECT_FIELD_ENTRY, entry)];
-            let store = crate::net::ObjectStore(
+            let store = benilla_session::net::ObjectStore(
                 benilla_protocol::messages::ObjectFields::from_pairs(&fields),
             );
             self.world
@@ -2155,13 +2291,15 @@ mod tests {
             let voices = CreatureVoiceCatalog::from_rows(displays, rows);
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(WeaponImpacts(impacts));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
-            let mut names = crate::names::NameCache::default();
-            for (entry, type_flags) in [(LOUD, crate::names::type_flags::MORE_AUDIBLE), (PLAIN, 0)]
-            {
-                let record = crate::names::CreatureRecord {
+            world.insert_resource(benilla_session::net::NetCommands(tx));
+            let mut names = crate::units::names::NameCache::default();
+            for (entry, type_flags) in [
+                (LOUD, crate::units::names::type_flags::MORE_AUDIBLE),
+                (PLAIN, 0),
+            ] {
+                let record = crate::units::names::CreatureRecord {
                     type_flags,
                     ..Default::default()
                 };
@@ -2184,7 +2322,7 @@ mod tests {
                         scale: 1.0,
                     };
                     let fields = [(OBJECT_FIELD_ENTRY, entry)];
-                    let store = crate::net::ObjectStore(
+                    let store = benilla_session::net::ObjectStore(
                         benilla_protocol::messages::ObjectFields::from_pairs(&fields),
                     );
                     let unit = world.spawn((net, Transform::default(), store)).id();

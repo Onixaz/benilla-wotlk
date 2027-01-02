@@ -10,15 +10,16 @@ use bevy::prelude::*;
 use super::{Player, SETTLE_TIMEOUT};
 use benilla_world::terrain_stream::{ViewFocus, WorldLoadProgress};
 use benilla_world::view::Viewer;
+use benilla_world::world_map::CurrentMap;
 
 /// Tells the world where the avatar's body is ([`Viewer`]), with the focus's position and gate.
 pub(super) fn publish_viewer(
     mut viewer: ResMut<Viewer>,
     player: Option<Res<Player>>,
     rig: Option<Res<super::CameraControl>>,
-    screen: Option<Res<crate::loading_screen::LoadingScreen>>,
-    store: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
-    effect: Option<Res<crate::death::screen_effect::ActiveScreenEffect>>,
+    screen: Option<Res<crate::ui_host::loading_screen::LoadingScreen>>,
+    store: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
+    effect: Option<Res<crate::player::death::screen_effect::ActiveScreenEffect>>,
 ) {
     // Drunk and ghost are whole-screen effects of our own character, so they read `SelfPlayer`,
     // not the body we drive: possessing a boar does not sober you up.
@@ -30,7 +31,7 @@ pub(super) fn publish_viewer(
         ),
         Err(_) => (0.0, false),
     };
-    let ghost = crate::death::screen_effect::ghost_probe().unwrap_or(ghost);
+    let ghost = crate::player::death::screen_effect::ghost_probe().unwrap_or(ghost);
     let body = match player.as_deref() {
         Some(p) if p.active && !p.detached => Viewer {
             at: Some(p.pos),
@@ -58,13 +59,13 @@ pub(super) fn publish_viewer(
 pub(super) fn publish_view_focus(
     mut focus: ResMut<ViewFocus>,
     mut player: Option<ResMut<Player>>,
-    roster: Option<Res<crate::char_select::Roster>>,
-    cinematic: Option<Res<crate::cinematic::Cinematic>>,
+    roster: Option<Res<benilla_session::char_select::Roster>>,
+    cinematic: Option<Res<crate::game_world::cinematic::Cinematic>>,
     mut was_flying: Local<bool>,
 ) {
     let entry = roster
         .as_deref()
-        .and_then(crate::char_select::Roster::pending_entry);
+        .and_then(benilla_session::char_select::Roster::pending_entry);
     // A cinematic flies the eye away from the body (a Tauren intro opens 1741 yd out), so the
     // stream follows the camera, as in free-fly.
     let flying = cinematic.as_deref().is_some_and(|c| c.is_playing());
@@ -109,9 +110,10 @@ pub(super) fn release_post_snap_hold(
     mut player: ResMut<Player>,
     progress: Option<Res<WorldLoadProgress>>,
     time: Res<Time>,
-    clock: crate::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
     mut last_counters: Local<Option<[usize; 6]>>,
-    net_cmds: Option<Res<crate::net::NetCommands>>,
+    net_cmds: Option<Res<benilla_session::net::NetCommands>>,
+    current_map: Option<Res<CurrentMap>>,
 ) {
     let Some(p) = progress else { return };
     // Residency counts only for the tile under the body. On a mismatch (the teleport's snap frame,
@@ -122,8 +124,12 @@ pub(super) fn release_post_snap_hold(
         t == (tx as i32, ty as i32)
     });
     // Residency means this map's own tile (a WMO-only map's one building) is spawned, which a
-    // swap reaches only after draining every tile of the map we left.
-    if p.focus_resident && p.total > 0 && focus_matches {
+    // swap reaches only after draining every tile of the map we left. A spot that wants nothing
+    // has no tile to wait for once the streamer is on our map: 12340 acks as its load returns
+    // (`0x403c3f`, `0x403cd0`), whatever is under the player.
+    let nothing_here =
+        p.nothing_wanted_on.is_some() && p.nothing_wanted_on == current_map.map(|m| m.0);
+    if p.focus_resident && (p.total > 0 || nothing_here) && focus_matches {
         player.world_stale = false;
     }
     // Any counter moving is the destination still arriving; tracked every frame, so the first
@@ -169,7 +175,9 @@ pub(super) fn release_post_snap_hold(
     if !player.settling && player.owes_worldport_ack {
         if let Some(net) = net_cmds.as_deref() {
             player.owes_worldport_ack = false;
-            let _ = net.0.send(crate::net::ClientCommand::WorldportAck);
+            let _ = net
+                .0
+                .send(benilla_session::net::ClientCommand::WorldportAck);
             info!("worldport: ack sent at settle release");
         }
     }
@@ -229,7 +237,7 @@ mod tests {
                 world_stale: false,
                 ..Player::default()
             })
-            .insert_resource(crate::cinematic::Cinematic::playing_for_test())
+            .insert_resource(crate::game_world::cinematic::Cinematic::playing_for_test())
             .add_systems(Update, publish_view_focus);
         app.update();
 
@@ -254,7 +262,7 @@ mod tests {
                 active: true,
                 ..Player::default()
             })
-            .insert_resource(crate::cinematic::Cinematic::playing_for_test())
+            .insert_resource(crate::game_world::cinematic::Cinematic::playing_for_test())
             .add_systems(Update, publish_view_focus);
         app.update();
         assert!(app.world().resource::<Player>().settling);
@@ -282,7 +290,7 @@ mod tests {
                 active: true,
                 ..Player::default()
             })
-            .insert_resource(crate::cinematic::Cinematic::default())
+            .insert_resource(crate::game_world::cinematic::Cinematic::default())
             .add_systems(Update, publish_view_focus);
         app.update();
         let p = app.world().resource::<Player>();
@@ -385,7 +393,7 @@ mod tests {
                 active: true,
                 ..Player::default()
             })
-            .insert_resource(crate::cinematic::Cinematic::playing_for_test())
+            .insert_resource(crate::game_world::cinematic::Cinematic::playing_for_test())
             .add_systems(Update, publish_view_focus.before(release_post_snap_hold));
         step(&mut app, 1.0, |_| {});
         assert!(settling(&mut app), "the cinematic holds the body");
@@ -472,6 +480,53 @@ mod tests {
         );
     }
 
+    /// The streamer's frame after a port: `wanted` tiles, none in yet, or none wanted at all.
+    fn ported(wanted: usize, nothing_on: Option<u32>) -> impl Fn(&mut WorldLoadProgress) {
+        move |p| {
+            p.total = wanted;
+            p.nothing_wanted_on = nothing_on;
+            p.focus_resident = wanted == 0;
+            p.scene_ready = wanted == 0;
+        }
+    }
+
+    /// A port to a spot with no tile in the window: nothing will ever be resident there.
+    #[test]
+    fn a_destination_that_wants_nothing_releases_and_acks() {
+        let mut app = app();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        app.insert_resource(benilla_session::net::NetCommands(tx))
+            .insert_resource(CurrentMap(632));
+        {
+            let mut player = app.world_mut().resource_mut::<Player>();
+            player.world_stale = true;
+            player.owes_worldport_ack = true;
+        }
+        step(&mut app, 0.1, ported(0, Some(632)));
+        assert!(!settling(&mut app), "held on ground that never comes");
+        assert!(!app.world().resource::<Player>().world_stale);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(benilla_session::net::ClientCommand::WorldportAck)
+        ));
+        let p = app.world().resource::<WorldLoadProgress>();
+        assert!(p.is_ready() && p.presentable(), "the loading screen stays");
+    }
+
+    /// Tiles on their way, and an empty window the streamer published about the map we left, hold.
+    #[test]
+    fn a_destination_still_to_come_holds() {
+        for (wanted, nothing_on) in [(9, None), (0, None), (0, Some(0))] {
+            let mut app = app();
+            app.insert_resource(CurrentMap(632));
+            app.world_mut().resource_mut::<Player>().world_stale = true;
+            for _ in 0..(2.0 * SETTLE_TIMEOUT) as usize {
+                step(&mut app, 1.0, ported(wanted, nothing_on));
+                assert!(settling(&mut app), "{wanted} wanted, {nothing_on:?}");
+            }
+        }
+    }
+
     #[test]
     fn residency_releases_on_the_frame_it_lands() {
         let mut app = app();
@@ -543,7 +598,7 @@ mod tests {
     fn the_resident_release_pays_the_worldport_ack_once() {
         let mut app = app();
         let (tx, rx) = crossbeam_channel::unbounded();
-        app.insert_resource(crate::net::NetCommands(tx));
+        app.insert_resource(benilla_session::net::NetCommands(tx));
         {
             let mut player = app.world_mut().resource_mut::<Player>();
             player.world_stale = false;
@@ -568,9 +623,12 @@ mod tests {
             p.scene_ready = true;
         });
         assert!(!settling(&mut app));
-        let sent: Vec<crate::net::ClientCommand> = rx.try_iter().collect();
+        let sent: Vec<benilla_session::net::ClientCommand> = rx.try_iter().collect();
         assert!(
-            matches!(sent[..], [crate::net::ClientCommand::WorldportAck]),
+            matches!(
+                sent[..],
+                [benilla_session::net::ClientCommand::WorldportAck]
+            ),
             "exactly one worldport ack at the release, got {sent:?}"
         );
         // Paid once: further quiet frames send nothing more.
@@ -583,7 +641,7 @@ mod tests {
     fn a_timeout_release_still_pays_the_ack() {
         let mut app = app();
         let (tx, rx) = crossbeam_channel::unbounded();
-        app.insert_resource(crate::net::NetCommands(tx));
+        app.insert_resource(benilla_session::net::NetCommands(tx));
         {
             let mut player = app.world_mut().resource_mut::<Player>();
             player.world_stale = false;
@@ -599,9 +657,12 @@ mod tests {
             });
         }
         assert!(!settling(&mut app), "the stall backstop never fired");
-        let sent: Vec<crate::net::ClientCommand> = rx.try_iter().collect();
+        let sent: Vec<benilla_session::net::ClientCommand> = rx.try_iter().collect();
         assert!(
-            matches!(sent[..], [crate::net::ClientCommand::WorldportAck]),
+            matches!(
+                sent[..],
+                [benilla_session::net::ClientCommand::WorldportAck]
+            ),
             "the timeout release must still ack the transfer, got {sent:?}"
         );
     }

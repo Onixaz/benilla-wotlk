@@ -5,6 +5,7 @@
 //! enchant slot; an empty or out-of-range slot answers nil. The partner rides the `"npc"` unit,
 //! which the app points at them.
 
+use crate::script::binding_abi::opt_string;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::flag;
@@ -210,13 +211,6 @@ fn miss_tuple(n: usize) -> mlua::Result<MultiValue> {
     Ok(MultiValue::from_vec(out))
 }
 
-fn opt_string(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
-    Ok(match s {
-        Some(s) => Value::String(lua.create_string(s)?),
-        None => Value::Nil,
-    })
-}
-
 /// Slot 7's enchant text: the window spell's record name, nil with none (`0x587e05`, `0x588019`).
 fn enchant_name(lua: &Lua, spell: Option<u32>) -> mlua::Result<Value> {
     let name = spell
@@ -230,6 +224,10 @@ fn enchant_name(lua: &Lua, spell: Option<u32>) -> mlua::Result<Value> {
 /// What a trade tooltip shows of a slot, read at the call.
 pub(crate) struct TradeShown {
     pub(crate) item_id: u32,
+    /// Our item object's guid; 0 for the partner's.
+    pub(crate) guid: u64,
+    /// The partner's spell charges off the wire; 0 for ours.
+    pub(crate) charges: i32,
     pub(crate) name: Option<String>,
     pub(crate) link: Option<String>,
     pub(crate) count: u32,
@@ -245,6 +243,8 @@ pub(crate) fn shown_slot(lua: &Lua, player_side: bool, slot: usize) -> Option<Tr
         let held = own_held(&model, i)?;
         return Some(TradeShown {
             item_id: held.item_id,
+            guid: held.guid,
+            charges: 0,
             name: Some(cursor::item_link_name(held.link.as_deref())).filter(|n| !n.is_empty()),
             link: held.link,
             count: held.count,
@@ -274,6 +274,8 @@ pub(crate) fn shown_slot(lua: &Lua, player_side: bool, slot: usize) -> Option<Tr
     };
     Some(TradeShown {
         item_id: slot.item_id,
+        guid: 0,
+        charges: slot.charges,
         name,
         link,
         count: slot.count,

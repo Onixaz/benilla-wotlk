@@ -143,6 +143,12 @@ pub trait LiveState {
         None
     }
 
+    /// What the unit tooltip's `0x620950` lines read of the held unit `guid`; `None` with no such
+    /// unit or where the view holds no units.
+    fn tooltip_beast_lore(&self, _guid: u64) -> Option<super::BeastLore> {
+        None
+    }
+
     /// The reach of the held unit `guid` at the call, which the range verbs measure (`0x51b240`, `0x612f10`):
     /// `Some(None)` with no such unit or no player object, `None` where the view holds no units.
     fn unit_reach(&self, _guid: u64) -> Option<Option<super::UnitReach>> {
@@ -157,6 +163,18 @@ pub trait LiveState {
         _arg: &str,
         _resolved_token: Result<Option<u64>, ()>,
     ) -> Option<GuildCheckLive> {
+        None
+    }
+
+    /// The group member or ourselves a verb's argument finds (`0x520190`, typemask `0x10`, filter
+    /// mode 5 or 6); `None` where the view holds no units.
+    fn group_player(&self, _query: &super::GroupQuery) -> Option<Option<u64>> {
+        None
+    }
+
+    /// Whether the same argument names a held unit with no filter (typemask 8, mode 0), which the
+    /// assignment verbs ask on a miss (`0x52e30f`, `0x52e0b2`); `None` where the view holds no units.
+    fn held_unit_named(&self, _query: &super::GroupQuery) -> Option<bool> {
         None
     }
 
@@ -935,6 +953,16 @@ pub trait LiveState {
         1.0
     }
 
+    /// The battlefield vehicle list's length (`0x54a140`).
+    fn battlefield_vehicle_count(&self) -> usize {
+        0
+    }
+
+    /// The `index`th listed vehicle (`0x54c4d0`), `None` past the end or not held.
+    fn battlefield_vehicle(&self, _index: usize) -> Option<super::BattlefieldVehicleLive> {
+        None
+    }
+
     /// `RequestBattlefieldPositions` (`0x54cf60`): cleared without an active slot, else sent at most every 5000 ms.
     fn request_battlefield_positions(&self) {}
 
@@ -1642,6 +1670,28 @@ pub trait LiveState {
         None
     }
 
+    /// The charges of the held item object `guid` (`0x62c2ed`-`0x62c319`); `None` for no such
+    /// object.
+    fn item_object_charges(&self, _guid: u64) -> Option<super::ItemObjectCharges> {
+        None
+    }
+
+    /// The charges left on all carried copies of `item_id` together (`0x754d50`); `None` without a
+    /// view.
+    fn item_type_charges(&self, _item_id: u32) -> Option<u32> {
+        None
+    }
+
+    /// `spell_id`'s text and cooldown as an item's use enchant prints them (`0x62c68e`-`0x62c733`);
+    /// `None` for no row or no description.
+    fn item_use_line(
+        &self,
+        _spell_id: u32,
+        _strings: GlobalStrings<'_>,
+    ) -> Option<super::ItemUseLine> {
+        None
+    }
+
     /// `GetItemCount`'s answer (`0x51c2e0`) through our player's own inventory fields and item
     /// objects at the call (`0x754d00`); `None` without a view.
     fn item_count(&self, _item_id: u32, _bank: bool, _charges: bool) -> Option<u32> {
@@ -1741,9 +1791,9 @@ pub trait LiveState {
         None
     }
 
-    /// `SpellStopCasting`'s test at the call: the auto-repeating spell is set, else a cast is in flight (`0x7fe130`, `0x805f30`); never a channel.
-    fn has_stoppable_cast(&self) -> bool {
-        false
+    /// What `SpellStopCasting` stops at the call (`0x809ea0`): nothing on a charmed player, else the auto-ranged mode, else a cast in flight, else the auto-repeat; never a channel.
+    fn stop_casting_step(&self) -> Option<super::StopStep> {
+        None
     }
 
     /// The totem table's live slot `slot` (0-based) at the call (`0xbd0b00`), `None` for an empty one.
@@ -3085,6 +3135,8 @@ pub(crate) struct TestView {
     pub far_sight: bool,
     /// Each held unit's `UNIT_DYNAMIC_FLAGS`, 0 when absent.
     pub dynamic_flags: std::collections::HashMap<u64, u32>,
+    /// What the Beast Lore lines read of each unit.
+    pub beast_lore: std::collections::HashMap<u64, super::BeastLore>,
     /// Each held player's `PLAYER_FLAGS`; a held unit absent here is no player.
     pub player_flags: std::collections::HashMap<u64, u32>,
     /// Each logged quest's special item.
@@ -3176,7 +3228,7 @@ pub(crate) struct TestView {
     /// The units' held casts and channels, by `(guid, channel)`.
     pub unit_casts: std::collections::HashMap<(u64, bool), super::UnitCast>,
     /// `SpellStopCasting`'s test.
-    pub stoppable_cast: bool,
+    pub stop_step: Option<super::StopStep>,
     /// The totem table's slots, which the destroy clears, and each empty slot's tool flag.
     pub totems: std::cell::RefCell<[Option<super::TotemView>; super::MAX_TOTEM_SLOTS]>,
     pub totem_tools: [bool; super::MAX_TOTEM_SLOTS],
@@ -3807,8 +3859,8 @@ impl LiveState for TestView {
         self.unit_casts.get(&(guid, channel)).cloned()
     }
 
-    fn has_stoppable_cast(&self) -> bool {
-        self.stoppable_cast
+    fn stop_casting_step(&self) -> Option<super::StopStep> {
+        self.stop_step
     }
 
     fn spell_targeting(&self) -> super::SpellTargetingLive {
@@ -4185,6 +4237,10 @@ impl LiveState for TestView {
         self.units
             .contains_key(&guid)
             .then(|| self.dynamic_flags.get(&guid).copied().unwrap_or(0))
+    }
+
+    fn tooltip_beast_lore(&self, guid: u64) -> Option<super::BeastLore> {
+        self.beast_lore.get(&guid).cloned()
     }
 
     fn player_flags(&self, guid: u64) -> Option<u32> {

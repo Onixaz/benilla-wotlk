@@ -10,15 +10,14 @@ use benilla_movement::gather::Gather;
 use benilla_movement::lists::FacetLists;
 use benilla_movement::math::{Bounds, Matrix, Vec2 as MVec2, Vec3 as MVec3};
 use benilla_movement::matrix::{affine_inverse, transform};
-use benilla_movement::object::object_matrix;
 use benilla_movement::query::Mover;
 use benilla_movement::resolve::{Executed, Resolve, StepEvents, Unit};
 use benilla_movement::verbs::Speed;
 use benilla_movement::world::FacetSource;
 use bevy::prelude::*;
 
-use crate::creature_anim::move_event::Repicks;
-use crate::creature_anim::FallStart;
+use crate::units::creature_anim::move_event::Repicks;
+use crate::units::creature_anim::FallStart;
 
 /// Every movement send sets the heartbeat's deadline this far past its own time (`0x6e9b95`).
 pub(super) const HEARTBEAT_MS: u32 = 500;
@@ -62,7 +61,7 @@ pub(super) struct Deck {
     pub(super) yaw: f32,
     pub(super) matrix: Matrix,
     /// Its hull, deck-local, which `0x74b5e0` tests; `None` for one whose model is not read.
-    pub(super) hull: Option<crate::transport::TransportHull>,
+    pub(super) hull: Option<crate::game_world::transport::TransportHull>,
 }
 
 /// The transports in the world this frame: the objects flagged one (`0x712f20`).
@@ -80,13 +79,10 @@ pub(super) fn decks(transports: &super::TransportQuery) -> Vec<Deck> {
         .collect()
 }
 
-/// A transport's matrix from its world pose: the turn about the vertical by its facing, then its
-/// position (`0x74b4c0` fills it from the object's own).
+/// A transport's matrix, the frame its riders move in: its turn, pitch and roll, then its position,
+/// as its faces' (`0x74b4c0` -> `0x712ee0`, filled at `0x713608` and `0x713616`).
 pub(crate) fn deck_matrix(t: &Transform) -> Matrix {
-    let [x, y, z] = bevy_to_wow(t.translation);
-    let yaw = super::server_ride::yaw_of(t.rotation);
-    let (s, c) = (yaw * 0.5).sin_cos();
-    object_matrix(MVec3::new(x, y, z), [0.0, 0.0, s, c], 1.0)
+    crate::game_world::facet_objects::world_object_matrix(t)
 }
 
 /// What a move asked of the unit, in the order it asked.
@@ -637,7 +633,7 @@ pub(crate) fn idle_update(
     player: &mut super::Player,
     now_ms: u32,
     world: &mut dyn FacetSource,
-) -> Vec<crate::net::MoveKind> {
+) -> Vec<benilla_session::net::MoveKind> {
     let mut run = Run {
         now_ms,
         held: false,
@@ -788,6 +784,33 @@ pub(crate) fn board_stops_swim(b: &mut MoveBlock, target: u64) {
     }
 }
 
+/// Puts a block on the transport `target`, or off any for zero (`0x6ec400`): out of the old one's
+/// frame by its matrix `off` (`0x98c730`), into the new one's by the inverse of `onto`
+/// (`0x98ba20`), each carrying the position, the facing and the move's state, and a swim stopped
+/// on boarding ([`board_stops_swim`]).
+pub(crate) fn change_transport(
+    b: &mut MoveBlock,
+    off: Option<&Matrix>,
+    target: u64,
+    onto: Option<&Matrix>,
+) {
+    if let Some(m) = off {
+        b.change_frame(m, matrix_yaw(m));
+    }
+    if let Some(m) = onto {
+        b.change_frame(&affine_inverse(m), -matrix_yaw(m));
+    }
+    board_stops_swim(b, target);
+    b.transport = target;
+    b.boarded = target != 0;
+    b.update_anchors(false);
+}
+
+/// The facing a transport's matrix turns by.
+pub(crate) fn matrix_yaw(m: &Matrix) -> f32 {
+    m.rows[0][1].atan2(m.rows[0][0])
+}
+
 impl Unit for PlayerUnit<'_> {
     /// `0x6ec7b0`: leaving is refused while the body stands inside its transport's hull
     /// (`0x74b5e0`), which one not read has not; a facet of a transport boards it, any other leaves
@@ -807,19 +830,12 @@ impl Unit for PlayerUnit<'_> {
                 }
             }
         }
-        // Off the old deck (`0x98c730`), then onto the new one (`0x98ba20`), each carrying the
-        // position, the facing and the move's state between the frames.
-        let yaw = |d: &Deck| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]);
-        if let Some(d) = self.deck(b.transport) {
-            b.change_frame(&d.matrix, yaw(d));
-        }
-        if let Some(d) = self.deck(target) {
-            b.change_frame(&affine_inverse(&d.matrix), -yaw(d));
-        }
-        board_stops_swim(b, target);
-        b.transport = target;
-        b.boarded = target != 0;
-        b.update_anchors(false);
+        change_transport(
+            b,
+            self.deck(b.transport).map(|d| &d.matrix),
+            target,
+            self.deck(target).map(|d| &d.matrix),
+        );
         self.asked.transport = Some(target);
         true
     }
@@ -841,7 +857,7 @@ impl Unit for PlayerUnit<'_> {
         let status = self.status(b, time);
         self.send.record(&status, self.flags2);
         self.asked.ran.push(super::movement_net::Outgoing {
-            kind: super::movement_net::Sent::Move(crate::net::MoveKind::Heartbeat),
+            kind: super::movement_net::Sent::Move(benilla_session::net::MoveKind::Heartbeat),
             status,
             flags2: self.flags2,
         });
@@ -1009,7 +1025,7 @@ impl super::Player {
             .seat
             .map_or(self.driven.block.transport, |s| s.pose.guid);
         if !driven
-            || crate::vehicle::is_vehicle_transport(carrier)
+            || crate::units::vehicle::is_vehicle_transport(carrier)
             || self.driven.block.flags & mf::FLYING != 0
         {
             return false;
@@ -1072,25 +1088,18 @@ impl Driven {
     /// Puts the body on the transport `guid` names, or off any for zero, whatever it stands in
     /// (`0x6f0c70` -> `0x6ec400`): off the old deck's frame, onto the new one's, the position, the
     /// facing and the move's state carried between them, and a swim stopped on boarding
-    /// ([`board_stops_swim`]). A deck not streamed is none.
-    pub(super) fn take_transport(&mut self, guid: u64, decks: &[Deck]) {
+    /// ([`board_stops_swim`]). A deck not streamed is none. Whether the transport changed
+    /// (`0x6f0c8f`).
+    pub(super) fn take_transport(&mut self, guid: u64, decks: &[Deck]) -> bool {
         let target = decks.iter().find(|d| d.guid == guid).map_or(0, |d| d.guid);
         let b = &mut self.block;
         if target == b.transport {
-            return;
+            return false;
         }
-        let yaw = |d: &Deck| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]);
-        if let Some(d) = decks.iter().find(|d| d.guid == b.transport) {
-            b.change_frame(&d.matrix, yaw(d));
-        }
-        if let Some(d) = decks.iter().find(|d| d.guid == target) {
-            b.change_frame(&affine_inverse(&d.matrix), -yaw(d));
-        }
-        board_stops_swim(b, target);
-        b.transport = target;
-        b.boarded = target != 0;
-        b.update_anchors(false);
+        let matrix = |guid| decks.iter().find(|d| d.guid == guid).map(|d| &d.matrix);
+        change_transport(b, matrix(b.transport), target, matrix(target));
         self.lists = FacetLists::default();
+        true
     }
 
     /// The deck's facing under the body, 0 off one.
@@ -1426,7 +1435,7 @@ mod tests {
         deck_matrix, Asked, Deck, Driven, FallStart, Intent, MVec3, MoveBlock, PlayerUnit, Repicks,
         Unit,
     };
-    use crate::transport::TransportHull;
+    use crate::game_world::transport::TransportHull;
     use benilla_movement::flags as mf;
     use bevy::prelude::*;
 
@@ -1441,7 +1450,7 @@ mod tests {
             (0x1fc0_0000_0000_0002, 0x20),
         ] {
             world.spawn((
-                crate::net::Guid(guid),
+                benilla_session::net::Guid(guid),
                 Transform::default(),
                 super::super::go_store(flags),
             ));
@@ -1452,6 +1461,27 @@ mod tests {
             })
             .unwrap();
         assert_eq!(guids, vec![0x1fc0_0000_0000_0001]);
+    }
+
+    /// A rider's place on a deck is the same whichever way the deck leans: its frame is the object's
+    /// whole matrix (`0x712ee0`), turn, pitch and roll, the one the carry composes it by.
+    #[test]
+    fn a_leaning_deck_keeps_its_riders_place() {
+        let local = Vec3::new(-7.5, 6.0, 8.5);
+        for (yaw, pitch, roll) in [(0.0, 0.0, 0.0), (2.0, 0.1, 0.0), (-1.0, -0.05, 0.12)] {
+            let boat = Transform::from_xyz(50.0, 3.0, -20.0).with_rotation(Quat::from_euler(
+                EulerRot::YXZ,
+                yaw,
+                pitch,
+                roll,
+            ));
+            let m = deck_matrix(&boat);
+            let back = super::affine_inverse(&m);
+            let [x, y, z] = super::bevy_to_wow(boat * local);
+            let p = benilla_movement::matrix::transform(MVec3::new(x, y, z), &back);
+            let at = super::wow_to_bevy([p.x, p.y, p.z]);
+            assert!(at.distance(local) < 1e-3, "{yaw} {pitch} {roll}: {at}");
+        }
     }
 
     fn runs(flags: u32, event: super::super::move_queue::MoveEvent) -> bool {
@@ -1509,7 +1539,7 @@ mod tests {
         let force = |kind, flags| {
             runs(
                 flags,
-                E::Server(A::Speed(crate::net::SpeedChangeMessage {
+                E::Server(A::Speed(benilla_session::net::SpeedChangeMessage {
                     guid: 7,
                     kind,
                     counter: 1,
@@ -1555,7 +1585,7 @@ mod tests {
         ] {
             for (apply, want) in [(true, on), (false, off)] {
                 let ack = A::Mode {
-                    msg: crate::net::MoveModeMessage {
+                    msg: benilla_session::net::MoveModeMessage {
                         guid: 7,
                         counter: 1,
                         mode,
@@ -1705,7 +1735,7 @@ mod tests {
         assert_eq!(
             ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
             [super::super::movement_net::Sent::Move(
-                crate::net::MoveKind::Heartbeat
+                benilla_session::net::MoveKind::Heartbeat
             )]
         );
         assert!(
@@ -1739,7 +1769,8 @@ mod tests {
                 player.driven.block.flags & mf::FALLING,
             )
         };
-        let beat = super::super::movement_net::Sent::Move(crate::net::MoveKind::Heartbeat);
+        let beat =
+            super::super::movement_net::Sent::Move(benilla_session::net::MoveKind::Heartbeat);
         assert_eq!(fall(0), (vec![beat], mf::FALLING));
         assert_eq!(fall(mf::FLYING), (vec![], 0));
         assert_eq!(fall(mf::ROOT), (vec![], 0));
@@ -1839,10 +1870,13 @@ mod tests {
             panic!("the dismiss alone: {ran:?}");
         };
         assert!(player.driven.repick.due(), "the turn's stop is an event");
-        assert_eq!(sent.kind, Sent::Move(crate::net::MoveKind::DismissVehicle));
+        assert_eq!(
+            sent.kind,
+            Sent::Move(benilla_session::net::MoveKind::DismissVehicle)
+        );
         assert_eq!(
             sent.status.flags,
-            crate::creature_anim::move_flags::ON_TRANSPORT
+            crate::units::creature_anim::move_flags::ON_TRANSPORT
         );
         let t = sent.status.transport.expect("its transport block");
         assert_eq!(
@@ -1860,7 +1894,7 @@ mod tests {
         use super::super::movement_net::{OwedAck, Sent};
         const BOAT: u64 = 0x1FC0_0000_0000_0001;
         let mut player = crate::player::Player::default();
-        let t = crate::net::TeleportMessage {
+        let t = benilla_session::net::TeleportMessage {
             guid: 7,
             counter: 2,
             position: [1.0, 2.0, 3.0],
@@ -1907,7 +1941,7 @@ mod tests {
         use super::super::movement_net::{OwedAck, Sent};
         const VEHICLE: u64 = 0xF150_0081_2609_08CA;
         let mut player = crate::player::Player::default();
-        let t = crate::net::TeleportMessage {
+        let t = benilla_session::net::TeleportMessage {
             guid: 7,
             counter: 3,
             position: [1.0, 2.0, 3.0],
@@ -1935,7 +1969,7 @@ mod tests {
     #[test]
     fn a_pitch_to_angle_event_turns_the_pitch_and_stops_at_its_time() {
         use super::super::move_queue::{MoveEvent, Queued};
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         let mut player = crate::player::Player::default();
         player.driven.block.flags2 = 0x20;
         player.driven.block.pitch_rate = 2.0;
@@ -2227,7 +2261,7 @@ mod tests {
             let mut player = crate::player::Player::default();
             player.driven.block = *b;
             let ack = super::super::movement_net::OwedAck::Mode {
-                msg: crate::net::MoveModeMessage {
+                msg: benilla_session::net::MoveModeMessage {
                     guid: 7,
                     counter: 1,
                     mode: M::DisableGravity,
@@ -2341,7 +2375,7 @@ mod tests {
         asked: Asked,
         now_ms: u32,
     ) -> Vec<(
-        crate::net::MoveKind,
+        benilla_session::net::MoveKind,
         u32,
         Option<benilla_protocol::JumpInfo>,
     )> {
@@ -2370,7 +2404,7 @@ mod tests {
         );
         rx.try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::Move {
+                benilla_session::net::ClientCommand::Move {
                     kind, flags, jump, ..
                 } => Some((kind, flags.bits(), jump)),
                 _ => None,
@@ -2383,7 +2417,7 @@ mod tests {
     /// `MSG_MOVE_STOP_SWIM`, with the heartbeat's deadline set from it (`0x71f1d7`).
     #[test]
     fn a_step_out_of_the_water_jumps_on_the_animation_and_the_wire() {
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         let mut p = rising_swimmer();
         for now_ms in (1050..4000).step_by(50) {
             let asked = water_update(&mut p, now_ms);
@@ -2428,7 +2462,7 @@ mod tests {
     #[test]
     fn a_queued_jump_out_of_the_water_is_sent_once() {
         use super::super::move_queue::{MoveEvent, Queued};
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         let mut p = rising_swimmer();
         p.driven.queue.enqueue(Queued {
             time: 1000,
@@ -2451,11 +2485,13 @@ mod tests {
         assert_eq!(asked.fall, None);
         let sent = streamed(&mut p, asked, 1050);
         assert!(
-            sent.iter().any(|s| s.0 == crate::net::MoveKind::StopSwim),
+            sent.iter()
+                .any(|s| s.0 == benilla_session::net::MoveKind::StopSwim),
             "{sent:?}"
         );
         assert!(
-            sent.iter().all(|s| s.0 != crate::net::MoveKind::Jump),
+            sent.iter()
+                .all(|s| s.0 != benilla_session::net::MoveKind::Jump),
             "{sent:?}"
         );
     }
@@ -2522,7 +2558,7 @@ mod tests {
     fn a_landing_after_a_told_fall_is_reported_at_no_drop() {
         use super::super::move_queue::{MoveEvent, Queued};
         use super::super::movement_net::{OwedAck, Sent};
-        use crate::creature_anim::move_flags;
+        use crate::units::creature_anim::move_flags;
         use benilla_movement::math::{Bounds, Facet, Plane};
         let mut floor = |_: &Bounds, _: &Bounds, _: u32, f: &mut Vec<Facet>, i: &mut Vec<u64>| {
             f.push(Facet {
@@ -2586,7 +2622,7 @@ mod tests {
         released.driven.queue.enqueue(Queued {
             time: 1000,
             event: MoveEvent::Server(OwedAck::Mode {
-                msg: crate::net::MoveModeMessage {
+                msg: benilla_session::net::MoveModeMessage {
                     guid: 7,
                     counter: 2,
                     mode: benilla_protocol::MoveMode::Root,

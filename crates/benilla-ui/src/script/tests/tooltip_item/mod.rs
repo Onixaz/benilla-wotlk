@@ -105,6 +105,7 @@ fn seed_item_strings(s: &mut UiScript) {
 
         ITEM_CLASSES_ALLOWED = "[CLASSES %s]"
         ITEM_RACES_ALLOWED   = "[RACES %s]"
+        RACE_CLASS_ONLY      = "[ONLY %s]"
         ITEM_MIN_LEVEL       = "[MIN_LEVEL %d]"
         ITEM_LEVEL           = "[ITEM_LEVEL %d]"
         ITEM_MIN_SKILL       = "[MIN_SKILL %s %d]"
@@ -148,6 +149,61 @@ fn script() -> UiScript {
     s
 }
 
+/// Stand-in `ChrRaces` and `ChrClasses` rows: 12340's ids and enUS names, with one race whose flag
+/// bit `0x1` keeps it out of the lines.
+fn chr_tables() -> ItemTables {
+    let race = |(id, flags, name): (u32, u32, &str)| ChrRaceRow {
+        id,
+        flags,
+        name: name.into(),
+    };
+    let class = |(id, name): (u32, &str)| ChrClassRow {
+        id,
+        name: name.into(),
+    };
+    ItemTables {
+        races: [
+            (1, 12, "Human"),
+            (2, 14, "Orc"),
+            (3, 4, "Dwarf"),
+            (4, 4, "Night Elf"),
+            (5, 10, "Undead"),
+            (6, 6, "Tauren"),
+            (7, 12, "Gnome"),
+            (8, 14, "Troll"),
+            (9, 1, "Goblin"),
+            (10, 2, "Blood Elf"),
+            (11, 12, "Draenei"),
+        ]
+        .map(race)
+        .to_vec(),
+        classes: [
+            (1, "Warrior"),
+            (2, "Paladin"),
+            (3, "Hunter"),
+            (4, "Rogue"),
+            (5, "Priest"),
+            (6, "Death Knight"),
+            (7, "Shaman"),
+            (8, "Mage"),
+            (9, "Warlock"),
+            (11, "Druid"),
+        ]
+        .map(class)
+        .to_vec(),
+        ..Default::default()
+    }
+}
+
+/// Run `f` with [`chr_tables`] lent.
+fn with_chr_tables<R>(f: impl FnOnce() -> R) -> R {
+    let mut view = crate::script::live::TestView {
+        item_tables: Some(chr_tables()),
+        ..Default::default()
+    };
+    crate::script::live::lending(&mut view, f)
+}
+
 /// A full weapon view exercising most line families.
 fn axe() -> ItemTemplateView {
     ItemTemplateView {
@@ -166,7 +222,12 @@ fn axe() -> ItemTemplateView {
         max_durability: 90,
         required_level: 37,
         allowable_class: (1 << 0) | (1 << 3), // Warrior, Rogue
-        spell_triggers: vec![(2, 9633, "Ravager".into())],
+        spell_lines: vec![ItemSpellLine {
+            trigger: 2,
+            spell: 9633,
+            text: "Ravager".into(),
+            ..Default::default()
+        }],
         description: "A wicked axe of the Scarlet Crusade.".into(),
         sell_price: 15230,
         ..Default::default()
@@ -221,8 +282,11 @@ mod bindings;
 mod cooldown;
 mod law;
 mod mechanics;
+mod palette_harness;
 mod quality;
+mod restrictions;
 mod retrieving;
 mod scaling;
 mod set;
 mod sockets;
+mod spell_lines;

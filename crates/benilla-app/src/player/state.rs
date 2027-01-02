@@ -1,6 +1,6 @@
 //! The avatar's state, [`Player`] and its resources, and the movement constants; no systems.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::{JumpInfo, MoveMode};
 use bevy::prelude::*;
 
@@ -102,8 +102,8 @@ impl MoveModes {
     /// state is per unit, so a root it took while observed holds once it is ours.
     pub(crate) fn of_unit(word: MoveFlags, flags2: u16) -> Self {
         let mut modes = Self {
-            rooted: word.intersects(crate::creature_anim::move_flags::ROOT),
-            pending_root: word.intersects(crate::creature_anim::move_flags::PENDING_ROOT),
+            rooted: word.intersects(crate::units::creature_anim::move_flags::ROOT),
+            pending_root: word.intersects(crate::units::creature_anim::move_flags::PENDING_ROOT),
             flags2,
             ..Self::default()
         };
@@ -140,7 +140,7 @@ impl MoveModes {
 
     /// Every bit [`Self::wire_flags`] can set.
     pub(crate) const WIRE_BITS: MoveFlags = {
-        use crate::creature_anim::move_flags as f;
+        use crate::units::creature_anim::move_flags as f;
         f::ROOT
             .union(f::PENDING_ROOT)
             .union(f::WATERWALKING)
@@ -154,7 +154,7 @@ impl MoveModes {
     /// reference's wire word is its live state (`[cmov+0x40]`), and a mode we drop is cleared by
     /// the server's next echo.
     pub(crate) fn wire_flags(&self) -> MoveFlags {
-        use crate::creature_anim::move_flags as f;
+        use crate::units::creature_anim::move_flags as f;
         let mut flags = MoveFlags::empty();
         if self.rooted {
             flags |= f::ROOT;
@@ -186,7 +186,7 @@ impl MoveModes {
     /// a rooted mover's root bit (`MovementHandler.cpp:1064`), so the reference's merge of it is a
     /// no-op anyway.
     pub(crate) fn merge_from_wire(&mut self, wire: MoveFlags) {
-        use crate::creature_anim::move_flags as f;
+        use crate::units::creature_anim::move_flags as f;
         self.water_walking = wire.intersects(f::WATERWALKING);
         self.feather_fall = wire.intersects(f::FALLING_SLOW);
         self.hover = wire.intersects(f::HOVER);
@@ -209,8 +209,8 @@ pub(crate) struct MoverInput {
     /// own body: the active player's far-sight bit (`0x5fa0ad`), read only when the mover is the
     /// active player.
     pub(crate) view_is_out: bool,
-    /// What a vehicle refuses the mover ([`crate::vehicle::MoverHold::gates`]).
-    pub(crate) vehicle: crate::vehicle::VehicleGates,
+    /// What a vehicle refuses the mover ([`crate::units::vehicle::MoverHold::gates`]).
+    pub(crate) vehicle: crate::units::vehicle::VehicleGates,
 }
 
 /// The far-sight term: the view is out and the body is our own. Mind Control sets the same field,
@@ -259,7 +259,7 @@ impl MoverInput {
 pub(crate) struct Player {
     pub(crate) active: bool,
     /// The times our reports' transport blocks carry.
-    pub(crate) transport_clock: crate::transport::TransportClock,
+    pub(crate) transport_clock: crate::game_world::transport::TransportClock,
     /// The modes the server has granted our mover.
     pub(super) modes: MoveModes,
     /// Autorun: the reference's input bit `0x1000` at `[MOVE+4]`, flipped by `ToggleAutoRun`. The
@@ -282,7 +282,7 @@ pub(crate) struct Player {
     pub(super) teleported: bool,
     /// A teleport whose tail names a transport not in view: applied once it is, as the executor
     /// runs its event then (`0x71c600` at `0x6ef8cc`).
-    pub(super) teleport_wait: Option<crate::net::TeleportMessage>,
+    pub(super) teleport_wait: Option<benilla_session::net::TeleportMessage>,
     /// Free-fly (`F`): the camera moves on its own and the avatar/server position is frozen.
     pub(crate) detached: bool,
     /// The mover setter stored none (`0x729010` with 0): the unit we drove lost its control, us
@@ -304,13 +304,13 @@ pub(crate) struct Player {
     pub(super) own_modes: Option<MoveModes>,
     /// Mode grants and forced speeds for the mover, held until the driven body is that unit: their
     /// acks carry its pose, which is still the last body's across a hand-over.
-    pub(super) held_modes: Vec<crate::net::MoveModeMessage>,
-    pub(super) held_speeds: Vec<crate::net::SpeedChangeMessage>,
+    pub(super) held_modes: Vec<benilla_session::net::MoveModeMessage>,
+    pub(super) held_speeds: Vec<benilla_session::net::SpeedChangeMessage>,
     /// Collision-height grants (`SMSG_MOVE_SET_COLLISION_HGT`), held with the rest: each is set
     /// and acked as its event runs (`0x6f075f`, `0x6ed6e0`).
     pub(super) held_heights: Vec<super::movement_net::HeightGrant>,
     /// Same-map teleports their handler applied, each queued with the rest in wire order.
-    pub(super) held_teleports: Vec<crate::net::TeleportMessage>,
+    pub(super) held_teleports: Vec<benilla_session::net::TeleportMessage>,
     /// Each server event's time on the movement clock at its handler's step, by its place in the
     /// wire order (`0x86ae20` at `0x7307ab`), which its queued event carries (`0x6ec090`).
     pub(super) received_at: Vec<(u64, u32)>,
@@ -333,7 +333,7 @@ pub(crate) struct Player {
     pub(super) body_block: Option<benilla_movement::block::MoveBlock>,
     /// A move event of our own body while another unit is the mover re-picks its base
     /// ([`super::driven::Driven::repick`]).
-    pub(super) body_repick: crate::creature_anim::move_event::Repicks,
+    pub(super) body_repick: crate::units::creature_anim::move_event::Repicks,
     /// Our own body's path once it ended while another unit is the mover: a unit we do not move
     /// keeps it marked `0x400` (`0x6eae7c`, the return at `0x6eaecb`), and the incoming mover's
     /// activation stops it and owes its done (`0x6ee8e8` -> `0x6eaf36`).
@@ -421,7 +421,7 @@ pub(crate) struct Player {
     /// take-off and landing edges that emit `MSG_MOVE_JUMP` and `MSG_MOVE_FALL_LAND`.
     pub(super) airborne_since: Option<f32>,
     /// What started the fall under way, for the animation.
-    pub(super) fall: Option<crate::creature_anim::FallStart>,
+    pub(super) fall: Option<crate::units::creature_anim::FallStart>,
     /// The knockbacks waiting to be flown, in arrival order, queued by `SMSG_MOVE_KNOCK_BACK` and
     /// taken at the take-off site with the jump.
     pub(super) knockback: Vec<PendingKnockback>,
@@ -438,6 +438,13 @@ pub(crate) struct Player {
     /// ([`super::swim::update_swimming`]).
     /// Written only while we drive our own body; its change runs the usable update (`0x730f1e`).
     pub(crate) swim_status: bool,
+    /// The swim decisions on the unit we drive that found it not swimming, in this movement idle;
+    /// handed to the splash as it ends ([`super::swim::hand_mover_decisions_on`]).
+    pub(crate) dry_decisions: Vec<super::swim::DryDecision>,
+    /// Our body was created still, so its constructor made a swim decision over no liquid
+    /// (`0x73fb44` -> `0x6eb9a6`, before `0x73fef2`) that the next decision on it makes first: a
+    /// silent dry one at depth 0, or the stop of a swimmer.
+    pub(crate) created_still: bool,
     /// Flying (3.3.5a `MOVEFLAG_FLYING`): taken off under [`MoveModes::can_fly`], ended by the
     /// landing check, a revoke or the water ([`super::flight`]).
     pub(crate) flying: bool,
@@ -447,7 +454,7 @@ pub(crate) struct Player {
     /// Our body's collision height, of which every swim depth line is a fraction. The component's
     /// own type, so `Player::default()` gives [`DEFAULT_COLLISION_HEIGHT`] rather than 0, which
     /// would swim on dry land.
-    pub(crate) collision_height: crate::entities::CollisionHeight,
+    pub(crate) collision_height: crate::units::entities::CollisionHeight,
     /// The level of the liquid over our feet as the last movement tick read it (Bevy Y, the
     /// query's own value: no depth folded in). The camera
     /// asks for its own once the body has moved ([`super::view_subject`]).
@@ -466,12 +473,12 @@ pub(crate) struct Player {
     /// numerator, as the reference divides the current speed by the clip's speed. Stale on land.
     pub(super) swim_stroke_speed: f32,
     /// The rendered body heading (Bevy yaw): eased to the strafe offset while strafing
-    /// ([`crate::creature_anim::strafe_body_offset`]), snapped to `face_yaw` while otherwise
+    /// ([`crate::units::creature_anim::strafe_body_offset`]), snapped to `face_yaw` while otherwise
     /// moving, and chasing at [`STATIONARY_CHASE_RATE`] while standing.
     pub(super) model_yaw: f32,
-    /// The rendered swim/fly body pitch, eased ([`crate::creature_anim::ease_swim_pitch`]).
+    /// The rendered swim/fly body pitch, eased ([`crate::units::creature_anim::ease_swim_pitch`]).
     pub(super) swim_body_pitch: f32,
-    /// The rendered fly body roll, eased ([`crate::creature_anim::ease_swim_roll`]).
+    /// The rendered fly body roll, eased ([`crate::units::creature_anim::ease_swim_roll`]).
     pub(super) swim_body_roll: f32,
     /// Last frame's rendered yaw, the swim matrix's `m_smoothFacing` (`0x719b80`).
     pub(super) swim_smooth_facing: f32,
@@ -481,8 +488,8 @@ pub(crate) struct Player {
     /// The `splineId` of a vehicle seat's path in progress (echoed in `CMSG_MOVE_SPLINE_DONE`).
     pub(super) ride_spline_id: u32,
     /// Standing on a transport, the mover in its frame: attached on a
-    /// [`crate::transport::Transport`] support, kept through deck jumps, detached on world ground,
-    /// in water or when the transport despawns.
+    /// [`crate::game_world::transport::Transport`] support, kept through deck jumps, detached on
+    /// world ground, in water or when the transport despawns.
     pub(super) ride: Option<PlayerRide>,
     /// The vehicle seat our mover is on, whose transport tail every move of ours carries so the
     /// server relays us as a rider.
@@ -648,7 +655,7 @@ impl Player {
     /// takes it as it is at the next control, with no set queued.
     #[cfg(test)]
     pub(crate) fn turn_aim(&mut self, radians: f32) {
-        self.face_yaw = crate::creature_anim::wrap_pi(self.face_yaw + radians);
+        self.face_yaw = crate::units::creature_anim::wrap_pi(self.face_yaw + radians);
     }
 
     /// A facing set on our mover (`0x72ea50` -> `0x6ee3a0`), queued at `time` (`0x6ec090`) on the
@@ -656,11 +663,11 @@ impl Player {
     /// reads the set at once, so the control's plot carries the camera by none of it: the camera
     /// already holds it (the look, the stand) or the walk turns the body alone.
     pub(crate) fn queue_facing(&mut self, facing: f32, time: u32) {
-        self.face_yaw = crate::creature_anim::wrap_pi(facing);
+        self.face_yaw = crate::units::creature_anim::wrap_pi(facing);
         if let Some(w) = self.driven.wrote.as_mut() {
             w.1 = self.face_yaw;
         }
-        let local = crate::creature_anim::wrap_pi(self.face_yaw - self.transport_yaw());
+        let local = crate::units::creature_anim::wrap_pi(self.face_yaw - self.transport_yaw());
         self.driven.queue.enqueue(super::move_queue::Queued {
             time,
             event: super::move_queue::MoveEvent::Facing(local),
@@ -671,7 +678,7 @@ impl Player {
     /// executor applies it: the control's plot then turns the camera with it, as the camera's
     /// facing-relative yaw follows the drunk wobble's set (`0x72ea50` at `0x6dec05`).
     pub(crate) fn queue_facing_turn(&mut self, facing: f32, time: u32) {
-        let local = crate::creature_anim::wrap_pi(facing - self.transport_yaw());
+        let local = crate::units::creature_anim::wrap_pi(facing - self.transport_yaw());
         self.driven.queue.enqueue(super::move_queue::Queued {
             time,
             event: super::move_queue::MoveEvent::Facing(local),
@@ -898,7 +905,7 @@ impl Player {
     pub(crate) fn planar_speed(&self) -> f32 {
         if !self
             .move_flags
-            .intersects(crate::creature_anim::move_flags::DIRECTIONS)
+            .intersects(crate::units::creature_anim::move_flags::DIRECTIONS)
         {
             return 0.0;
         }
@@ -982,7 +989,7 @@ pub(super) fn autorun_cancelled(
 /// `0x6dcc54`). It is the one setter, so the X key, the posture emotes and the AFK sit all go
 /// through it.
 pub(super) fn stand_state_refused(reads_dead: bool, move_flags: MoveFlags, new_state: u8) -> bool {
-    use crate::creature_anim::move_flags as f;
+    use crate::units::creature_anim::move_flags as f;
     // `0x6dcb49`: eleven states.
     if new_state >= 11 {
         return true;
@@ -1001,8 +1008,8 @@ pub(super) fn stand_state_refused(reads_dead: bool, move_flags: MoveFlags, new_s
 #[cfg(test)]
 mod stand_state_tests {
     use super::stand_state_refused;
-    use crate::creature_anim::move_flags as f;
-    use crate::creature_anim::move_flags::MoveFlags;
+    use crate::units::creature_anim::move_flags as f;
+    use crate::units::creature_anim::move_flags::MoveFlags;
 
     #[test]
     fn a_body_that_reads_dead_can_neither_sit_nor_stand() {
@@ -1258,7 +1265,7 @@ mod move_mode_tests {
     use super::{
         view_is_out, MoveModes, MoverInput, FEATHER_TERMINAL_VELOCITY, GRAVITY, TERMINAL_VELOCITY,
     };
-    use crate::creature_anim::move_flags as f;
+    use crate::units::creature_anim::move_flags as f;
     use benilla_protocol::MoveMode;
 
     #[test]
@@ -1387,7 +1394,10 @@ mod move_mode_tests {
         // A root alone is only the movement bit.
         let mut modes = MoveModes::default();
         modes.set(MoveMode::Root, true);
-        assert_eq!(modes.wire_flags(), crate::creature_anim::move_flags::ROOT);
+        assert_eq!(
+            modes.wire_flags(),
+            crate::units::creature_anim::move_flags::ROOT
+        );
     }
 
     /// Stand states 1-6: sitting, the chairs (the client's 2, the server's 4, 5 and 6) and sleep.
@@ -1495,7 +1505,7 @@ mod move_mode_tests {
     /// (`0x74b900`), so with the seat's root it ends a follow.
     #[test]
     fn a_seat_that_stops_turning_refuses_the_turn_alone() {
-        let m = on_vehicle(crate::vehicle::VehicleGates {
+        let m = on_vehicle(crate::units::vehicle::VehicleGates {
             fixed: true,
             ..Default::default()
         });
@@ -1504,7 +1514,7 @@ mod move_mode_tests {
         assert!(!m.torn_down(false, false) && m.torn_down(true, false));
     }
 
-    fn on_vehicle(vehicle: crate::vehicle::VehicleGates) -> MoverInput {
+    fn on_vehicle(vehicle: crate::units::vehicle::VehicleGates) -> MoverInput {
         MoverInput {
             vehicle,
             ..Default::default()
@@ -1515,12 +1525,12 @@ mod move_mode_tests {
     /// holds both (`0x74ba40`).
     #[test]
     fn a_vehicle_refuses_its_passengers_moves_and_a_seat_change_everything() {
-        let m = on_vehicle(crate::vehicle::VehicleGates {
+        let m = on_vehicle(crate::units::vehicle::VehicleGates {
             carried: true,
             ..Default::default()
         });
         assert!(!m.may_translate(false) && m.may_turn(false));
-        let m = on_vehicle(crate::vehicle::VehicleGates {
+        let m = on_vehicle(crate::units::vehicle::VehicleGates {
             held: true,
             ..Default::default()
         });

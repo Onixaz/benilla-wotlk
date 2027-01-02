@@ -71,7 +71,7 @@ fn call(world: &mut World, id: SystemId<In<SessionEvent>>, name: &str, ev: Sessi
         error!("net: handler `{name}` did not run: {e}");
     }
     // The reference's handler fires its events itself, after its changes (`0x520fe0`).
-    crate::ui_script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// One step of an exclusive handler: what the handler queued so far fires, then `system` runs and its raises fire with the `World` lent, so a listener reads the state as of this step and the handler's next step reads what the listener wrote (`0x81b530` runs the listeners inside the handler); `None` when the step cannot run, logged as [`call`] logs a handler.
@@ -81,11 +81,11 @@ where
     O: 'static,
     S: IntoSystem<I, O, M> + 'static,
 {
-    crate::ui_script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     // The step holds the `World`: it raises on the handler queue alone, fired as it returns.
     let ran = benilla_ui::script::world_loan::hold(|| world.run_system_cached_with(system, input));
-    crate::ui_script::live::fire_handler_events(world);
-    crate::script_calls::step_ran(ran)
+    crate::ui_host::script::live::fire_handler_events(world);
+    crate::ui_host::script_calls::step_ran(ran)
 }
 
 /// `app.net_handler(SessionEventKind::X, on_x)` registers a system taking `In<SessionEvent>`;
@@ -110,8 +110,8 @@ impl NetHandlerApp for App {
             .get_resource_or_init::<NetHandlers>()
             .push(kind, (id, name));
         // The queues a handler fires its UI events and unique signals into.
-        self.init_resource::<crate::ui_script::live::UiEvents>()
-            .init_non_send_resource::<crate::ui_script::live::UniqueSignals>();
+        self.init_resource::<crate::ui_host::script::live::UiEvents>()
+            .init_non_send_resource::<crate::ui_host::script::live::UniqueSignals>();
         self
     }
 }
@@ -126,8 +126,6 @@ pub(crate) fn dispatch_queued(world: &mut World, rx: &crossbeam_channel::Receive
         handlers.run(world, ev);
     }
     world.insert_resource(handlers);
-    // The poll's batch is handled: a zero timer a handler armed runs now (`0x6334f0`).
-    super::session::run_new_world_load(world);
 }
 
 /// `events` in wire order: the cache replay and the handler tests.
@@ -137,7 +135,6 @@ pub(crate) fn dispatch(world: &mut World, events: Vec<SessionEvent>) {
         handlers.run(world, ev);
     }
     world.insert_resource(handlers);
-    super::session::run_new_world_load(world);
 }
 
 #[cfg(test)]
@@ -278,11 +275,21 @@ mod tests {
             if path.ends_with("net/handlers.rs") {
                 continue; // this file's own fixtures and prose
             }
-            // A test file's fixture registers in its own app, not the built client's census.
+            // A test's fixture registers in its own app, not the built client's census.
             let fixture = path
                 .file_stem()
                 .is_some_and(|s| s.to_string_lossy().ends_with("_tests"));
             let text = regex_lite_strip_comments(&std::fs::read_to_string(&path).expect("source"));
+            if !fixture {
+                seen += crate::game_test_support::production(&text)
+                    .split("net_handler(")
+                    .skip(1)
+                    .filter(|call| {
+                        call.split_once(')')
+                            .is_some_and(|(args, _)| args.contains(','))
+                    })
+                    .count();
+            }
             for call in text.split("net_handler(").skip(1) {
                 let Some((args, _)) = call.split_once(')') else {
                     continue;
@@ -293,9 +300,6 @@ mod tests {
                 let kind = kind.trim().rsplit("::").next().unwrap_or_default();
                 // rustfmt breaks a long call one argument a line, with a trailing comma.
                 let handler = handler.trim().trim_end_matches(',').trim_end();
-                if !fixture {
-                    seen += 1;
-                }
                 if kind == "Disconnected" {
                     continue;
                 }

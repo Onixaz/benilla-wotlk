@@ -2,6 +2,7 @@
 //! the town type (`0xbeba64`), one of the fifteen rows at `0xa11c50`. The verbs are the ones the
 //! stock `MiniMapTracking` button and its menu call (`Minimap.lua:408-468`).
 
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Value};
 
 use super::calls::{CastAt, ScriptCall};
@@ -198,14 +199,12 @@ fn load_town(lua: &Lua, town: Option<usize>) {
     super::live::unique_signal(&mut super::model_mut_of(lua), "MINIMAP_UPDATE_TRACKING");
 }
 
-fn model_of(lua: &Lua) -> mlua::AppDataRef<'_, super::ModelCell> {
-    lua.app_data_ref::<super::ModelCell>()
-        .expect("model app_data")
-}
-
-/// A number argument truncated toward zero, as `lua_tonumber` feeds the `int64` cast.
+/// A number argument chopped to a qword, its low dword kept as an unsigned row number (`0x57f1e0`,
+/// `0x57f3c3`, then less one against the row count unsigned): 2^32 + 1 is row 1, a negative none.
 fn index_arg(lua: &Lua, v: &Value) -> mlua::Result<Option<i64>> {
-    Ok(lua.coerce_number(v.clone())?.map(|n| n as i64))
+    Ok(lua
+        .coerce_number(v.clone())?
+        .map(|n| i64::from(super::binding_abi::chop(n) as u32)))
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -226,7 +225,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, index: Value| {
             let index = index_arg(lua, &index)?.unwrap_or(0);
             let (name, texture, active, category) = {
-                let model = model_of(lua);
+                let model = model_ref_of(lua);
                 let t = &model.minimap_tracking;
                 let book = live_spells();
                 match row(&book.tracking, live_class_mask(), index) {
@@ -332,7 +331,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetTrackingTexture",
         lua.create_function(|lua, ()| {
             let book = live_spells();
-            Ok(model_of(lua).minimap_tracking.texture(&book.tracking))
+            Ok(model_ref_of(lua).minimap_tracking.texture(&book.tracking))
         })?,
     )?;
 
@@ -433,12 +432,6 @@ impl super::UiScript {
                 },
             );
         }
-    }
-
-    /// The trivial-quest tracking test (`0x57bf30`): the low-level quest type is the town type.
-    pub fn tracking_trivial_quests(&self) -> bool {
-        self.minimap_town_tracking()
-            .is_some_and(|t| t.kind == TownKind::TrivialQuests)
     }
 
     /// The active tracking spell at the call, 0 for none.

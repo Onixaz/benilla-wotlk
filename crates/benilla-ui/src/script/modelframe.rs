@@ -212,8 +212,6 @@ const SET_LIGHT_USAGE: &str = "Usage: Model:SetLight(enabled[, omni, dirX, dirY,
 enum SetLight {
     /// A non-number where one is required: `luaL_error(SET_LIGHT_USAGE)`.
     Raise,
-    /// `enabled == 0` returns before the copy, so the call neither disables nor edits the light.
-    NoOp,
     /// The light, copied whole over the widget's.
     Set(ModelLight),
 }
@@ -227,8 +225,15 @@ fn parse_set_light(a: &[Value]) -> SetLight {
     let Some(enabled) = a.first().and_then(number) else {
         return SetLight::Raise;
     };
+    // 0 ends the walk with success (`0x960a55`), so the block is copied as built (`0x834a40`).
     if enabled as i32 == 0 {
-        return SetLight::NoOp;
+        return SetLight::Set(ModelLight {
+            enabled: false,
+            omni: true,
+            vector: [0.0; 3],
+            ambient: [0.0; 3],
+            diffuse: [0.0; 3],
+        });
     }
     // Lua indices 3..=7 (omni, x, y, z, ambient intensity) are required once enabled.
     let mut head = [0.0f32; 5];
@@ -247,8 +252,12 @@ fn parse_set_light(a: &[Value]) -> SetLight {
             vector = vector.map(|v| v / len);
         }
     }
-    // Each colour is packed to 8 bits a channel and back, so a round trip is lossy.
-    let quantize = |v: f32| ((v.clamp(0.0, 1.0) * 255.0).round()) / 255.0;
+    // Each colour goes through the colour read (`0x61be50`, `0x960bde`): clamped, NaN 1, and packed
+    // to 8 bits a channel (`0x48bd20`), then back, so a round trip is lossy.
+    let quantize = |v: f32| {
+        use crate::script::binding_abi::{clamp_channel, colour_byte};
+        f32::from(colour_byte(clamp_channel(f64::from(v)))) / 255.0
+    };
     let block = |at: usize| -> Option<[f32; 3]> {
         let c: Vec<f32> = (at..at + 3)
             .filter_map(|k| a.get(k).and_then(number))
@@ -422,7 +431,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let a: Vec<Value> = it.collect();
             match parse_set_light(&a) {
                 SetLight::Raise => Err(mlua::Error::runtime(SET_LIGHT_USAGE)),
-                SetLight::NoOp => with_model(lua, &this, |_| ()),
                 SetLight::Set(l) => with_model(lua, &this, |m| m.light = l),
             }
         })?,
@@ -464,12 +472,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "SetFogColor",
         lua.create_function(
-            |lua, (this, r, g, b, a): (Table, Value, Value, Value, Option<Value>)| {
-                // The fifth argument is alpha, clamped like the rest but 1.0 when absent, where an
-                // absent r, g or b reads 0.0: `SetFogColor(r, g, b)` is opaque.
-                let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
-                let a = a.as_ref().map_or(1.0, num);
-                let packed = (q(a) << 24) | (q(num(&r)) << 16) | (q(num(&g)) << 8) | q(num(&b));
+            |lua, (this, r, g, b, a): (Table, Value, Value, Value, Value)| {
+                // The colour read `0x960420` (`0x9611df`): r, g and b a clamped `lua_tonumber`, so
+                // an absent one reads 0.0, and the fifth argument the alpha, clamped like the rest
+                // but 1.0 when it is no number: `SetFogColor(r, g, b)` is opaque. Packed as the
+                // read's bytes (`0x48bd20`).
+                use crate::script::binding_abi::{colour_byte, colour_rgba};
+                let c = colour_rgba(lua, &r, &g, &b, &a).map(|c| u32::from(colour_byte(c)));
+                let packed = (c[3] << 24) | (c[0] << 16) | (c[1] << 8) | c[2];
                 // Setting the colour arms the fog, the only verb that does.
                 with_model(lua, &this, |m| {
                     m.fog_color = packed;
@@ -841,7 +851,6 @@ pub(super) fn install_ffx(lua: &Lua) -> mlua::Result<()> {
                 let a: Vec<Value> = it.collect();
                 let light = match parse_set_light(&a) {
                     SetLight::Set(l) => Some(l),
-                    SetLight::NoOp => Some(ModelLight::default()),
                     SetLight::Raise => None,
                 };
                 match light {

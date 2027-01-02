@@ -28,7 +28,7 @@ use benilla_ui::script::{
 };
 use benilla_world::view::WorldCamera;
 
-use crate::creature_anim::wrap_pi;
+use crate::units::creature_anim::wrap_pi;
 
 pub(crate) mod motion;
 
@@ -56,7 +56,7 @@ const VIEW_DEFAULT_EPS: f32 = 1.0e-3;
 pub(crate) const CVAR_ACTIVE_VIEW: &str = "cameraView";
 
 /// The twenty-four saved-view CVars, `[view][field]` (distance, pitch, yaw), as `0x5fdcb3` composes
-/// them from `0xad1b74` and `0xad1b54`; [`crate::cvars::REGISTERED`] must hold the same names
+/// them from `0xad1b74` and `0xad1b54`; [`crate::runtime::cvars::REGISTERED`] must hold the same names
 /// (tested).
 pub(crate) const VIEW_CVARS: [[&str; 3]; VIEW_COUNT] = [
     ["cameraDistance", "cameraPitch", "cameraYaw"],
@@ -73,8 +73,8 @@ pub(crate) const VIEW_CVARS: [[&str; 3]; VIEW_COUNT] = [
     ],
 ];
 
-/// The reference's default strings (`0xad1ba8`), kept as text: [`crate::cvars`]'s file is a diff
-/// against the registered default string, so a reset strips the key only by writing this text.
+/// The reference's default strings (`0xad1ba8`), kept as text: [`crate::runtime::cvars`]'s file is a
+/// diff against the registered default string, so a reset strips the key only by writing this text.
 pub(crate) const VIEW_DEFAULTS: [[&str; 3]; VIEW_COUNT] = [
     ["0.0", "0.0", "0.0"],
     ["0.0", "0.0", "0.0"],
@@ -222,7 +222,7 @@ impl CameraViews {
 
 /// Seed all eight views and the live index from the CVar registry (`0x5fe510`); an absent or
 /// unparseable key falls back to its shipped default.
-fn apply_cvars(cvars: &crate::cvars::Cvars, views: &mut CameraViews) {
+fn apply_cvars(cvars: &crate::runtime::cvars::Cvars, views: &mut CameraViews) {
     for (view, slot) in views.views.iter_mut().enumerate() {
         // Each field falls back on its own: a bad value costs that number, not the view.
         let field = |i: usize| {
@@ -253,19 +253,19 @@ fn apply_cvars(cvars: &crate::cvars::Cvars, views: &mut CameraViews) {
 }
 
 /// Startup: seed the views and the live index from the CVar registry before entering the world.
-fn load_saved_views(cvars: Res<crate::cvars::Cvars>, mut views: ResMut<CameraViews>) {
+fn load_saved_views(cvars: Res<crate::runtime::cvars::Cvars>, mut views: ResMut<CameraViews>) {
     apply_cvars(&cvars, &mut views);
 }
 
 /// Reload the views from the CVar registry once the account-data CVar slots have loaded
 /// (`0x518c80` → `0x5fe510`).
 pub(crate) fn load_from_cvars(world: &mut World) {
-    if !world.contains_resource::<crate::cvars::Cvars>()
+    if !world.contains_resource::<crate::runtime::cvars::Cvars>()
         || !world.contains_resource::<CameraViews>()
     {
         return;
     }
-    world.resource_scope(|world, cvars: Mut<crate::cvars::Cvars>| {
+    world.resource_scope(|world, cvars: Mut<crate::runtime::cvars::Cvars>| {
         let mut views = world.resource_mut::<CameraViews>();
         apply_cvars(&cvars, &mut views);
     });
@@ -312,21 +312,26 @@ fn drain_view_requests(mut targets: ViewTargets, mut barber: MessageReader<Barbe
 /// moves and the view CVars are written before the call returns. Capture parks the camera itself;
 /// a view call must not move it.
 pub(crate) fn run_request(world: &mut World, request: CameraViewRequest) {
-    if world.contains_resource::<crate::run_mode::CaptureMode>() {
+    if world.contains_resource::<crate::runtime::run_mode::CaptureMode>() {
         return;
     }
     use bevy::ecs::system::RunSystemOnce;
-    let _ = world.run_system_once_with(apply_request, request);
+    let Ok(rows) = world.run_system_once_with(apply_request, request) else {
+        return;
+    };
+    for (name, value) in rows {
+        crate::runtime::cvars::set(world, name, &value);
+    }
 }
 
-/// [`run_request`]'s body over the rig and the registry.
+/// [`run_request`]'s body over the rig: the rows the view leaves to write.
 fn apply_request(
     In(request): In<CameraViewRequest>,
-    mut cvars: ResMut<crate::cvars::Cvars>,
     mut targets: ViewTargets,
-) {
+) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
     let Ok(mut cam) = targets.cam.single_mut() else {
-        return; // no camera: a silent drop, as on the reference's camera-lookup miss
+        return rows; // no camera: a silent drop, as on the reference's camera-lookup miss
     };
     let face_yaw = targets.player.facing();
     // Written to the CVars after the move: the slot a save or reset moved, and the live index.
@@ -389,7 +394,7 @@ fn apply_request(
         }
     }
 
-    // Mirror into the registry so the change reaches the account's `config-cache.wtf`.
+    // Into the registry, so the change reaches the account's `config-cache.wtf`.
     for view in write_slots {
         // A reset writes the default string verbatim, so the diff-shaped file drops the key.
         let reset_to_default = targets.views.pose(view) == ViewPose::shipped(view);
@@ -400,12 +405,13 @@ fn apply_request(
             } else {
                 rendered[field].as_str()
             };
-            cvars.set(VIEW_CVARS[view][field], value);
+            rows.push((VIEW_CVARS[view][field], value.to_string()));
         }
     }
     if write_active {
-        cvars.set(CVAR_ACTIVE_VIEW, &targets.views.current.to_string());
+        rows.push((CVAR_ACTIVE_VIEW, targets.views.current.to_string()));
     }
+    rows
 }
 
 /// Seat one view; the distance glides through `target_distance`. `true` when the live index moved.
@@ -430,7 +436,10 @@ pub(super) fn plugin(app: &mut App) {
     app.init_resource::<CameraViews>()
         .add_message::<BarberView>()
         // After the config load, so the persisted views are in before anything selects one.
-        .add_systems(Startup, load_saved_views.after(crate::cvars::CvarLoad))
+        .add_systems(
+            Startup,
+            load_saved_views.after(crate::runtime::cvars::CvarLoad),
+        )
         .add_systems(
             Update,
             drain_view_requests
@@ -439,7 +448,9 @@ pub(super) fn plugin(app: &mut App) {
                 .in_set(super::CameraSeatSet)
                 .before(super::controller::seat)
                 // Capture parks the camera itself; the barber's view must not move it.
-                .run_if(not(resource_exists::<crate::run_mode::CaptureMode>)),
+                .run_if(not(
+                    resource_exists::<crate::runtime::run_mode::CaptureMode>,
+                )),
         )
         // The `MoveView*` verbs' motion, after every `OnUpdate`'s calls and ahead of the seat.
         .add_systems(
@@ -448,8 +459,10 @@ pub(super) fn plugin(app: &mut App) {
                 .in_set(super::CameraSeatSet)
                 .after(drain_view_requests)
                 .before(super::controller::seat)
-                .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
-                .in_set(crate::char_select::InWorldGated),
+                .run_if(not(
+                    resource_exists::<crate::runtime::run_mode::CaptureMode>,
+                ))
+                .in_set(benilla_session::char_select::InWorldGated),
         );
 }
 
@@ -665,7 +678,7 @@ mod tests {
     #[test]
     fn the_view_cvars_are_registered_with_the_references_defaults_and_flags() {
         let registered = |name: &str| {
-            crate::cvars::REGISTERED
+            crate::runtime::cvars::REGISTERED
                 .iter()
                 .find(|r| r.name.eq_ignore_ascii_case(name))
         };
@@ -674,17 +687,21 @@ mod tests {
                 let name = VIEW_CVARS[view][field];
                 let row = registered(name).unwrap_or_else(|| panic!("{name} is not registered"));
                 assert_eq!(row.default, VIEW_DEFAULTS[view][field], "{name} default");
-                assert_eq!(row.scope, crate::cvars::Scope::Account, "{name} scope");
+                assert_eq!(
+                    row.scope,
+                    crate::runtime::cvars::Scope::Account,
+                    "{name} scope"
+                );
                 assert!(row.hidden, "{name} must be hidden from Lua (flag 0x40)");
             }
         }
         let active = registered(CVAR_ACTIVE_VIEW).expect("cameraView is registered");
         assert_eq!(active.default, ACTIVE_VIEW_DEFAULT);
-        assert_eq!(active.scope, crate::cvars::Scope::Account);
+        assert_eq!(active.scope, crate::runtime::cvars::Scope::Account);
         assert!(!active.hidden, "cameraView is visible to Lua (flag 0x10)");
 
         // Hidden rows never reach the Lua VM mirror; `cameraView` does.
-        let cvars = crate::cvars::Cvars::default();
+        let cvars = crate::runtime::cvars::Cvars::default();
         let seeded = cvars.vm_seed();
         assert!(
             seeded
@@ -704,9 +721,9 @@ mod tests {
 
     #[test]
     fn reference_config_cache_restores_the_same_views() {
-        let mut cvars = crate::cvars::Cvars::default();
+        let mut cvars = crate::runtime::cvars::Cvars::default();
         cvars.load_scope(
-            crate::cvars::Scope::Account,
+            crate::runtime::cvars::Scope::Account,
             concat!(
                 "SET cameraView \"4\"\n",
                 "SET cameraDistanceB \"9.250000\"\n",
@@ -728,7 +745,7 @@ mod tests {
         assert_eq!(views.pose(3), ViewPose::shipped(3));
 
         // Account config-cache.wtf carries the modified rows back out.
-        let saved = cvars.compose_scope(crate::cvars::Scope::Account);
+        let saved = cvars.compose_scope(crate::runtime::cvars::Scope::Account);
         assert!(saved.contains("SET cameraView \"4\"\n"), "{saved}");
         assert!(
             saved.contains("SET cameraDistanceB \"9.250000\"\n"),

@@ -362,17 +362,7 @@ fn frame_type(s: &str) -> Option<FrameType> {
     Some(FrameType { kind, factory })
 }
 
-/// A Lua number-ish → f32 (nil/other → 0.0), for offset/color args.
-pub(super) fn as_f32(v: &Value) -> f32 {
-    match v {
-        Value::Number(n) => *n as f32,
-        Value::Integer(i) => *i as f32,
-        _ => 0.0,
-    }
-}
-
-/// [`as_f32`] in `f64`, for `ColorSelect:SetColorRGB`, whose quantizer an `f32` detour could push
-/// across a rounding boundary.
+/// [`as_f32`](crate::script::binding_abi::as_f32) in `f64`.
 pub(super) fn as_f64(v: &Value) -> f64 {
     match v {
         Value::Number(n) => *n,
@@ -473,7 +463,11 @@ pub(super) fn install_in_game(lua: &Lua) -> mlua::Result<()> {
                     .expect("model");
                 fullscreen_scale(model.screen.width() / model.screen.height())
             };
-            frame.call_method::<()>("SetScale", scale)
+            // A window of no width gives 0, which the scale set leaves without raising (`0x48f580`).
+            if scale > 0.0 {
+                frame.call_method::<()>("SetScale", scale)?;
+            }
+            Ok(())
         })?,
     )?;
 
@@ -548,7 +542,8 @@ pub(super) fn install_in_game(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: mlua::MultiValue| {
             let first = args.into_iter().next().unwrap_or(Value::Nil);
             if let Some(n) = lua.coerce_number(first.clone())? {
-                let name = match n as i64 as i32 {
+                // Through `_ftol2` (`0x514bbe`): 2^32 + 1 is past the i32 range, not button 1.
+                let name = match super::binding_abi::ftol(n) {
                     1 => "LeftButton".to_string(),
                     2 => "RightButton".to_string(),
                     3 => "MiddleButton".to_string(),
@@ -844,6 +839,9 @@ mod fullscreen_scale_tests {
             .unwrap();
         assert!((s.eval::<f64>("return f:GetScale()").unwrap() - 0.9375).abs() < 1e-6);
         s.set_screen_size(1600.0, 900.0);
+        s.run("SetupFullscreenScale(f)").unwrap();
+        assert_eq!(s.eval::<f64>("return f:GetScale()").unwrap(), 1.0);
+        s.set_screen_size(0.0, 768.0);
         s.run("SetupFullscreenScale(f)").unwrap();
         assert_eq!(s.eval::<f64>("return f:GetScale()").unwrap(), 1.0);
         for (call, needle) in [

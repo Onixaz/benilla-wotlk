@@ -280,6 +280,137 @@ pub fn engine_lookup(token: &str, get: &dyn Fn(&str) -> Option<String>) -> Optio
         .or_else(|| get(token))
 }
 
+/// The signed coin split (`0x7e7c70`, divisors 1, 100 and 10000 set at `0x7e7fa0`): gold, silver,
+/// copper. A part is 0 while the amount is under its divisor, so a negative amount stays whole
+/// in copper.
+pub fn coin_parts(amount: i32) -> [i32; 3] {
+    let (gold, rest) = if amount >= 10_000 {
+        (amount / 10_000, amount % 10_000)
+    } else {
+        (0, amount)
+    };
+    let (silver, copper) = if rest >= 100 {
+        (rest / 100, rest % 100)
+    } else {
+        (0, rest)
+    };
+    [gold, silver, copper]
+}
+
+/// The coin text (`0x7e7d80`) into a buffer of `size` bytes: the amount split signed
+/// ([`coin_parts`]), then gold, silver and copper, each when nonzero, as `separator` when the
+/// text so far is not empty, then its `GOLD_AMOUNT`, `SILVER_AMOUNT` or `COPPER_AMOUNT` template
+/// (`0xaf491c`, `0xaf4918`, `0xaf4914`) printed with the part into 1024 bytes (`0x7e7de0`).
+/// `template` is the engine's string lookup with no ordinal and no gender (`0x819d40` with -1,
+/// 0). Each append stops one byte short of `size` (`0x76ef70`), cut here on a character boundary.
+pub fn coin_text(
+    amount: i32,
+    separator: &str,
+    size: usize,
+    template: &dyn Fn(&str) -> String,
+) -> String {
+    let keys = ["GOLD_AMOUNT", "SILVER_AMOUNT", "COPPER_AMOUNT"];
+    coin_join(amount, keys, separator, size, &|part, key| {
+        fill(&template(key), &[Arg::D(part.into())])
+    })
+}
+
+/// The coin texture text (`0x7e7e10`) into a buffer of `size` bytes, at `height`: as
+/// [`coin_text`], with a space between the parts (`0x9e1050`) and the `GOLD_AMOUNT_TEXTURE`,
+/// `SILVER_AMOUNT_TEXTURE` or `COPPER_AMOUNT_TEXTURE` template (`0xaf4928`, `0xaf4924`,
+/// `0xaf4920`) printed with the part and the height twice. An amount of 0 is
+/// `COPPER_AMOUNT_TEXTURE` printed with 0 straight into the buffer (`0x7e7e1e`-`0x7e7e42`).
+/// `template` is the engine's string lookup with no ordinal and no gender (`0x819d40` with -1,
+/// 0).
+pub fn coin_texture_text(
+    amount: i32,
+    height: i32,
+    size: usize,
+    template: &dyn Fn(&str) -> String,
+) -> String {
+    let print = |part: i32, key: &str| {
+        let h = Arg::D(height.into());
+        fill(&template(key), &[Arg::D(part.into()), h, h])
+    };
+    if amount == 0 {
+        let text = print(0, "COPPER_AMOUNT_TEXTURE");
+        return clip_bytes(&text, size.saturating_sub(1)).to_owned();
+    }
+    let keys = [
+        "GOLD_AMOUNT_TEXTURE",
+        "SILVER_AMOUNT_TEXTURE",
+        "COPPER_AMOUNT_TEXTURE",
+    ];
+    coin_join(amount, keys, " ", size, &print)
+}
+
+/// The coin symbol text (`0x7e7ee0`) into a buffer of `size` bytes: as [`coin_text`], each part
+/// printed as `"%d%s"` (`0xa02d14`) with the `GOLD_AMOUNT_SYMBOL`, `SILVER_AMOUNT_SYMBOL` or
+/// `COPPER_AMOUNT_SYMBOL` template's text (`0xaf4934`, `0xaf4930`, `0xaf492c`) after the number,
+/// joined by `separator`. An amount of 0 is `0` and `COPPER_AMOUNT_SYMBOL`'s text printed straight
+/// into the buffer (`0x7e7eee`-`0x7e7f0e`). `template` is the engine's string lookup with no
+/// ordinal and no gender (`0x819d40` with -1, 0).
+pub fn coin_symbol_text(
+    amount: i32,
+    separator: &str,
+    size: usize,
+    template: &dyn Fn(&str) -> String,
+) -> String {
+    let print = |part: i32, key: &str| format!("{part}{}", template(key));
+    if amount == 0 {
+        let text = print(0, "COPPER_AMOUNT_SYMBOL");
+        return clip_bytes(&text, size.saturating_sub(1)).to_owned();
+    }
+    let keys = [
+        "GOLD_AMOUNT_SYMBOL",
+        "SILVER_AMOUNT_SYMBOL",
+        "COPPER_AMOUNT_SYMBOL",
+    ];
+    coin_join(amount, keys, separator, size, &print)
+}
+
+/// The walk the three coin texts share (`0x7e7d80`, `0x7e7e10`, `0x7e7ee0`): the amount split
+/// signed ([`coin_parts`]); gold, silver and copper, each when nonzero, as `separator` when the
+/// text so far is not empty, then `print(part, key)` cut to 1023 bytes (its 1024-byte buffer).
+/// Each append stops one byte short of `size` (`0x76ef70`), cut here on a character boundary.
+fn coin_join(
+    amount: i32,
+    keys: [&str; 3],
+    separator: &str,
+    size: usize,
+    print: &dyn Fn(i32, &str) -> String,
+) -> String {
+    let max = size.saturating_sub(1);
+    let mut out = String::new();
+    let append = |out: &mut String, piece: &str| {
+        let room = max.saturating_sub(out.len());
+        out.push_str(clip_bytes(piece, room));
+    };
+    for (part, key) in coin_parts(amount).into_iter().zip(keys) {
+        if part == 0 {
+            continue;
+        }
+        if !out.is_empty() {
+            append(&mut out, separator);
+        }
+        let piece = print(part, key);
+        append(&mut out, clip_bytes(&piece, 1023));
+    }
+    out
+}
+
+/// At most `max` bytes of `s`, cut on a character boundary.
+pub(crate) fn clip_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// `GetText(token, nil, ordinal)`'s plural pick: the reference formats the key and then pcalls the
 /// Lua `GetText`, where `GetPluralIndex` (`LocaleProperties.lua:56`) is singular for
 /// `not ordinal or ordinal == 1`. So one or no ordinal takes the bare token, anything else the
@@ -415,6 +546,182 @@ pub fn fill(template: &str, args: &[Arg<'_>]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn coin_words(key: &str) -> String {
+        match key {
+            "GOLD_AMOUNT" => "%d Gold",
+            "SILVER_AMOUNT" => "%d Silver",
+            "COPPER_AMOUNT" => "%d Copper",
+            _ => "",
+        }
+        .into()
+    }
+
+    /// `0x7e7c70`: a part is 0 under its divisor, so a negative amount stays whole in copper.
+    #[test]
+    fn the_coin_split_is_signed() {
+        assert_eq!(coin_parts(0), [0, 0, 0]);
+        assert_eq!(coin_parts(99), [0, 0, 99]);
+        assert_eq!(coin_parts(100), [0, 1, 0]);
+        assert_eq!(coin_parts(9_999), [0, 99, 99]);
+        assert_eq!(coin_parts(10_000), [1, 0, 0]);
+        assert_eq!(coin_parts(1_020_304), [102, 3, 4]);
+        assert_eq!(coin_parts(-1), [0, 0, -1]);
+        assert_eq!(coin_parts(-10_000), [0, 0, -10_000]);
+        assert_eq!(coin_parts(i32::MIN), [0, 0, i32::MIN]);
+        assert_eq!(coin_parts(i32::MAX), [214_748, 36, 47]);
+    }
+
+    /// `0x7e7d80`: the paid parts, gold first, the separator only between texts.
+    #[test]
+    fn the_coin_text_joins_only_the_paid_denominations() {
+        let text = |n| coin_text(n, ", ", 0x400, &coin_words);
+        assert_eq!(text(0), "");
+        assert_eq!(text(5), "5 Copper");
+        assert_eq!(text(250), "2 Silver, 50 Copper");
+        assert_eq!(text(10_200), "1 Gold, 2 Silver");
+        assert_eq!(text(12_345), "1 Gold, 23 Silver, 45 Copper");
+        assert_eq!(text(10_005), "1 Gold, 5 Copper");
+        assert_eq!(text(-250), "-250 Copper");
+        assert_eq!(text(i32::MIN), "-2147483648 Copper");
+        assert_eq!(text(i32::MAX), "214748 Gold, 36 Silver, 47 Copper");
+        assert_eq!(
+            coin_text(10_203, "\n", 0x100, &coin_words),
+            "1 Gold\n2 Silver\n3 Copper"
+        );
+    }
+
+    /// `0x7e7dac`-`0x7e7dba`: the separator goes in only when the text so far is not empty, so a
+    /// part whose template prints nothing leaves no separator behind it.
+    #[test]
+    fn the_coin_separator_follows_only_a_text() {
+        let get = |key: &str| match key {
+            "GOLD_AMOUNT" => String::new(),
+            other => coin_words(other),
+        };
+        assert_eq!(coin_text(12_345, ", ", 0x400, &get), "23 Silver, 45 Copper");
+        let get = |key: &str| match key {
+            "SILVER_AMOUNT" => String::new(),
+            other => coin_words(other),
+        };
+        assert_eq!(coin_text(12_345, ", ", 0x400, &get), "1 Gold, , 45 Copper");
+    }
+
+    /// `0x7e7de0`: each part is printed with the template as a format, not a first `%d` replaced.
+    #[test]
+    fn the_coin_templates_are_formats() {
+        let get = |key: &str| match key {
+            "GOLD_AMOUNT" => "%1$d g (100%%)".to_string(),
+            "SILVER_AMOUNT" => "%03d s".to_string(),
+            _ => "%d c %d".to_string(),
+        };
+        assert_eq!(
+            coin_text(10_203, ", ", 0x400, &get),
+            "1 g (100%), 002 s, 3 c %d"
+        );
+    }
+
+    /// The buffers: a part prints into 1024 bytes (`0x7e7dda`), the whole into the caller's size
+    /// (`0x76ef70` stops one byte short), here cut on a character boundary.
+    #[test]
+    fn the_coin_text_keeps_to_its_buffers() {
+        let long = "x".repeat(2000);
+        let get = |key: &str| match key {
+            "GOLD_AMOUNT" => format!("{long}%d"),
+            other => coin_words(other),
+        };
+        assert_eq!(coin_text(10_000, ", ", 0x1000, &get), "x".repeat(1023));
+        assert_eq!(coin_text(10_001, ", ", 0x400, &get), "x".repeat(1023));
+        assert_eq!(coin_text(10_203, "\n", 8, &coin_words), "1 Gold\n");
+        let get = |_: &str| "%dé".to_string();
+        assert_eq!(coin_text(1, ", ", 3, &get), "1");
+        assert_eq!(coin_text(1, ", ", 4, &get), "1é");
+    }
+
+    fn coin_icons(key: &str) -> String {
+        match key {
+            "GOLD_AMOUNT_TEXTURE" => "%dG:%d:%d",
+            "SILVER_AMOUNT_TEXTURE" => "%dS:%d:%d",
+            "COPPER_AMOUNT_TEXTURE" => "%dC:%d:%d",
+            "GOLD_AMOUNT_SYMBOL" => "g",
+            "SILVER_AMOUNT_SYMBOL" => "s",
+            "COPPER_AMOUNT_SYMBOL" => "c",
+            _ => "",
+        }
+        .into()
+    }
+
+    /// `0x7e7e10`: the paid parts of the signed split, gold first, each printed with the part and
+    /// the height twice, joined by a space (`0x9e1050`); 0 prints `COPPER_AMOUNT_TEXTURE` with 0.
+    #[test]
+    fn the_coin_texture_text_prints_the_signed_parts_at_the_height() {
+        let text = |n, h| coin_texture_text(n, h, 0x400, &coin_icons);
+        assert_eq!(text(0, 14), "0C:14:14");
+        assert_eq!(text(5, 14), "5C:14:14");
+        assert_eq!(text(10_203, 12), "1G:12:12 2S:12:12 3C:12:12");
+        assert_eq!(text(10_005, 0), "1G:0:0 5C:0:0");
+        assert_eq!(text(-12_345, 14), "-12345C:14:14");
+        assert_eq!(text(i32::MIN, 0), "-2147483648C:0:0");
+        assert_eq!(text(i32::MAX, 0), "214748G:0:0 36S:0:0 47C:0:0");
+    }
+
+    /// `0x7e7ee0`: the same walk, each part as `"%d%s"` with the symbol's text, joined by the
+    /// caller's separator; 0 is `0` and the copper symbol.
+    #[test]
+    fn the_coin_symbol_text_prints_the_signed_parts_before_their_symbols() {
+        let text = |n, sep| coin_symbol_text(n, sep, 0x400, &coin_icons);
+        assert_eq!(text(0, " "), "0c");
+        assert_eq!(text(12_345, " "), "1g 23s 45c");
+        assert_eq!(text(10_200, ", "), "1g, 2s");
+        assert_eq!(text(-12_345, " "), "-12345c");
+        // The symbol is text after the number, not a format.
+        let get = |_: &str| "%d%%".to_string();
+        assert_eq!(coin_symbol_text(105, " ", 0x400, &get), "1%d%% 5%d%%");
+    }
+
+    /// `0x7e7e7b`, `0x7e7f3d`: the separator only after a text, as in the coin text.
+    #[test]
+    fn the_icon_coin_texts_put_a_separator_only_after_a_text() {
+        let get = |key: &str| match key {
+            "GOLD_AMOUNT_TEXTURE" => String::new(),
+            other => coin_icons(other),
+        };
+        assert_eq!(coin_texture_text(12_345, 0, 0x400, &get), "23S:0:0 45C:0:0");
+        let get = |key: &str| match key {
+            "SILVER_AMOUNT_TEXTURE" => String::new(),
+            other => coin_icons(other),
+        };
+        assert_eq!(coin_texture_text(12_345, 0, 0x400, &get), "1G:0:0  45C:0:0");
+    }
+
+    /// The buffers: a part prints into 1024 bytes (`0x7e7ea9`, `0x7e7f6a`), the whole into the
+    /// caller's size (`0x76ef70`), and 0's text straight into the caller's size (`0x7e7e42`,
+    /// `0x7e7f0e`), here cut on a character boundary.
+    #[test]
+    fn the_icon_coin_texts_keep_to_their_buffers() {
+        let long = "x".repeat(4000);
+        let get = |_: &str| format!("{long}%d");
+        assert_eq!(coin_texture_text(10_000, 0, 0xbb8, &get), "x".repeat(1023));
+        assert_eq!(coin_texture_text(0, 0, 0xbb8, &get), "x".repeat(2999));
+        assert_eq!(coin_texture_text(0, 0, 0x80, &get), "x".repeat(127));
+        assert_eq!(
+            coin_texture_text(10_101, 0, 0xbb8, &get),
+            format!("{0} {0} {1}", "x".repeat(1023), "x".repeat(951))
+        );
+        let get = |_: &str| long.clone();
+        assert_eq!(
+            coin_symbol_text(1, " ", 0xbb8, &get),
+            format!("1{}", "x".repeat(1022))
+        );
+        assert_eq!(
+            coin_symbol_text(0, " ", 0xbb8, &get),
+            format!("0{}", "x".repeat(2998))
+        );
+        assert_eq!(coin_symbol_text(10_101, " ", 0x80, &coin_icons), "1g 1s 1c");
+        assert_eq!(coin_symbol_text(10_101, " ", 6, &coin_icons), "1g 1s");
+        let get = |_: &str| "é".to_string();
+        assert_eq!(coin_symbol_text(1, " ", 3, &get), "1");
+    }
 
     /// The engine's lookup with no ordinal (`0x819d40`, `-1`): the plural twin first, taken even
     /// when empty, then the bare token.
