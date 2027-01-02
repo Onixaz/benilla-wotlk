@@ -660,16 +660,19 @@ pub(super) fn update_pet_ring(
     state.shown = project_ring_frame(&mut state.verts, &decals, &frame, radius);
 }
 
-/// The target's reaction toward our player as a rank `0..=6`, the direction every NPC colour uses
-/// (ask `UnitReaction` with the unit as `this`). The player-vs-player rungs ([`pvp_rungs`]) decide
-/// first: the unit itself is friendly, then, when both carry `UNIT_FIELD_FLAGS` bit 3, a duel, one
-/// controller, the party and mutual FFA. Then: a reaction the server forces on the target's faction
-/// answers first (`0x71f822`, the forced-reaction lookup at `0x5d06a0`); then a faction with a
-/// reputation slot answers with our reputation rank, even in GM mode; any other goes to the
-/// template comparator. Neutral when anything is missing. The reference caps that answer at 6, so
-/// Revered and Exalted both read 6. A party rung lands on this same generic leg, `0x71f770` with
-/// the unit as `this` and the player as the actor ([`generic_reaction`]). Not applied: the summon
-/// tail.
+/// The target's reaction toward our player as a rank `0..=7`, Hated to Exalted, the direction
+/// every NPC colour uses (ask `UnitReaction` with the unit as `this`). The player-vs-player rungs
+/// ([`pvp_rungs`]) decide first: the unit itself is friendly, then, when both carry
+/// `UNIT_FIELD_FLAGS` bit 3, a duel, one controller, the party and mutual FFA. Then: a reaction the
+/// server forces on the target's faction answers first (`0x71f822`, the forced-reaction lookup at
+/// `0x5d06a0`); then a faction with a reputation slot answers with our reputation rank, even in GM
+/// mode; any other goes to the template comparator. Neutral when anything is missing.
+///
+/// The only cap is the generic tail's (`0x7254cb`-`0x7254d0`, `cmp eax,7` / `jl` / `mov eax,7`),
+/// above Exalted, so a standing rank is never cut and only a forced reaction above 7 is. The
+/// party rung lands on the same generic leg, `0x71f770` with the unit as `this` and the player as
+/// the actor ([`generic_reaction`]), but returns its answer as it stands (`0x725333`), uncapped.
+/// Not applied: the summon tail.
 pub(crate) fn ring_reaction(
     factions: Option<&Factions>,
     reputations: &Reputations,
@@ -677,40 +680,21 @@ pub(crate) fn ring_reaction(
     target_store: Option<&ObjectStore>,
     self_store: Option<&ObjectStore>,
 ) -> u8 {
+    let generic = || {
+        target_store
+            .and_then(|t| t.0.unit_faction_template())
+            .map_or(Reaction::Neutral as u8, |id| {
+                generic_reaction(factions, reputations, id, self_store)
+            })
+    };
     if let (Some(target), Some(own)) = (target_store, self_store) {
-        if let PvpRung::Rank(rank) = pvp_rungs(&target.0, &own.0, party) {
-            return rank;
+        match pvp_rungs(&target.0, &own.0, party) {
+            PvpRung::Rank(rank) => return rank,
+            PvpRung::Party => return generic(),
+            PvpRung::None => {}
         }
     }
-    let template = target_store.and_then(|t| t.0.unit_faction_template());
-    // A clamp (`cmp esi,6` / `jl` / `mov esi,6`) caps the reference's answer: Exalted's 7 reads 6.
-    template
-        .map_or(Reaction::Neutral as u8, |id| {
-            generic_reaction(factions, reputations, id, self_store)
-        })
-        .min(REACTION_CAP)
-}
-
-/// The vendor's reaction toward our player (`0x7251c0`) capped at 7 (Exalted), as
-/// `0x7279a0` reads it for the 5%/10%/15%/20% standing discount.
-pub(super) fn unit_reaction_for_discount(
-    factions: Option<&Factions>,
-    reputations: &Reputations,
-    party: &dyn GroupMembers,
-    target_store: Option<&ObjectStore>,
-    self_store: Option<&ObjectStore>,
-) -> u8 {
-    if let (Some(target), Some(own)) = (target_store, self_store) {
-        if let PvpRung::Rank(rank) = pvp_rungs(&target.0, &own.0, party) {
-            return rank;
-        }
-    }
-    let template = target_store.and_then(|t| t.0.unit_faction_template());
-    template
-        .map_or(Reaction::Neutral as u8, |id| {
-            generic_reaction(factions, reputations, id, self_store)
-        })
-        .min(7)
+    generic().min(GENERIC_TAIL_CAP)
 }
 
 /// `UNIT_FIELD_FLAGS_2` bit `0x4`: the viewer's reputation is not asked (`0x71f845`).
@@ -787,8 +771,9 @@ pub(crate) fn can_interact_with_gameobject(self_store: Option<&ObjectStore>, rea
     !ghost && reaction >= Reaction::Neutral as u8
 }
 
-/// Revered, the highest rank `UnitReaction`'s generic leg answers.
-const REACTION_CAP: u8 = 6;
+/// Exalted, the cap of `UnitReaction`'s generic tail (`0x7254cb`): the highest standing rank
+/// (`0x5d0647`, 42000 and up), so it only ever cuts a forced reaction.
+const GENERIC_TAIL_CAP: u8 = 7;
 
 /// `UNIT_FIELD_FLAGS` bit 3, player-controlled in behaviour: players and their pets carry it, wild
 /// creatures do not. `UnitReaction` needs it on both sides before any player-vs-player rung, and
@@ -988,10 +973,11 @@ pub(crate) fn reaction_from_player(
     let resolved = (|| {
         let catalog = &factions?.0;
         let target_tpl = catalog.template(target_store?.0.unit_faction_template()?)?;
-        // A forced reaction, for a player-controlled viewer; capped as every answer is (`0x7254cb`).
+        // A forced reaction, for a player-controlled viewer, returned as it stands (`0x725439`-
+        // `0x72544e`): this leg never reaches the generic tail's cap.
         if self_store?.0.unit_flags() & UNIT_FLAG_PVP_ATTACKABLE != 0 {
             if let Some(forced) = reputations.forced_reaction(target_tpl.faction) {
-                return Some(u8::try_from(forced.min(7)).unwrap_or(7));
+                return Some(u8::try_from(forced).unwrap_or(u8::MAX));
             }
         }
         // Leg 3: a reputation faction answers by the at-war bit alone.
@@ -1828,6 +1814,72 @@ mod tests {
         );
     }
 
+    /// `0x7251c0` caps only its generic tail, at Exalted (`0x7254cb`). A reaction forced above
+    /// Exalted reads 7 there, but the party rung's leg (`0x725333`) and the player-as-`this`
+    /// forced leg (`0x725445`) return it as it stands, and `UnitReaction` adds one to it.
+    #[test]
+    fn only_the_generic_tail_caps_a_forced_reaction_at_exalted() {
+        use super::GroupMembers;
+        use benilla_protocol::field::{
+            FIELD_OBJECT_GUID, FIELD_OBJECT_TYPE, FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_FLAGS,
+        };
+        use benilla_protocol::ObjectFields;
+        use benilla_session::net::{ObjectStore, Reputations};
+
+        struct Mate(u64);
+        impl GroupMembers for Mate {
+            fn is_member(&self, guid: u64) -> bool {
+                guid == self.0
+            }
+        }
+
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let factions = Factions(benilla_formats::load_faction_catalog(&mut chain).expect("dbc"));
+        let player = |guid: u32, template: u32| {
+            ObjectStore(ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_GUID, guid),
+                (FIELD_OBJECT_TYPE, 0x19),
+                (FIELD_UNIT_FACTIONTEMPLATE, template),
+                (FIELD_UNIT_FLAGS, UNIT_FLAG_PVP_ATTACKABLE),
+            ]))
+        };
+        let me = player(7, 1);
+        // A grouped player of the Chicken's template 31, whose faction the server forces to 9.
+        let mate = player(8, 31);
+        let chicken = ObjectStore(ObjectFields::from_pairs(&[(
+            FIELD_UNIT_FACTIONTEMPLATE,
+            31,
+        )]));
+        let faction = factions.0.template(31).expect("template 31").faction;
+        let forced = Reputations(Vec::new(), vec![(faction, 9)], Default::default());
+        let ring = |who: &ObjectStore, party: &dyn GroupMembers| {
+            ring_reaction(Some(&factions), &forced, party, Some(who), Some(&me))
+        };
+        assert_eq!(ring(&mate, &Mate(8)), 9, "the party leg");
+        assert_eq!(ring(&mate, &NoGroup), 7, "ungrouped: the tail");
+        assert_eq!(ring(&chicken, &NoGroup), 7, "an NPC: the tail");
+        let from_player = super::reaction_from_player(
+            Some(&factions),
+            &forced,
+            &NoGroup,
+            Some(&chicken),
+            Some(&me),
+        );
+        assert_eq!(from_player, 9, "the player as the asker");
+        assert_eq!(
+            crate::frames::unit::unit_reaction(
+                Some(&factions),
+                &forced,
+                &Mate(8),
+                &mate,
+                Some(&me)
+            ),
+            10,
+            "UnitReaction adds one with no clamp"
+        );
+    }
+
     /// The emissary's rank stays neutral, which paints its bar yellow, while its plate category is
     /// friendly: the two run the reaction in opposite directions.
     #[test]
@@ -1903,11 +1955,10 @@ mod tests {
         assert_eq!(rank(&unit(12), &entered), 4);
     }
 
-    /// The reputation leg walks the ladder up to Revered and stops: the reference caps the rank at
-    /// 6, so a Stormwind unit reads the same to a Revered and an Exalted human, while the ladder
-    /// itself, which the reputation pane reads, still reaches 7.
+    /// The reputation leg walks the whole ladder: a Stormwind unit reads 6 to a Revered human and 7
+    /// to an Exalted one (`0x5d0647`), as the generic tail's cap (`0x7254cb`) is Exalted itself.
     #[test]
-    fn the_reputation_rank_is_capped_at_revered() {
+    fn the_reputation_rank_reaches_exalted() {
         use crate::target::stormwind_fixture;
         use benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE;
         use benilla_protocol::ObjectFields;
@@ -1925,8 +1976,8 @@ mod tests {
             (20_999, 5),
             (21_000, 6),
             (41_999, 6),
-            (42_000, 6),
-            (42_999, 6),
+            (42_000, 7),
+            (42_999, 7),
         ] {
             let (factions, template, reps) = stormwind_fixture(&mut chain, total);
             let unit = ObjectStore(ObjectFields::from_pairs(&[(
@@ -1939,11 +1990,6 @@ mod tests {
                 "standing {total}"
             );
         }
-        assert_eq!(
-            benilla_formats::reputation_rank(42_000),
-            7,
-            "the ladder is not capped"
-        );
     }
 
     /// Cenarion Circle, faction 609 with reputation slot 36: not at war, its NPCs are neither

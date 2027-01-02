@@ -7,7 +7,7 @@
 use crate::script::binding_abi::opt_string;
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{chop_arg, flag, ftol_arg, int_arg, IntCast};
+use super::binding_abi::{chop, chop_arg, flag, ftol_arg, int_arg, IntCast};
 use super::cursor::{self, CursorGuildBankItem, CursorMoney, CursorPayload};
 use super::{read_live, write_live, GuildBankVerdict, HostAnswer, HostAsk, Model};
 
@@ -691,7 +691,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // WithdrawGuildBankMoney(money) (`0x5a5ef0`): sent as asked; the server referees the limit.
+    // WithdrawGuildBankMoney(money) (`0x5a5ef0`): sent as asked, chopped to a qword and its low
+    // dword kept (`0x5a5f38`); the server referees the limit.
     g.set(
         "WithdrawGuildBankMoney",
         lua.create_function(|lua, money: Value| {
@@ -700,7 +701,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .ok_or_else(|| mlua::Error::runtime("Usage: WithdrawGuildBankMoney(money)"))?;
             let mut model = crate::script::model_mut_of(lua);
             model.call(super::ScriptCall::GuildBank(
-                GuildBankRequest::WithdrawMoney(money as i64 as u32),
+                GuildBankRequest::WithdrawMoney(chop(money) as u32),
             ));
             Ok(())
         })?,
@@ -1283,6 +1284,31 @@ mod tests {
             assert!(s.eval::<bool>("return CursorHasMoney() == nil").unwrap());
             s.run("ClearCursor()").unwrap();
             assert!(s.eval::<bool>("return GetCursorInfo() == nil").unwrap());
+        });
+    }
+
+    /// 12340 chops the withdrawal to a qword and sends its low dword (`0x5a5f38`): 2^32 + 7 is 7,
+    /// -1 is 0xFFFF_FFFF, and 2^63 or NaN is 0.
+    #[test]
+    fn the_withdrawal_takes_12340s_chop() {
+        let (mut s, mut bank_v) = vm();
+        crate::script::live::lending(&mut bank_v, || {
+            s.run(
+                "WithdrawGuildBankMoney(4294967303) WithdrawGuildBankMoney(-1) \
+                 WithdrawGuildBankMoney(2^63) WithdrawGuildBankMoney(0/0) \
+                 WithdrawGuildBankMoney('0x10')",
+            )
+            .unwrap();
+            assert_eq!(
+                s.take_guild_bank_requests(),
+                vec![
+                    GuildBankRequest::WithdrawMoney(7),
+                    GuildBankRequest::WithdrawMoney(u32::MAX),
+                    GuildBankRequest::WithdrawMoney(0),
+                    GuildBankRequest::WithdrawMoney(0),
+                    GuildBankRequest::WithdrawMoney(16),
+                ]
+            );
         });
     }
 

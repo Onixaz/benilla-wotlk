@@ -33,6 +33,8 @@ pub(super) struct HeldUnits<'a> {
     pub(super) viewer: Option<&'a ObjectStore>,
     pub(super) classes: Option<&'a ChrClasses>,
     pub(super) types: CreatureTypeSources<'a>,
+    /// `AreaTable.dbc`, an unheld member's zone name.
+    pub(super) areas: Option<&'a benilla_formats::AreaTableCatalog>,
     /// The corpses' looters, the dead unit's tooltip lines.
     pub(super) loot_lists: Option<&'a crate::frames::loot::LootLists>,
     /// The active battlefield is an arena, which drops the selection colour's PvP flag.
@@ -84,6 +86,7 @@ impl HeldUnits<'_> {
                     .and_then(|store| faction_group(store, self.factions)),
                 self.classes,
                 self.types,
+                self.areas,
             ),
             _ => None,
         }
@@ -139,7 +142,8 @@ impl HeldUnits<'_> {
             self.group,
             Some(store),
             self.self_store,
-        ) + 1;
+        )
+        .saturating_add(1);
         // `UnitSelectionColor`, the target frame's name background (`TargetFrame.lua:268`).
         s.selection_color = crate::target::selection_color(
             store,
@@ -400,6 +404,7 @@ impl UnitLive<'_, '_> {
             viewer: self.viewer.colour_store(),
             classes: self.tables.classes(),
             types: self.tables.types(names),
+            areas: self.tables.areas(),
             loot_lists: self.tables.loot_lists(),
             arena: self.arena.0.active(),
             ask: false,
@@ -415,6 +420,7 @@ impl UnitLive<'_, '_> {
                     own_group,
                     held.classes,
                     held.types,
+                    held.areas,
                 ));
             }
             if let Some(arena_slots) = self.arena.1.as_deref() {

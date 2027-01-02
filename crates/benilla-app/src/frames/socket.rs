@@ -345,10 +345,10 @@ fn refund_lines(
     if let Some(t) = get("ITEM_REFUND_MSG") {
         line(t);
     }
-    if cost.money > 0 {
-        let coins =
-            crate::frames::quest::lines::coin_text(cost.money, &|k| get(k).unwrap_or_default());
-        line(coins);
+    // The coin text when the amount is above 0 read signed (`0x6d9c20`-`0x6d9c22`), into the
+    // handler's 3000 bytes, ", "-joined (`0x6d9c24`-`0x6d9c36`).
+    if cost.money as i32 > 0 {
+        line(script.coin_text(cost.money as i32, ", ", 0xbb8));
     }
     let format = get("CURRENCY_AMOUNT_REFUND_FORMAT").unwrap_or_default();
     let refund = |n: u32, name: &str| {
@@ -391,5 +391,50 @@ fn refund_lines(
             continue;
         };
         line(refund(count, name));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A refund's lines over a VM holding the enUS templates.
+    fn lines(script: &UiScript, money: u32) -> Vec<String> {
+        let mut out = Vec::new();
+        let cost = PurchaseCost {
+            money,
+            ..Default::default()
+        };
+        refund_lines(
+            script,
+            &HashMap::new(),
+            None,
+            0,
+            Some(cost),
+            &mut |t| out.push(t),
+            &mut Vec::new(),
+        );
+        out
+    }
+
+    /// `0x6d9c20`-`0x6d9c36`: the money line only for an amount above 0 read signed, its coin
+    /// text through the engine's string lookup (the plural twin first where the locale has one,
+    /// enUS `_P1`).
+    #[test]
+    fn a_refunds_money_line_reads_its_amount_signed() {
+        let script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"ITEM_REFUND_MSG = "Refunded:"
+                   GOLD_AMOUNT = "%d Gold"; SILVER_AMOUNT = "%d Silver"; COPPER_AMOUNT = "%d Copper"
+                   GOLD_AMOUNT_P1 = "%d Golds""#,
+            )
+            .unwrap();
+        assert_eq!(
+            lines(&script, 20_304),
+            ["Refunded:", "2 Golds, 3 Silver, 4 Copper"]
+        );
+        assert_eq!(lines(&script, 0x8000_0000), ["Refunded:"]);
+        assert_eq!(lines(&script, u32::MAX), ["Refunded:"]);
     }
 }

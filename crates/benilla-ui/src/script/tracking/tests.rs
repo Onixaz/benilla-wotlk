@@ -235,3 +235,27 @@ fn a_form_with_nothing_tracked_casts_its_first_allowed_tracking_spell() {
     s.track_in_form(|_| true);
     assert!(s.take_script_calls().is_empty(), "a town type counts");
 }
+
+/// 12340 chops the row to a qword and keeps its low dword, less one against the row count
+/// unsigned (`0x57f1e0`, `0x57f3c3`): 2^32 + 3 is row 3, and 2^63, NaN and negatives none.
+#[test]
+fn the_tracking_rows_take_12340s_chop() {
+    let s = hunter();
+    s.run(
+        r##"
+        assert(GetTrackingInfo(4294967298) == "Find Minerals")
+        assert(GetTrackingInfo(-4294967294) == "Find Minerals")
+        assert(GetTrackingInfo("0x3") == "Repair")
+        for _, i in ipairs({2^63, 0/0, -1, 4294967296}) do
+            assert(select("#", GetTrackingInfo(i)) == 0, tostring(i))
+        end
+        SetTracking(4294967299)
+        "##,
+    )
+    .unwrap();
+    assert_eq!(
+        s.cvar("minimapTrackedInfo").unwrap(),
+        "MINIMAP_TRACKING_REPAIR",
+        "row 3 is the first town type"
+    );
+}

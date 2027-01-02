@@ -240,6 +240,10 @@ fn template_view(
             })
             .collect(),
         bag_family: t.bag_family,
+        area: t.area,
+        map: t.map,
+        duration: t.duration,
+        holiday: t.holiday,
         scaling_distribution: t.scaling_stat_distribution,
         scaling_value: t.scaling_stat_value,
         armor_damage_modifier: t.armor_damage_modifier,

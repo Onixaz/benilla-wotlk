@@ -992,6 +992,7 @@ pub(crate) fn test_template(name: &str) -> ItemInfo {
         scaling_stat_distribution: 0,
         scaling_stat_value: 0,
         armor_damage_modifier: 0.0,
+        holiday: 0,
     }
 }
 

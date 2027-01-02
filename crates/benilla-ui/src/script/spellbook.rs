@@ -703,11 +703,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetKnownSlotFromHighestRankSlot(slot) -> the 1-based full-book slot holding the spell at
     // `slot` of [`HighestRankView`], 0 when `slot` is past it or the spell left the book
     // (`0x53b650`: `0x53b691` then `inc`). One number on every path. The argument is a bare
-    // `lua_tointeger` (`0x84e070`) with no usage check, so a non-number reads as 0 and answers 0.
+    // `lua_tointeger` (`0x84e070`, called at `0x53b65b`) with no usage check, so a non-number
+    // reads as 0 and answers 0, and so do NaN and anything past the i32 range.
     g.set(
         "GetKnownSlotFromHighestRankSlot",
         lua.create_function(|lua, slot: Option<Value>| {
-            let slot = super::binding_abi::coerced_number(lua, slot).round_ties_even() as i64;
+            let slot = i64::from(super::binding_abi::tointeger(
+                super::binding_abi::coerced_number(lua, slot),
+            ));
             let book = live_book();
             let known = usize::try_from(slot - 1)
                 .ok()
@@ -2423,6 +2426,28 @@ mod tests {
                 .unwrap(),
             3
         );
+    }
+
+    /// The slot is `lua_tointeger` less one (`0x53b65b`), checked unsigned against the view:
+    /// half rounds to even, and NaN and every number past the i32 range answer 0, -2^63 and below
+    /// as well, where a 64-bit conversion less one overflowed.
+    #[test]
+    fn the_known_slot_takes_12340s_tointeger() {
+        let mut s = UiScript::new().unwrap();
+        s.set_spellbook(ranked_book());
+        for (arg, want) in [
+            ("1.5", 4),
+            ("2.5", 4),
+            ("-1 / 0", 0),
+            ("-2 ^ 63", 0),
+            ("-1e19", 0),
+            ("1 / 0", 0),
+            ("0 / 0", 0),
+            ("2 ^ 32 + 1", 0),
+        ] {
+            let call = format!("return GetKnownSlotFromHighestRankSlot({arg})");
+            assert_eq!(s.eval::<i64>(&call).unwrap(), want, "{call}");
+        }
     }
 
     /// The fold stops at the tab edge (the deviation on [`HighestRankView`]): a tab's last spell
