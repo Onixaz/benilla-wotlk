@@ -516,8 +516,10 @@ fn error_handler_runs_synchronously_with_live_stack_and_locals() {
         msg.contains("SyncProbe.lua:") && msg.contains("bad argument #1 to 'format'"),
         "msg: {msg:?}"
     );
+    // `failing_callee` is called through an upvalue, a frame 12340's `debugstack` leaves unnamed
+    // (`0x817b11`): its line and where the function starts.
     assert!(
-        stack.contains("SyncProbe.lua:") && stack.contains("failing_callee"),
+        stack.contains("SyncProbe.lua:17: in function <SyncProbe.lua:15>"),
         "stack must include the failing frame: {stack:?}"
     );
     assert!(
