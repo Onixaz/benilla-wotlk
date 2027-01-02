@@ -286,16 +286,16 @@ fn any_bound_unit_with_a_removable_aura_passes() {
 /// left to the server.
 #[test]
 fn the_dispel_leg_runs_last() {
-    let spells = crate::ui_action::Spells {
+    let spells = crate::windows::action::Spells {
         catalog: catalog(),
-        ..crate::ui_action::Spells::empty_for_tests()
+        ..crate::windows::action::Spells::empty_for_tests()
     };
     let fighting = unit(&[(FIELD_UNIT_FLAGS, crate::player::UNIT_FLAG_IN_COMBAT)]);
     let calm = unit(&[]);
     let check = |d: &SpellDisplay, target: Option<&ObjectStore>| {
         cast_target_refusal(
             d,
-            &spells,
+            spells.at(None),
             true,
             target.map(|t| (t, None)),
             None,

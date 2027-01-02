@@ -11,7 +11,7 @@ use benilla_formats::{Chain, SoundAdvancedCatalog, SoundAdvancedRow, SoundKit, S
 use benilla_protocol::{EntityKind, SessionEvent};
 use benilla_world::model_fade::DespawnFade;
 
-use crate::net::{Guid, GuidIndex, NetEntity, ObjectStore};
+use benilla_session::net::{Guid, GuidIndex, NetEntity, ObjectStore};
 
 use super::kit::{play_kit_ext, pump_channels, KitRef, PlayExtras, SoundCategory, SoundKits};
 use super::mixer::Mixer;

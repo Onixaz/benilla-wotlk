@@ -21,7 +21,7 @@ pub(crate) use body::{
     created_path, gravity_state_changed, monster_move as body_monster_move, path_gait, PathGait,
     UnitBody,
 };
-pub(super) use body::{mark_spline_drowns, move_spline_units};
+pub(super) use body::{mark_spline_drowns, move_spline_units, transport_disabled};
 pub(crate) use facing::DisplayFacing;
 pub(crate) use facing::FacingStep;
 pub(crate) use facing::{
@@ -45,7 +45,7 @@ pub(super) use spline::{
     trace_create_spline, trace_move_snap,
 };
 // Named by `NetEntity`'s `require`, which a streamed entity is born with.
-pub(super) use spline::SwimStamp;
+
 pub(crate) use spline::{CreatureSwimming, MonsterMoveCue, MoveEventCue, Spline, SplineStopped};
 
 /// The Bevy rotation of a wire yaw (radians about WoW +Z): a Bevy +Y yaw with no 180° offset,

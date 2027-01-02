@@ -8,6 +8,7 @@ use super::binding_abi::{flag, ftol, ftol_arg, IntCast};
 use super::cursor::{item_link_name, EQUIPMENT_BAG};
 use super::model::Model;
 use super::ScriptCall;
+use crate::frames::items::{BANK_CONTAINER, KEYRING_CONTAINER};
 
 /// `BAG_SEARCH` flags: where a search looks.
 pub(super) const IN_EQUIPMENT: u32 = 1;
@@ -24,8 +25,6 @@ const DEFAULT_PLACES: u32 = IN_EQUIPMENT | CARRIED | IN_KEYRING | IN_CURRENCY;
 
 /// The Lua ids of the walk's containers.
 const BACKPACK: i64 = 0;
-const KEYRING: i64 = -2;
-const BANK: i64 = -1;
 const CURRENCY: i64 = -4;
 /// The doll ids of the equipped bags.
 const FIRST_BAG_SLOT: usize = 20;
@@ -194,10 +193,10 @@ fn walk(model: &Model, flags: u32) -> Vec<Held> {
         }
     }
     if flags & IN_KEYRING != 0 {
-        contents(model, KEYRING, &mut out);
+        contents(model, KEYRING_CONTAINER, &mut out);
     }
     if flags & IN_BANK != 0 {
-        contents(model, BANK, &mut out);
+        contents(model, BANK_CONTAINER, &mut out);
         for bag in 5..=11 {
             contents(model, bag, &mut out);
         }
@@ -566,7 +565,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .expect("model app_data");
             if model.player_guid() == 0
                 || !(-1..=11).contains(&bag)
-                || (bag == BANK as i32 && !super::bank::bank_open())
+                || (bag == BANK_CONTAINER as i32 && !super::bank::bank_open())
             {
                 return Ok(Value::Nil);
             }

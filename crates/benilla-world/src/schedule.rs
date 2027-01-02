@@ -16,13 +16,13 @@ pub(crate) fn world_is_live(live: Res<WorldLive>) -> bool {
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WorldLive(pub bool);
 
-/// The falling edge of [`WorldLive`], the world's teardown trigger: the run condition only stops
-/// upkeep, so without it a logout leaves the streamed world resident. Each gated system has its
-/// own `Local`, so each sees the edge once.
-pub(crate) fn world_left(live: Res<WorldLive>, mut was_live: Local<bool>) -> bool {
-    let left = *was_live && !live.0;
-    *was_live = live.0;
-    left
+/// Unload the world at the caller's step, as the game's destroy does (`0x406510`): no world is
+/// live, and the streamed terrain and its horizon go. [`WorldLive`]'s run condition alone only
+/// stops their upkeep.
+pub fn leave_world(world: &mut World) {
+    world.insert_resource(WorldLive(false));
+    crate::terrain_stream::release_world(world);
+    crate::wdl::release_ring(world);
 }
 
 /// Stages of the per-frame world-transition pipeline. A program with no game runs them in this
@@ -48,8 +48,8 @@ pub enum WorldStage {
 /// ([`order_stages`]), and `PostUpdate`'s `Update`, `Scene` and `Render` in that order.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WorldWork {
-    /// What follows the world stream into entities: a world left released, a map change
-    /// announced, the clip planes the new map validates.
+    /// What follows the world stream into entities: a map change announced, the clip planes the new
+    /// map validates.
     Net,
     /// The world's upkeep around the camera: the scene, its art and models, their fades and
     /// shades, and in `PostUpdate` the doodads' sequences and the shadow's aim.

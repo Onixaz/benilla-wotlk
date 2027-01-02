@@ -2,8 +2,8 @@
 
 use benilla_formats::{SpellCatalog, SpellDisplay};
 
-use crate::net::ObjectStore;
-use crate::unit_auras::UnitAuras;
+use crate::units::unit_auras::UnitAuras;
+use benilla_session::net::ObjectStore;
 
 /// `SPELL_AURA_MOD_IGNORE_SHAPESHIFT` (`0x113`): the waiver the form and stealth checks ask.
 pub(crate) const SPELL_AURA_MOD_IGNORE_SHAPESHIFT: u32 = 275;
