@@ -4,7 +4,7 @@
 
 use mlua::{Lua, MultiValue, Table, Value};
 
-use super::lua::{create_point, this_id, usage, wrapper};
+use super::lua::{create_point, name_arg, name_base, template_arg, this_id, usage, wrapper};
 use super::{Kind, CURVES};
 use crate::script::object::decode_id;
 
@@ -147,19 +147,16 @@ pub(super) fn install_anim_set_parent(lua: &Lua, m: &Table) -> mlua::Result<()> 
 /// The Path's own methods (`0xac1a48`).
 pub(super) fn install_path_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // CreateControlPoint([name [, inherits [, order]]]) (`0x4a7bf0`): a number order is set, else
-    // the Path's highest, wrapped, with no step past it. The template argument is not read, as
-    // `CreateAnimation`'s is not.
+    // the Path's highest, wrapped, with no step past it. The template loads before the order is set.
     m.set(
         "CreateControlPoint",
         lua.create_function(
-            |lua, (this, name, _inherits, order): (Table, Value, Value, Value)| {
+            |lua, (this, name, inherits, order): (Table, Value, Value, Value)| {
                 let path = this_id(lua, &this, false)?;
-                let name = match name {
-                    Value::String(s) if !s.as_bytes().is_empty() => Some(s.to_str()?.to_string()),
-                    _ => None,
-                };
+                let name = name_arg(lua, &name, |model| name_base(model, path));
                 let order = order_arg(lua, order)?;
-                create_point(lua, path, name, order)
+                let template = template_arg(lua, &this, "CreateControlPoint", &inherits)?;
+                create_point(lua, path, &this, name, template, order)
             },
         )?,
     )?;

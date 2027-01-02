@@ -16,7 +16,7 @@ use crate::framexml::{self, Element, ParsedDocument, ScriptRef, TopLevel};
 use crate::script::{FontObject, JustifyH, JustifyV, Outline, UiScript};
 use crate::status;
 
-mod anims;
+pub(crate) mod anims;
 mod backdrop;
 mod geometry;
 mod regions;
@@ -211,18 +211,7 @@ pub fn apply_template(
     if template.is_empty() {
         return TemplateReport::default();
     }
-    // A template never reads a file: `<Include>` and `<Script file=>` are top-level only.
-    let no_files = |_: &str| -> Option<Vec<u8>> { None };
-    let mut loader = Loader {
-        lua,
-        files: &no_files,
-        path: String::new(),
-        status_root: "",
-        addon: None,
-        report: LoadReport::default(),
-        warned: HashSet::new(),
-        deferred_anchors: Vec::new(),
-    };
+    let mut loader = Loader::for_template(lua);
 
     let (own_name, parent_name) = loader.frame_names(wrapper);
     let self_name = own_name.clone().unwrap_or_else(|| parent_name.clone());
@@ -298,17 +287,7 @@ pub fn apply_region_template(
     tag: &str,
     template: &str,
 ) -> TemplateReport {
-    let no_files = |_: &str| -> Option<Vec<u8>> { None };
-    let mut loader = Loader {
-        lua,
-        files: &no_files,
-        path: String::new(),
-        status_root: "",
-        addon: None,
-        report: LoadReport::default(),
-        warned: HashSet::new(),
-        deferred_anchors: Vec::new(),
-    };
+    let mut loader = Loader::for_template(lua);
     let (own_name, parent_name) = loader.frame_names(region);
     let dbg = format!(
         "Create{tag}(\"{}\", inherits=\"{template}\")",
@@ -394,6 +373,26 @@ struct Loader<'a> {
     /// target built later waits here (`ClassTrainerFrameTemplates.xml:67` hangs the label off the
     /// highlight). Each `decorate` drains its own.
     pub(super) deferred_anchors: Vec<DeferredAnchor>,
+}
+
+impl<'a> Loader<'a> {
+    /// A loader for a template applied at runtime, which never reads a file: `<Include>` and
+    /// `<Script file=>` are top-level only.
+    fn for_template(lua: &'a mlua::Lua) -> Self {
+        fn no_files(_: &str) -> Option<Vec<u8>> {
+            None
+        }
+        Self {
+            lua,
+            files: &no_files,
+            path: String::new(),
+            status_root: "",
+            addon: None,
+            report: LoadReport::default(),
+            warned: HashSet::new(),
+            deferred_anchors: Vec::new(),
+        }
+    }
 }
 
 /// One `SetPoint` held until its target exists.
