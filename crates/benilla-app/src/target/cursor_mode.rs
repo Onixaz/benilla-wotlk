@@ -47,8 +47,8 @@ pub(crate) enum CursorKind {
     Mine,
     /// GatherHerbs(13): the same, for Herbalism (2).
     GatherHerbs,
-    /// PickLock(14): the same, for Pick Lock (1); never grayed, since the reference skips the
-    /// usable gate for `LockType.Id == 1`.
+    /// PickLock(14): the same, for Pick Lock (1); never grayed by its lock, since the reference skips
+    /// the usable gate for `LockType.Id == 1`.
     PickLock,
     /// Cast(2): the spell-targeting cursor, which pre-empts the whole object classifier while a
     /// spell awaits a target; the classifier here never sets it.
@@ -70,7 +70,7 @@ pub(crate) enum CursorKind {
 }
 
 /// The 3.3.5a mode table's names (`0xad280c`), 1-based modes, `Unable<Name>` at `+0x1a`.
-const CURSOR_TABLE: [(&str, CursorKind); 26] = [
+pub(crate) const CURSOR_TABLE: [(&str, CursorKind); 26] = [
     ("Point", CursorKind::Point),
     ("Cast", CursorKind::Cast),
     ("Buy", CursorKind::Buy),

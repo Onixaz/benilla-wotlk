@@ -63,6 +63,8 @@ impl ReactionInputs<'_> {
     }
 }
 
+#[cfg(test)]
+pub(crate) use cursor_mode::CURSOR_TABLE;
 pub(crate) use cursor_mode::{
     corpse_mouseover_eligible, CursorKind, WorldCursor, SERVICE_RANGE_SQ,
 };

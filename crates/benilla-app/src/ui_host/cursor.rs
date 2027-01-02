@@ -109,8 +109,9 @@ const CURSOR_STEMS: &[&str] = &[
     "UnableSkinHorde",
     "SkinAlliance",
     "UnableSkinAlliance",
-    "Repair", // the repair-mode base, never grayed: the shipped UnableRepair is unreachable
-    // The data-driven GameObject cursors; PickLock is never grayed.
+    "Repair", // the repair-mode base, grayed only where a template names it
+    "UnableRepair",
+    // The data-driven GameObject cursors; PickLock is grayed only where a template names it (`0x70ce75`).
     "Mail",
     "UnableMail",
     "Mine",
@@ -118,6 +119,7 @@ const CURSOR_STEMS: &[&str] = &[
     "GatherHerbs",
     "UnableGatherHerbs",
     "PickLock",
+    "UnablePickLock",
     // The spell-targeting pair: Cast(2) and UnableCast(22).
     "Cast",
     "UnableCast",
@@ -1536,6 +1538,13 @@ mod tests {
                 let stem = WorldCursor { kind, unable }.stem();
                 assert!(CURSOR_STEMS.contains(&stem.as_str()), "{stem} preloads");
                 assert!(!named_stem(&DisplayedCursor(WorldCursor { kind, unable })));
+            }
+        }
+        // A GameObject's template may name any cursor of the table, lit or refused (`0x70ce68`).
+        for (name, kind) in crate::target::CURSOR_TABLE {
+            for unable in [false, true] {
+                let stem = WorldCursor { kind, unable }.stem();
+                assert!(CURSOR_STEMS.contains(&stem.as_str()), "{name}: {stem}");
             }
         }
         let directions = WorldCursor {
