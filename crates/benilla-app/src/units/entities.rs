@@ -404,6 +404,11 @@ impl Creatures {
         self.catalog.plays_whole_body(display_id)
     }
 
+    /// Whether the model never brightens under the mouse or as the target, `CreatureModelData.Flags & 0x40`.
+    pub(crate) fn refuses_highlight(&self, display_id: u32) -> bool {
+        self.catalog.refuses_highlight(display_id)
+    }
+
     /// Whether the model drops effects at the hand attachments, `CreatureModelData.Flags & 0x10`.
     pub(crate) fn hides_hand_effects(&self, display_id: u32) -> bool {
         self.catalog.hides_hand_effects(display_id)
