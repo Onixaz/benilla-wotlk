@@ -58,20 +58,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetWorldStateUIInfo",
         lua.create_function(|lua, index: Value| {
-            let index = match index {
-                Value::Integer(i) => i as f64,
-                Value::Number(n) => n,
-                // A numeric string too, as `lua_isnumber` coerces.
-                Value::String(ref s) => match s.to_str().ok().and_then(|s| s.trim().parse().ok()) {
-                    Some(n) => n,
-                    None => return Err(mlua::Error::runtime("Usage: GetWorldStateUIInfo(index)")),
-                },
-                _ => return Err(mlua::Error::runtime("Usage: GetWorldStateUIInfo(index)")),
-            };
-            // Truncated toward zero by `__ftol`, then 1-based.
-            let at = usize::try_from(index.trunc() as i64)
-                .ok()
-                .and_then(|i| i.checked_sub(1));
+            // `lua_isnumber` (a numeric string by Lua's own conversion), then chopped to a qword,
+            // its low dword less one against the row count unsigned (`0x548d91`): 2^32 + 1 is
+            // row 1.
+            let index =
+                super::binding_abi::number_value(lua, index, "Usage: GetWorldStateUIInfo(index)")?;
+            let at = (super::binding_abi::chop(index) as u32)
+                .checked_sub(1)
+                .map(|i| i as usize);
             let row = match at {
                 None => None,
                 Some(i) => match super::read_live(|l| l.world_state_ui_info(i)).flatten() {
@@ -106,4 +100,43 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WorldStateUiView;
+    use crate::script::UiScript;
+
+    /// 12340 tests `lua_isnumber` (`0x548d50`), then chops to a qword and keeps the low dword,
+    /// less one against the row count unsigned (`0x548d91`): 2^32 + 1 is row 1, a numeric string
+    /// is read by Lua's own conversion, and 2^63 or NaN is no row, the single 0.
+    #[test]
+    fn the_index_takes_12340s_chop() {
+        let mut s = UiScript::new().unwrap();
+        s.set_world_state_ui(vec![WorldStateUiView {
+            ui_type: 3,
+            text: "Row one".into(),
+            ..Default::default()
+        }]);
+        let text = |arg: &str| {
+            s.eval::<Option<String>>(&format!("return (select(3, GetWorldStateUIInfo({arg})))"))
+                .unwrap()
+        };
+        for arg in ["1", "4294967297", "-4294967295", "'0x1'", "' 1 '"] {
+            assert_eq!(
+                text(arg).as_deref(),
+                Some("Row one"),
+                "GetWorldStateUIInfo({arg})"
+            );
+        }
+        for arg in ["2^63", "0/0", "0", "-1", "4294967296"] {
+            assert_eq!(
+                s.eval::<Vec<i64>>(&format!("return {{GetWorldStateUIInfo({arg})}}"))
+                    .unwrap(),
+                vec![0],
+                "GetWorldStateUIInfo({arg})"
+            );
+        }
+        assert!(s.run("GetWorldStateUIInfo('x')").is_err());
+    }
 }

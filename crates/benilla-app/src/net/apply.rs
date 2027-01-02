@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 
-use super::{Guid, NetEvents, SelfGuid, SelfPlayer};
+use benilla_session::net::{Guid, NetEvents, SelfGuid, SelfPlayer};
 
 #[cfg(test)]
 mod seam_tests;
@@ -29,7 +29,7 @@ pub(crate) fn apply_net_updates(world: &mut World) {
 pub(crate) fn tag_self_player(
     mut commands: Commands,
     self_guid: Res<SelfGuid>,
-    index: Res<super::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     untagged: Query<(), (With<Guid>, Without<SelfPlayer>)>,
 ) {
     let Some(&entity) = self_guid.0.and_then(|me| index.0.get(&me)) else {

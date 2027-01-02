@@ -8,7 +8,8 @@ use benilla_movement::block::MoveBlock;
 use benilla_movement::flags::{self as mf, KEEPS_LISTED};
 use benilla_movement::gather::Gather;
 use benilla_movement::lists::FacetLists;
-use benilla_movement::math::{Bounds, Facet, Vec3 as MVec3};
+use benilla_movement::math::{Bounds, Facet, Matrix, Vec3 as MVec3};
+use benilla_movement::matrix::{affine_inverse, transform};
 use benilla_movement::monster::{self, Built, Wire};
 use benilla_movement::query::Mover;
 use benilla_movement::resolve::{Executed, Resolve, StepEvents, Unit};
@@ -21,8 +22,11 @@ use benilla_protocol::{CreateSpline, MonsterMoveFacing, MoveSpeeds, SplineMode};
 use bevy::prelude::*;
 use bevy::time::Real;
 
-use crate::creature_anim::move_event::Repicks;
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::game_world::facet_objects::world_object_matrix;
+use crate::game_world::transport::TransportRider;
+use crate::player::{change_transport, matrix_yaw};
+use crate::units::creature_anim::move_event::Repicks;
+use crate::units::creature_anim::move_flags::MoveFlags;
 
 use super::remote::take_speeds;
 use super::Spline;
@@ -62,6 +66,10 @@ pub(crate) struct UnitBody {
     pub(crate) swim_owed: SwimOwed,
     /// The events and landings its moves ran, told to its cue by the frame's update.
     pub(crate) repick: Repicks,
+    /// The matrix of the GameObject transport the block rides, its heading, pitch and roll, as its
+    /// faces' (`0x74b4c0` -> `0x712ee0`): the frame the block, the path and the lists are in; `None`
+    /// in the world. A vehicle's passenger is not moved here.
+    pub(crate) deck: Option<Matrix>,
 }
 
 /// The swim decision a unit's movement owes as it arrives; past it only a listed body is decided,
@@ -71,13 +79,15 @@ pub(crate) enum SwimOwed {
     #[default]
     None,
     /// A create's, on the height the constructor set (`0x6ebd75`): it runs (`0x73fd0b`) before the
-    /// unit takes its own box (`0x73febf`).
-    Create,
-    /// Another player's create, two decisions: its movement's, in the unit's constructor
-    /// (`0x73fb44` -> `0x73c260` -> `0x6f1520` -> `0x6eb9a6`), on the constructor's height and only
-    /// if the block it took was `still`, then its init's (`0x6e8397`), on its own height, which the
-    /// unit's init took before (`0x73febf`); the unit's own create decision skips a player
-    /// (`0x73fd0b`).
+    /// unit takes its own box (`0x73febf`). A block the create left `still` was decided before it,
+    /// in the unit's constructor (`0x73fb44` -> `0x73c260` -> `0x6f1520` -> `0x6eb9a6`), over no
+    /// liquid: the unit's map entity is made after the constructor (`0x4d401a`, then `0x743760`),
+    /// so that decision stops a swimmer at once (`0x730e8f` -> `0x721290` -> `0x6eb020`).
+    Create { still: bool },
+    /// Another player's create, two decisions: its movement's, in the unit's constructor, on the
+    /// constructor's height and over no liquid, only if the block it took was `still` (as for
+    /// [`SwimOwed::Create`]), then its init's (`0x6e8397`), on its own height, which the unit's
+    /// init took before (`0x73febf`); the unit's own create decision skips a player (`0x73fd0b`).
     CreatePlayer { still: bool },
     /// A later status's, on the unit's own height (`0x6eb9a6`).
     Status,
@@ -137,12 +147,134 @@ impl UnitBody {
         self.wrote = None;
     }
 
-    /// Puts the body where something other than the move put it; the anchors move with it.
+    /// Puts the body where something other than the move put it, off any transport; the anchors
+    /// move with it.
     fn relocate(&mut self, pos: Vec3) {
         let [x, y, z] = bevy_to_wow(pos);
-        self.block.position = MVec3::new(x, y, z);
-        self.block.update_anchors(false);
+        self.stand(0, MVec3::new(x, y, z));
+        self.deck = None;
+    }
+
+    /// Stands the block at `position` in the frame of `transport`.
+    fn stand(&mut self, transport: u64, position: MVec3) {
+        let b = &mut self.block;
+        b.transport = transport;
+        b.boarded = transport != 0;
+        b.position = position;
+        b.update_anchors(false);
         self.lists = FacetLists::default();
+    }
+
+    /// Stands the body where its unit's tail has it, unless it is there.
+    fn stand_as(&mut self, tail: &TransportRider) {
+        let [x, y, z] = tail.local_pos;
+        let at = MVec3::new(x, y, z);
+        if self.block.transport != tail.transport_guid {
+            self.block.set_facing(tail.local_orientation, 0.0);
+        } else if self.block.position == at {
+            return;
+        }
+        self.stand(tail.transport_guid, at);
+    }
+
+    /// Changes the body's transport (`0x6ec400`): the block and its path off the old one's frame
+    /// and onto that of `to`, its guid and matrix, or off any for `None`.
+    pub(in crate::net) fn take_transport(&mut self, to: Option<(u64, Matrix)>) {
+        let off = self.deck.take();
+        let b = &mut self.block;
+        let onto = to.map(|(_, m)| m);
+        change_transport(b, off.as_ref(), to.map_or(0, |t| t.0), onto.as_ref());
+        if let Some(p) = &mut self.path {
+            // `0x98b96b`: a path under way turns with its block.
+            if let Some(m) = &off {
+                p.change_frame(b, m, matrix_yaw(m));
+            }
+            if let Some(m) = &onto {
+                p.change_frame(b, &affine_inverse(m), -matrix_yaw(m));
+            }
+        }
+        // A swim stopped on boarding falls (`0x98c019`).
+        self.listed |= b.flags & KEEPS_LISTED != 0;
+        self.deck = onto;
+        self.lists = FacetLists::default();
+        self.wrote = None;
+    }
+
+    /// Puts the body on the transport `to` of a monster move, or off any for `None`, ahead of the
+    /// move (`0x73c926`): from its unit's `tail` on the deck `from`, or, off a seat, from `drawn`,
+    /// its unit's place and facing in the world.
+    pub(in crate::net) fn ride(
+        &mut self,
+        tail: Option<&TransportRider>,
+        from: Option<Matrix>,
+        drawn: Option<(Vec3, f32)>,
+        to: Option<(u64, Option<Matrix>)>,
+    ) {
+        let aboard =
+            tail.filter(|t| !crate::units::vehicle::is_vehicle_transport(t.transport_guid));
+        if let Some(t) = aboard {
+            self.stand_as(t);
+            self.deck = from;
+            if to.is_some_and(|(guid, _)| guid == t.transport_guid) {
+                return;
+            }
+        }
+        if aboard.is_some() && from.is_some() {
+            self.take_transport(None);
+        } else if tail.is_some() || self.block.transport != 0 {
+            if let Some((at, yaw)) = drawn {
+                self.off_transport(at, yaw);
+            }
+        }
+        if let Some((guid, Some(m))) = to {
+            self.take_transport(Some((guid, m)));
+        }
+    }
+
+    /// The block's place in the world.
+    fn world_position(&self) -> Vec3 {
+        let p = self.block.position;
+        let w = self.deck.as_ref().map_or(p, |m| transform(p, m));
+        wow_to_bevy([w.x, w.y, w.z])
+    }
+
+    /// The facing of the transport under the body, 0 off one.
+    pub(in crate::net) fn deck_yaw(&self) -> f32 {
+        self.deck.as_ref().map_or(0.0, matrix_yaw)
+    }
+
+    /// The block's floor normal in the world (`0x987490`).
+    pub(crate) fn world_floor_normal(&self) -> MVec3 {
+        let n = self.block.floor_normal;
+        let Some(Matrix { rows: [x, y, z, _] }) = self.deck else {
+            return n;
+        };
+        let turned = |i: usize| n.x * x[i] + n.y * y[i] + n.z * z[i];
+        MVec3::new(turned(0), turned(1), turned(2))
+    }
+}
+
+/// Takes the units aboard a GameObject transport going away off it, where it carried them, their
+/// paths with them (`0x70ffd0` -> `0x710093`); each tries a fall first (`0x6eb650`).
+pub(in crate::net) fn transport_disabled(world: &mut World, guid: u64, held: Entity) {
+    let Some(m) = world.get::<Transform>(held).map(world_object_matrix) else {
+        return;
+    };
+    let mut riders = world.query::<(Entity, &TransportRider, &mut UnitBody, &mut Transform)>();
+    let mut left = Vec::new();
+    for (e, tail, mut body, mut t) in riders.iter_mut(world) {
+        if tail.transport_guid != guid || body.block.transport != guid {
+            continue;
+        }
+        body.stand_as(tail);
+        body.deck = Some(m);
+        body.listed |= body.block.start_falling_unless_free();
+        body.take_transport(None);
+        t.translation = body.world_position();
+        left.push(e);
+    }
+    for e in left {
+        crate::units::vehicle::set_ride(world, e, None, false);
     }
 }
 
@@ -393,7 +525,7 @@ impl Unit for Still {
 pub(crate) fn unlist(body: &mut UnitBody, stop: bool, world: &mut dyn FacetSource) {
     if !body.listed
         || body.block.flags & KEEPS_LISTED != 0
-        || hover_keeps_listed(&mut body.block, &mut body.lists, world)
+        || hover_keeps_listed(&mut body.block, &mut body.lists, body.deck, world)
     {
         return;
     }
@@ -418,6 +550,7 @@ pub(crate) fn unlist(body: &mut UnitBody, stop: bool, world: &mut dyn FacetSourc
 pub(in crate::net) fn hover_keeps_listed(
     block: &mut MoveBlock,
     lists: &mut FacetLists,
+    deck: Option<Matrix>,
     world: &mut dyn FacetSource,
 ) -> bool {
     if block.flags & mf::HOVER == 0 {
@@ -428,7 +561,7 @@ pub(in crate::net) fn hover_keeps_listed(
         lists,
         gather: Gather {
             mover: Mover::default(),
-            transport: None,
+            transport: deck,
             world,
         },
         unit: &mut Still,
@@ -442,7 +575,8 @@ pub(in crate::net) fn hover_keeps_listed(
 }
 
 /// A monster move on a body (`0x73c8e0`), from `start`, at `now`: the path it builds and starts,
-/// or the end it puts the body at. `target` gives an object's position for a facing.
+/// or the end it puts the body at. `target` gives an object's position in the body's frame for a
+/// facing.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn monster_move(
     body: &mut UnitBody,
@@ -564,9 +698,9 @@ fn snap(body: &mut UnitBody, id: u32, end: MVec3, flags: u32, world: &mut dyn Fa
     p.snap(&mut body.block, end, id, flags);
 }
 
-/// `SMSG_SPLINE_MOVE_*` on a body (`0x740ba0`): the move queue flushes, clearing the blend bits
-/// (`0x6ed7f3`) and halting a body with no live path (`0x740bb4`), then the mode's verb runs on
-/// the block and the movers list.
+/// `SMSG_SPLINE_MOVE_*` on a server-moved body (`0x740ba0`): the move queue flushes, clearing the
+/// blend bits (`0x6ed7f3`) and halting a body with no live path (`0x740bb4`), then
+/// [`spline_verb`].
 pub(crate) fn spline_mode(
     body: &mut UnitBody,
     mode: SplineMode,
@@ -577,6 +711,16 @@ pub(crate) fn spline_mode(
     if body.path.as_ref().is_none_or(|p| !p.live()) {
         body.block.halt();
     }
+    spline_verb(body, mode, apply, world);
+}
+
+/// The mode's verb on the block and the movers list, behind the flush (`0x740bdd`).
+pub(super) fn spline_verb(
+    body: &mut UnitBody,
+    mode: SplineMode,
+    apply: bool,
+    world: &mut dyn FacetSource,
+) {
     let b = &mut body.block;
     match mode {
         SplineMode::Root if apply => {
@@ -787,25 +931,26 @@ fn drowns_at(surface_z: f32, stand_height: f32, end_z: f32) -> bool {
     line >= f64::from(end_z)
 }
 
-/// Keeps [`SplineDrowns`](crate::creature_anim::SplineDrowns) on each body whose death plays Drown
-/// by `0x73af80`'s flyer leg: it has a path (`0x73afba`), passes the flyer test, and liquid at the
-/// path's end (`0x716110`, `0x77f360`) lies deep over it for its stand height (`0x717ad0`).
+/// Keeps [`SplineDrowns`](crate::units::creature_anim::SplineDrowns) on each body whose death plays
+/// Drown by `0x73af80`'s flyer leg: it has a path (`0x73afba`), passes the flyer test, and liquid
+/// at the path's end (`0x716110`, `0x77f360`) lies deep over it for its stand height (`0x717ad0`).
 #[allow(clippy::type_complexity)]
 pub(in crate::net) fn mark_spline_drowns(
     mut commands: Commands,
-    creatures: Option<Res<crate::entities::Creatures>>,
+    creatures: Option<Res<crate::units::entities::Creatures>>,
     world: benilla_world::world_point::WorldPoint,
     bodies: Query<(
         Entity,
         &UnitBody,
-        &crate::net::NetEntity,
-        Option<&crate::entities::model_scale::ModelScale>,
-        Has<crate::creature_anim::SplineDrowns>,
+        &benilla_session::net::NetEntity,
+        Option<&crate::units::entities::model_scale::ModelScale>,
+        Has<crate::units::creature_anim::SplineDrowns>,
     )>,
 ) {
     for (e, body, net, model, marked) in &bodies {
         let drowns = body.path.as_ref().is_some_and(|p| {
-            if !flyer_or_hoverer(&body.block, p.flags) {
+            // A deck path's end is in the deck's frame, which names no water.
+            if body.deck.is_some() || !flyer_or_hoverer(&body.block, p.flags) {
                 return false;
             }
             let d = p.destination;
@@ -818,17 +963,17 @@ pub(in crate::net) fn mark_spline_drowns(
                 .zip(net.display_id)
                 .and_then(|(c, id)| c.stand_height(id))
                 .unwrap_or(0.0);
-            let h = raw * crate::entities::model_scale::true_scale(net, model);
+            let h = raw * crate::units::entities::model_scale::true_scale(net, model);
             drowns_at(hit.surface_z, h, d.z)
         });
         if drowns && !marked {
             commands
                 .entity(e)
-                .try_insert(crate::creature_anim::SplineDrowns);
+                .try_insert(crate::units::creature_anim::SplineDrowns);
         } else if !drowns && marked {
             commands
                 .entity(e)
-                .try_remove::<crate::creature_anim::SplineDrowns>();
+                .try_remove::<crate::units::creature_anim::SplineDrowns>();
         }
     }
 }
@@ -877,20 +1022,21 @@ fn hold_unloaded(body: &mut UnitBody, before: MoveBlock, was_live: bool, repicks
 /// Moves every listed body through the frame's update (`0x6f13e0`, which walks the movers list),
 /// from the last frame's time to this one's, and draws it where its block is. A body is moved with
 /// collision only when drawn since its last move; a frame whose gather failed holds it where it
-/// was.
+/// was. One aboard a GameObject transport moves in that one's frame as this frame has it, its unit's
+/// tail kept beside it, and holds while its transport is not streamed.
 #[allow(clippy::type_complexity)]
 pub(in crate::net) fn move_spline_units(
     time: Res<Time<Real>>,
     mut commands: Commands,
     facets: benilla_world::terrain_stream::WorldFacets,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     targets: Query<&GlobalTransform>,
     children: Query<&Children>,
     parts: Query<&ViewVisibility, With<benilla_world::model_render::ModelPart>>,
     scene: benilla_world::scene_draw::SceneShown,
     mut last_frame: Local<Option<u32>>,
     tiers: Query<(
-        Option<&crate::creature_anim::SplineTier>,
+        Option<&crate::units::creature_anim::SplineTier>,
         Option<&benilla_assets::ModelAnimations>,
     )>,
     mut q: Query<
@@ -898,17 +1044,21 @@ pub(in crate::net) fn move_spline_units(
             Entity,
             &mut Transform,
             &mut UnitBody,
-            Option<&super::super::UnitSpeeds>,
-            Option<&crate::net::ObjectStore>,
-            Option<&crate::entities::CollisionHeight>,
-            Option<&crate::entities::CollisionRadius>,
-            Option<&crate::net::Guid>,
+            Option<&benilla_session::net::UnitSpeeds>,
+            Option<&benilla_session::net::ObjectStore>,
+            Option<&crate::units::entities::CollisionHeight>,
+            Option<&crate::units::entities::CollisionRadius>,
+            Option<&benilla_session::net::Guid>,
             Option<&Spline>,
-            Has<crate::transport::TransportRider>,
+            Option<&mut TransportRider>,
             &mut super::MoveEventCue,
         ),
-        Without<super::super::ActiveMover>,
+        (
+            Without<benilla_session::net::ActiveMover>,
+            Without<crate::game_world::transport::Transport>,
+        ),
     >,
+    decks: Query<(&Transform, &GlobalTransform), With<crate::game_world::transport::Transport>>,
 ) {
     let now = clock_ms(&time);
     let Some(last) = last_frame.replace(now) else {
@@ -924,17 +1074,39 @@ pub(in crate::net) fn move_spline_units(
             MVec3::new(x, y, z)
         })
     };
-    for (e, mut t, mut body, speeds, store, height, radius, guid, spline, riding, mut cue) in &mut q
+    for (e, mut t, mut body, speeds, store, height, radius, guid, spline, mut tail, mut cue) in
+        &mut q
     {
         total += 1;
         let body = &mut *body;
-        if riding {
-            tell(&mut body.repick, &mut cue);
-            continue;
-        }
-        if body.wrote.is_some_and(|w| w != t.translation) {
+        // The target as last drawn, seen from the deck as last drawn.
+        let mut drawn_deck = None;
+        if let Some(r) = &tail {
+            let deck = index
+                .0
+                .get(&r.transport_guid)
+                .filter(|_| r.transport_guid == body.block.transport)
+                .and_then(|&d| decks.get(d).ok());
+            let Some((posed, last)) = deck else {
+                tell(&mut body.repick, &mut cue);
+                continue;
+            };
+            body.stand_as(r);
+            body.deck = Some(world_object_matrix(posed));
+            drawn_deck = Some(affine_inverse(&world_object_matrix(
+                &last.compute_transform(),
+            )));
+        } else if body.block.transport != 0 {
+            // Something else took the unit off: it stands where it is drawn, its deck's path over.
+            unlist(body, true, &mut facets.source());
+            body.off_transport(t.translation, super::yaw_of(t.rotation));
+        } else if body.wrote.is_some_and(|w| w != t.translation) {
             body.relocate(t.translation);
         }
+        let target = |g: u64| {
+            let p = target(g)?;
+            Some(drawn_deck.as_ref().map_or(p, |m| transform(p, m)))
+        };
         if body.snap_owed {
             let b = &mut body.block;
             b.collision_height = height.copied().unwrap_or_default().0;
@@ -966,7 +1138,10 @@ pub(in crate::net) fn move_spline_units(
             body.drawn = scene.kept(e)
                 && children
                     .iter_descendants(e)
-                    .any(|c| parts.get(c).is_ok_and(|v| v.get()));
+                    .any(|c| parts.get(c).is_ok_and(|v| v.get()))
+                // A deck whose model is not read yet has no floor to walk, so it moves uncollided.
+                && (tail.is_none()
+                    || facets.map().object_solid(body.block.transport).is_some());
             drew = body.drawn;
             if let Some((tier, effect)) = body.tier_owed.take() {
                 // `0x73d157` -> `0x73af00`: a tier set with no effect delay plays at once.
@@ -986,6 +1161,7 @@ pub(in crate::net) fn move_spline_units(
                     lists,
                     drawn,
                     repick,
+                    deck,
                     ..
                 } = body;
                 let g = guid.map_or(0, |g| g.0);
@@ -1004,7 +1180,7 @@ pub(in crate::net) fn move_spline_units(
                     lists,
                     gather: Gather {
                         mover: Mover::default(),
-                        transport: None,
+                        transport: *deck,
                         world: &mut world,
                     },
                     unit: &mut unit,
@@ -1024,7 +1200,7 @@ pub(in crate::net) fn move_spline_units(
                 let duration_ms = body.path.as_ref().map_or(0, |p| p.duration_ms);
                 commands
                     .entity(e)
-                    .try_insert(crate::creature_anim::PendingSplineTier {
+                    .try_insert(crate::units::creature_anim::PendingSplineTier {
                         tier,
                         start_ms: 0,
                         duration_ms,
@@ -1033,14 +1209,19 @@ pub(in crate::net) fn move_spline_units(
                     });
             }
         }
-        let b = &body.block;
-        let translation = wow_to_bevy([b.position.x, b.position.y, b.position.z]);
+        let translation = body.world_position();
         if t.translation != translation {
             t.translation = translation;
         }
-        body.wrote = Some(translation);
+        body.wrote = tail.is_none().then_some(translation);
         tell(&mut body.repick, &mut cue);
         let live = body.path.as_ref().is_some_and(Path::live);
+        let facing = body.block.facing + body.deck_yaw();
+        let b = &body.block;
+        if let Some(r) = tail.as_mut().filter(|_| stepped) {
+            r.local_pos = [b.position.x, b.position.y, b.position.z];
+            r.local_orientation = b.facing;
+        }
         if spline.is_some() {
             if live {
                 // `0x71fd80`: a swimmer or flyer pitches; a flying path's bank is the floor
@@ -1050,22 +1231,24 @@ pub(in crate::net) fn move_spline_units(
                 } else {
                     0.0
                 };
-                let rotation = Quat::from_rotation_y(b.facing) * Quat::from_rotation_x(pitch);
+                let rotation = Quat::from_rotation_y(facing) * Quat::from_rotation_x(pitch);
                 if t.rotation != rotation {
                     t.rotation = rotation;
                 }
             } else {
                 // The path stopped: the body stands level, its raw facing the display's goal.
-                let level = Quat::from_rotation_y(b.facing);
+                let level = Quat::from_rotation_y(facing);
                 if t.rotation != level {
                     t.rotation = level;
                 }
-                commands
-                    .entity(e)
-                    .try_remove::<Spline>()
-                    .try_insert(super::facing::WalkEndFacing(MonsterMoveFacing::Angle(
-                        b.facing,
+                let mut unit = commands.entity(e);
+                unit.try_remove::<Spline>();
+                // Aboard, the goal is the tail's facing.
+                if tail.is_none() {
+                    unit.try_insert(super::facing::WalkEndFacing(MonsterMoveFacing::Angle(
+                        facing,
                     )));
+                }
             }
         }
         // A followed entry is traced listed or not; otherwise only a moved body.
@@ -1098,9 +1281,9 @@ fn settle_landing(
     e: Entity,
     tier: u8,
     effect: u32,
-    store: Option<&crate::net::ObjectStore>,
+    store: Option<&benilla_session::net::ObjectStore>,
     tiers: &Query<(
-        Option<&crate::creature_anim::SplineTier>,
+        Option<&crate::units::creature_anim::SplineTier>,
         Option<&benilla_assets::ModelAnimations>,
     )>,
 ) -> bool {
@@ -1109,14 +1292,16 @@ fn settle_landing(
     };
     let (held, anims) = tiers.get(e).unwrap_or((None, None));
     let field = store.map_or(0, |s| s.0.unit_anim_tier());
-    let cur = crate::creature_anim::SplineTier::effective(held, field);
-    let clip_ms = crate::creature_anim::fly_to_ground_ms(anims);
-    let effect = crate::creature_anim::landing_start(cur, tier, effect, p.duration_ms, clip_ms);
+    let cur = crate::units::creature_anim::SplineTier::effective(held, field);
+    let clip_ms = crate::units::creature_anim::fly_to_ground_ms(anims);
+    let effect =
+        crate::units::creature_anim::landing_start(cur, tier, effect, p.duration_ms, clip_ms);
     p.set_animation(&mut body.block, tier, effect)
 }
 
-/// One `bdy` trace line per moved body per frame: where it was and is, its flags, its floor
-/// normal, its path's clock, and whether it was drawn, held or listed after.
+/// One `bdy` trace line per moved body per frame: its transport, where it was and is in that
+/// one's frame, its flags, its floor normal, its path's clock, and whether it was drawn, held or
+/// listed after.
 fn trace_body(guid: u64, body: &UnitBody, from: MVec3, drew: bool, held: bool, out: &Moved) {
     let b = &body.block;
     let path = body.path.as_ref().map_or("-".to_string(), |p| {
@@ -1131,7 +1316,8 @@ fn trace_body(guid: u64, body: &UnitBody, from: MVec3, drew: bool, held: bool, o
     benilla_assets::trace::line(
         "bdy",
         &format!(
-            "{guid:#x} pos=[{:.3},{:.3},{:.3}] dz={:+.3} flags={:#x} fn=[{:.3},{:.3},{:.3}] path={path}{}{}{}{}{}",
+            "{guid:#x} on={:#x} pos=[{:.3},{:.3},{:.3}] dz={:+.3} flags={:#x} fn=[{:.3},{:.3},{:.3}] path={path}{}{}{}{}{}",
+            b.transport,
             b.position.x,
             b.position.y,
             b.position.z,

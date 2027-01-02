@@ -5,10 +5,10 @@
 
 use bevy::prelude::*;
 
-use crate::creature_anim::Engaged;
-use crate::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
-use crate::ui_script::InspectMode;
+use crate::ui_host::script::InspectMode;
+use crate::units::creature_anim::Engaged;
 use benilla_assets::AssetSet;
+use benilla_session::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
 use benilla_world::interact::{WorldClick, WorldRightClick};
 
 mod by_name;
@@ -52,8 +52,8 @@ pub(crate) use script::ScriptSelect;
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ReactionInputs<'w> {
     pub(crate) factions: Option<Res<'w, Factions>>,
-    pub(crate) reputations: Res<'w, crate::net::Reputations>,
-    group: Option<Res<'w, crate::ui_party::GroupState>>,
+    pub(crate) reputations: Res<'w, benilla_session::net::Reputations>,
+    group: Option<Res<'w, crate::windows::party::GroupState>>,
 }
 
 impl ReactionInputs<'_> {
@@ -110,7 +110,7 @@ pub(crate) use ring::{
 pub(crate) use highlight::UnitHighlights;
 
 pub use click::Interact;
-pub(crate) use click::{deselect_guid_now, right_click_entity_in_call, DeselectGuid};
+pub(crate) use click::{deselect_guid_now, right_click_entity_in_call};
 pub(crate) use script::clear_target_in_world;
 
 /// Our target, set the instant we click, as the 1.12 client does without waiting for the server,
@@ -175,8 +175,10 @@ pub(crate) struct WorldFrameRelative(pub(crate) bool);
 
 /// The world frame dies with the world (`0x4fa3b3`), and the next one's create starts its relative
 /// bit clear (`0x4facd1`).
-fn clear_world_frame_relative(mut relative: ResMut<WorldFrameRelative>) {
-    relative.0 = false;
+pub(crate) fn clear_world_frame_relative(world: &mut World) {
+    if let Some(mut relative) = world.get_resource_mut::<WorldFrameRelative>() {
+        relative.0 = false;
+    }
 }
 
 /// Whether the world frame holds the mouse focus this layer update (`0x4fa091`, `0x4fa094`), read
@@ -419,7 +421,7 @@ impl Default for SelectionCircle {
 
 /// The targeting rows' change callback: five flags.
 pub(crate) fn on_cvar(
-    ev: On<crate::cvars::CvarChanged>,
+    ev: On<crate::host::cvars::CvarChanged>,
     mut click: ResMut<ClickConfig>,
     mut assist: ResMut<AssistAttack>,
     mut stop: ResMut<StopAttackOnTargetChange>,
@@ -440,7 +442,7 @@ pub(crate) fn on_cvar(
 pub(crate) fn attack_probe_systems(app: &mut App) {
     app.add_message::<AttackNearestRequest>().add_systems(
         Update,
-        crate::ui_action::attack_nearest_probe
+        crate::windows::action::attack_nearest_probe
             .after(script::assist_requests)
             .before(flash::drive_flash)
             .in_set(TargetUpdate),
@@ -473,10 +475,6 @@ impl Plugin for TargetPlugin {
             .init_resource::<FocusFrameUnit>()
             .init_resource::<WorldFrameFocus>()
             .init_resource::<WorldFrameRelative>()
-            .add_systems(
-                OnExit(crate::char_select::ClientState::InWorld),
-                clear_world_frame_relative,
-            )
             .init_resource::<ReticleCell>()
             .init_resource::<MouseoverGuid>()
             .init_resource::<HoveredObject>()
@@ -492,8 +490,6 @@ impl Plugin for TargetPlugin {
             .add_message::<WorldDropClick>()
             .add_message::<TargetByNameRequest>()
             .add_message::<AssistRequest>()
-            .add_message::<click::DeselectGuid>()
-            .add_message::<click::ArrivalAttack>()
             .add_message::<Interact>()
             .add_systems(
                 Startup,
@@ -531,8 +527,6 @@ impl Plugin for TargetPlugin {
                 (
                     // The verb a walk owes runs at its stop, then a crate's interaction.
                     (click::act_on_arrival, click::act_on_interact).chain(),
-                    // The loot close's guid-scoped deselect.
-                    click::clear_target_requests,
                     // The chat layer's by-name asks: `/target` and `/assist` commit through
                     // `scan::commit`.
                     (script::target_by_name_requests, script::assist_requests).chain(),

@@ -9,12 +9,13 @@
 //! floor), or with no row the cosmic sheet. Projection is the engine's (`0x544140`), so every
 //! position verb answers for the selection of the moment it is called.
 
+use crate::script::binding_abi::string;
 use std::cell::Cell;
 use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::ftol_arg;
+use super::binding_abi::{ftol, ftol_arg};
 
 /// A world position: the `Map.dbc` id and the world `(x, y)`, x north and y west.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -553,6 +554,16 @@ impl WorldMapState {
         } else {
             OFF
         }
+    }
+
+    /// A vehicle's point as `0x54c592`-`0x54c5da` tests it: none on the world sheet, where
+    /// `0x544140` returns false (`0x5441ff`), and none with a coordinate within 2^-22 of 0.
+    pub(crate) fn vehicle_point(&self, p: WorldMapPoint) -> Option<(f32, f32)> {
+        if self.selection.continent == -1 {
+            return None;
+        }
+        let (u, v) = self.project(p).0;
+        (u.abs() >= 2.0 * f32::EPSILON && v.abs() >= 2.0 * f32::EPSILON).then_some((u, v))
     }
 
     /// A unit's blip (`0x5444f0`): the projection, hidden on the Outland flag.
@@ -1153,11 +1164,6 @@ impl super::UiScript {
         self.model_ref().worldmap.selection
     }
 
-    /// A world position on the displayed map, `(0, 0)` off it, as `GetPlayerMapPosition` answers.
-    pub fn world_map_project(&self, p: WorldMapPoint) -> (f32, f32) {
-        self.model_ref().worldmap.blip(Some(p))
-    }
-
     /// The displayed row's world rect `(map, left, right, top, bottom)`, for a click's way back.
     pub fn world_map_displayed_rect(&self) -> Option<(u32, (f32, f32, f32, f32))> {
         let model = self.model_ref();
@@ -1386,10 +1392,6 @@ fn index_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<i64> {
     super::binding_abi::chop_arg(lua, v, usage).map(i64::from)
 }
 
-fn string(lua: &Lua, s: &str) -> mlua::Result<Value> {
-    Ok(Value::String(lua.create_string(s)?))
-}
-
 /// Register the world-map globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -1494,8 +1496,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "{USAGE} .. requested continent out of bounds"
                 )));
             }
+            // `_ftol2` less one as the continent (`0x546a66`): NaN or past the i32 range is
+            // `0x7fff_ffff`.
             let z = match lua.coerce_number(z)? {
-                Some(z) => (z as i64 as i32).wrapping_sub(1),
+                Some(z) => ftol(z).wrapping_sub(1),
                 None => -1,
             };
             set_map_now(lua, c, z, -1);
@@ -2011,11 +2015,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // The UI clock at the call (`0x548700`); with no view lent, the local clock alone.
             let now = super::live::read_live(|l| l.ui_time_now())
                 .flatten()
-                .unwrap_or_else(|| {
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs() as i32)
-                });
+                .unwrap_or_else(|| crate::civil::unix_seconds() as i32);
             Ok(MultiValue::from_vec(vec![Value::Number(f64::from(
                 end.wrapping_sub(now).max(0),
             ))]))

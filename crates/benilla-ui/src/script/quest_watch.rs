@@ -4,9 +4,11 @@
 //! `SMSG_QUEST_POI_QUERY_RESPONSE`), and the verbs the stock `WatchFrame.lua` reads per watched
 //! quest: the special item, the completion text and the link.
 
+use crate::script::binding_abi::string;
+use crate::script::model_ref_of;
 use mlua::{IntoLuaMulti, Lua, MultiValue, ObjectLike, Table, Value};
 
-use super::binding_abi::{chop_arg, flag, ftol_arg};
+use super::binding_abi::{chop, chop_arg, flag, ftol_arg};
 
 use super::worldmap::QuestPoiPlace;
 use super::Model;
@@ -120,10 +122,11 @@ fn in_log(model: &Model, quest_id: u32) -> bool {
     super::quest_log::quest_row_of(model, quest_id).is_some()
 }
 
-/// The quest a watch verb names: the row at the numeric argument, else the selection (`0x5e67c0`).
+/// The quest a watch verb names: the row at the numeric argument, chopped to a qword and its low
+/// dword kept (`0x5e67f7`, `0x5df736`), else the selection (`0x5e67c0`).
 fn named_quest(lua: &Lua, model: &Model, v: Value) -> mlua::Result<u32> {
     Ok(match lua.coerce_number(v)? {
-        Some(n) => quest_at(model, n as i64).map_or(0, |e| e.quest_id),
+        Some(n) => quest_at(model, i64::from(chop(n))).map_or(0, |e| e.quest_id),
         None => quest_at(model, i64::from(model.quest_log_selection)).map_or(0, |e| e.quest_id),
     })
 }
@@ -361,10 +364,11 @@ fn poi_by_visible_index(model: &Model, index: usize) -> Option<u32> {
         .nth(index)
 }
 
-/// `GetQuestLogCompletionText`'s row (`0x5e06d0`): a numeric index, else the selection.
+/// `GetQuestLogCompletionText`'s row (`0x5e06d0`): a numeric index chopped to a qword and its low
+/// dword kept (`0x5e0709`), else the selection.
 fn completion_row(lua: &Lua, model: &Model, v: Value) -> mlua::Result<Option<usize>> {
     let index = match lua.coerce_number(v)? {
-        Some(n) => n as i64,
+        Some(n) => i64::from(chop(n)),
         None => i64::from(model.quest_log_selection),
     };
     Ok(quest_at(model, index).map(|_| (index - 1) as usize))
@@ -486,15 +490,6 @@ pub(crate) fn rebuild_poi_asks(model: &Model) -> Vec<u32> {
     asks.into_iter().map(|(_, id)| id).collect()
 }
 
-fn model_ref(lua: &Lua) -> mlua::AppDataRef<'_, super::ModelCell> {
-    lua.app_data_ref::<super::ModelCell>()
-        .expect("model app_data")
-}
-
-fn text(lua: &Lua, s: &str) -> mlua::Result<Value> {
-    Ok(Value::String(lua.create_string(s)?))
-}
-
 /// Register the tracker's globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -502,7 +497,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetNumQuestWatches() (`0x5df5d0`).
     g.set(
         "GetNumQuestWatches",
-        lua.create_function(|lua, ()| Ok(model_ref(lua).quest_watch.watches.len() as i64))?,
+        lua.create_function(|lua, ()| Ok(model_ref_of(lua).quest_watch.watches.len() as i64))?,
     )?;
 
     // IsQuestWatched(index) (`0x5df610`) → 1 or nil.
@@ -510,7 +505,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "IsQuestWatched",
         lua.create_function(|lua, v: Value| {
             let index = chop_arg(lua, v, "Usage: IsQuestWatched(index)")?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let watched = quest_at(&model, i64::from(index)).is_some_and(|e| {
                 model
                     .quest_watch
@@ -527,7 +522,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "AddQuestWatch",
         lua.create_function(|lua, (v, secs): (Value, Value)| {
-            let secs = lua.coerce_number(secs)?.map_or(0, |n| n as i64);
+            // Chopped to a qword, its low dword the seconds (`0x5e685e`).
+            let secs = lua.coerce_number(secs)?.map_or(0, |n| i64::from(chop(n)));
             let mut model = super::model_mut_of(lua);
             let id = named_quest(lua, &model, v)?;
             add_watch(&mut model, id, secs);
@@ -553,7 +549,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetQuestIndexForWatch",
         lua.create_function(|lua, v: Value| {
             let w = chop_arg(lua, v, "Usage: GetQuestIndexForWatch(index)")?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let index = usize::try_from(w.wrapping_sub(1))
                 .ok()
                 .and_then(|i| model.quest_watch.watches.get(i))
@@ -570,7 +566,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetQuestWatchIndex",
         lua.create_function(|lua, v: Value| {
             let index = chop_arg(lua, v, "Usage: GetQuestWatchIndex(index)")?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let at = quest_at(&model, i64::from(index)).and_then(|e| {
                 model
                     .quest_watch
@@ -623,7 +619,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetQuestSortIndex",
         lua.create_function(|lua, v: Value| {
             let index = ftol_arg(lua, v, "Usage: GetQuestSortIndex(questIndex)")?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let entries = &model.quest_log;
             let Some(row) = usize::try_from(index.wrapping_sub(1))
                 .ok()
@@ -639,12 +635,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetQuestLogCompletionText",
         lua.create_function(|lua, v: Value| {
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let Some(row) = completion_row(lua, &model, v)? else {
                 return Ok(MultiValue::new());
             };
             let entry = super::quest_log::entry_at(lua, &model, row).unwrap_or_default();
-            let text_value = text(lua, &entry.completion_text)?;
+            let text_value = string(lua, &entry.completion_text)?;
             Ok(MultiValue::from_vec(vec![text_value]))
         })?,
     )?;
@@ -655,7 +651,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetQuestLink",
         lua.create_function(|lua, v: Value| {
             let index = ftol_arg(lua, v, "Usage: GetQuestLink(questID)")?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let Some(e) =
                 quest_at(&model, i64::from(index)).map(|r| super::quest_log::resolve(lua, r))
             else {
@@ -665,7 +661,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let level = e.level as i32;
             let color = quest_color(if level == -1 { player } else { level }, player);
             let link = format!("{color}|Hquest:{}:{level}|h[{}]|h|r", e.quest_id, e.title);
-            text(lua, &link)
+            string(lua, &link)
         })?,
     )?;
 
@@ -674,13 +670,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetQuestLogSpecialItemInfo",
         lua.create_function(|lua, v: Value| {
             let index = chop_arg(lua, v, "Usage: GetQuestLogSpecialItemInfo(index)")?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let Some(item) = special_item(&model, index) else {
                 return Ok(MultiValue::new());
             };
             Ok(MultiValue::from_vec(vec![
-                text(lua, &item.link)?,
-                text(lua, &item.texture)?,
+                string(lua, &item.link)?,
+                string(lua, &item.texture)?,
                 Value::Integer(i64::from(item.charges)),
             ]))
         })?,
@@ -692,12 +688,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetQuestLogSpecialItemCooldown",
         lua.create_function(|lua, v: Value| {
             let index = chop_arg(lua, v, "Usage: GetQuestLogSpecialItemCooldown(index)")?;
-            let at = special_item(&model_ref(lua), index).map(|i| (i.bag, i.slot));
+            let at = special_item(&model_ref_of(lua), index).map(|i| (i.bag, i.slot));
             let Some((bag, slot)) = at else {
                 return Ok(MultiValue::new());
             };
             let now = super::clock::now(lua);
-            let cooldown = super::container::index_cooldown(&model_ref(lua), bag, slot);
+            let cooldown = super::container::index_cooldown(&model_ref_of(lua), bag, slot);
             super::container::history_answer(cooldown, now).into_lua_multi(lua)
         })?,
     )?;
@@ -717,7 +713,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .coerce_string(unit)?
                 .map(|s| s.to_string_lossy())
                 .unwrap_or_default();
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             // The token resolves at the call; a missing or empty one is the target (`0x60b029`).
             let target = if token.is_empty() {
                 Some(model.target_guid()).filter(|&g| g != 0)
@@ -770,7 +766,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 v,
                 "Usage: Script_QuestPOIGetQuestIDByVisibleIndex(index)",
             )?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let id = usize::try_from(index.wrapping_sub(1))
                 .ok()
                 .filter(|&i| i < POI_SLOTS)
@@ -820,7 +816,7 @@ fn quest_color(level: i32, player: i32) -> &'static str {
 /// `GameTooltip:SetQuestLogSpecialItem(index)` (`0x630990`): the item instance's hover, as the bag
 /// slot's.
 pub(super) fn set_tooltip_item(lua: &Lua, this: &Table, index: i32) -> mlua::Result<()> {
-    let at = special_item(&model_ref(lua), index).map(|i| (i.bag, i.slot));
+    let at = special_item(&model_ref_of(lua), index).map(|i| (i.bag, i.slot));
     if let Some((bag, slot)) = at {
         this.call_method::<MultiValue>("SetBagItem", (bag, slot))?;
     }
@@ -857,6 +853,53 @@ mod tests {
         edit(&mut state);
         s.seed_quest_log(state);
         s
+    }
+
+    /// 12340 chops each row (and `AddQuestWatch`'s seconds) to a qword and keeps the low dword
+    /// (`0x5e67f7`, `0x5e685e`, `0x5df736`, `0x5e0709`, `0x5e41fc`, `0x5df547`, `0x5e4ef8`), the
+    /// row less one compared signed with the count: 2^32 + 1 is row 1, 2^63 and NaN no row, and for
+    /// the share verbs, whose 0 is the selection, 2^32 the selection.
+    #[test]
+    fn the_quest_rows_take_12340s_chop() {
+        let s = script_with(3, |state| {
+            state.entries[0].complete = 1;
+            state.entries[0].pushable = true;
+            state.entries[0].completion_text = "Done one".into();
+        });
+        s.run("AddQuestWatch(4294967297, 4294967326) AddQuestWatch(2^63) AddQuestWatch(0/0)")
+            .unwrap();
+        assert_eq!(s.quest_log_watched(), vec![1]);
+        let expire = s.model_mut().quest_watch.watches[0].expire_at;
+        let now = s.model_mut().now;
+        assert_eq!(expire - now, 30.0, "2^32 + 30 seconds is 30");
+        s.run("RemoveQuestWatch(-4294967295)").unwrap();
+        assert!(s.quest_log_watched().is_empty());
+        assert_eq!(
+            s.eval::<Option<String>>("return (GetQuestLogCompletionText(4294967297))")
+                .unwrap()
+                .as_deref(),
+            Some("Done one")
+        );
+        assert_eq!(s.arity("GetQuestLogCompletionText(2^63)").unwrap(), 0);
+        assert_eq!(
+            s.eval::<i64>("return GetNumQuestLeaderBoards(4294967297)")
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            s.eval::<i64>("return GetNumQuestLeaderBoards(2^63)")
+                .unwrap(),
+            0
+        );
+        assert_eq!(s.arity("GetQuestLogPushable(4294967297)").unwrap(), 1);
+        assert_eq!(s.arity("GetQuestLogPushable(4294967296)").unwrap(), 0);
+        s.run("SelectQuestLogEntry(1)").unwrap();
+        assert_eq!(
+            s.arity("GetQuestLogPushable(4294967296)").unwrap(),
+            1,
+            "a low dword of 0 reads the selection"
+        );
+        assert_eq!(s.arity("GetQuestLogPushable(2^63)").unwrap(), 1);
     }
 
     /// `GetQuestLogSpecialItemInfo` (`0x5e52d0`) and the use verb read the item the lent view finds in the bags when called (`0x5e0da0`): nothing with no view, the view's item once one is lent, and nothing again when the view's bags no longer hold it.

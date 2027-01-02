@@ -61,26 +61,6 @@ impl super::UiScript {
         self.model_mut().glue.system.files = Some(std::rc::Rc::from(reader));
     }
 
-    /// The Scan.dll check's state.
-    pub fn glue_scan(&self) -> ScanDll {
-        self.model_ref().glue.system.scan
-    }
-
-    /// Seed the billing group the last `SMSG_AUTH_RESPONSE` carried.
-    pub fn set_glue_billing(&mut self, billing: GlueBilling) {
-        self.model_mut().glue.system.billing = billing;
-    }
-
-    /// Seed whether the logon was a trial account's (`None` with no logon).
-    pub fn set_glue_trial(&mut self, trial: Option<bool>) {
-        self.model_mut().glue.system.trial = trial;
-    }
-
-    /// Whether `HideCursor` hid the pointer.
-    pub fn glue_cursor_hidden(&self) -> bool {
-        self.model_ref().glue.system.cursor_hidden
-    }
-
     /// The glue manager's idle arm for the Scan.dll check: once `ScanDLLStart` ran, the check ends
     /// here with `SCANDLL_ERROR` and the `SCANDLL_MESSAGE_ERROR` text.
     pub fn run_glue_scan_tick(&mut self) {
@@ -108,12 +88,6 @@ fn string_ish(lua: &Lua, v: Option<&Value>) -> Option<String> {
             .map(|s| s.to_string_lossy()),
         _ => None,
     }
-}
-
-/// A CVar value's truth, as `GetCVarBool` (`0x4ddd90`) reads it.
-fn cvar_truth(value: &str) -> bool {
-    let v = value.trim();
-    !(v.is_empty() || v == "0" || v.eq_ignore_ascii_case("false"))
 }
 
 /// `GetCVarMin`/`GetCVarMax` and their absolute pair, the same in both states.
@@ -200,8 +174,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // The glue's own four CVar verbs (table `0xac3e00`), not the in-game ones: no flag but the
+    // read-only bit is tested, an unknown name raises where the in-game getters answer nil, and
+    // `SetCVar` takes no `CVAR_UPDATE` token.
+    //
     // `GetCVar` (`0x4ddd10`) and `GetCVarDefault` (`0x4dde10`): a string argument or the usage
-    // error, then the registered CVar's value or default, or `Couldn't find CVar named`.
+    // error, then the registered CVar's value (`+0x28`) or default (`+0x40`), or `Couldn't find
+    // CVar named`.
     for (name, default) in [("GetCVar", false), ("GetCVarDefault", true)] {
         let usage = format!("Usage: {name}(\"cvar\")");
         g.set(
@@ -223,8 +202,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?;
     }
 
-    // `GetCVarBool` (`0x4ddd90`): 1 when the registered CVar's value reads true, else nil; an
-    // unknown name is nil, unraised.
+    // `GetCVarBool` (`0x4ddd90`): 1 when the registered CVar's value reads true by the engine's
+    // string truth (`0x8154e0`, the in-game verb's too), else nil; an unknown name is nil,
+    // unraised.
     g.set(
         "GetCVarBool",
         lua.create_function(|lua, args: MultiValue| {
@@ -238,7 +218,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 model
                     .cvars
                     .get(&cvar.to_ascii_lowercase())
-                    .is_some_and(|s| cvar_truth(&s.value)),
+                    .is_some_and(|s| super::cvars::cvar_truth(&s.value)),
             ))
         })?,
     )?;
@@ -246,7 +226,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     install_cvar_ranges(lua)?;
 
     // `SetCVar(name, value)` (`0x4dce70`): the usage error, `Couldn't find CVar named`, the
-    // read-only refusal, then the write; a value with no string form writes "0". The glue's has
+    // read-only refusal (flag bit2 only, `0x4dcecc`), then the set (`0x4dcf0d` -> `0x7668c0`),
+    // which runs the CVar's own callback before it stores, as the in-game verb's does; a value
+    // with no string form writes "0" (`0x9e14a0`). A third argument is never read: the glue's has
     // no `CVAR_UPDATE` token.
     g.set(
         "SetCVar",
@@ -257,15 +239,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 ));
             };
             let value = string_ish(lua, args.get(1)).unwrap_or_else(|| "0".to_string());
-            let mut model = crate::script::model_mut_of(lua);
-            let key = name.to_ascii_lowercase();
-            if !model.cvars.contains_key(&key) {
-                return Err(no_such_cvar(&name));
+            {
+                let model = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data");
+                let key = name.to_ascii_lowercase();
+                if !model.cvars.contains_key(&key) {
+                    return Err(no_such_cvar(&name));
+                }
+                if model.cvars_read_only.contains(&key) {
+                    return Err(mlua::Error::runtime(format!("\"{name}\" is read-only")));
+                }
             }
-            if model.cvars_read_only.contains(&key) {
-                return Err(mlua::Error::runtime(format!("\"{name}\" is read-only")));
-            }
-            super::cvars::write_cvar(&mut model, &name, value);
+            super::cvars::set_callback(lua, &name, &value);
+            super::cvars::write_cvar(&mut crate::script::model_mut_of(lua), &name, value);
             Ok(())
         })?,
     )?;

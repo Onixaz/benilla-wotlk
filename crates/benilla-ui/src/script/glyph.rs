@@ -10,6 +10,8 @@
 //! (`0x80c3e0`) does, and hands [`super::ScriptCall::PlaceGlyph`] with the verdict to the app's
 //! cursor to bind or fail inside the call.
 
+use crate::script::binding_abi::nth_arg;
+use crate::script::binding_abi::opt_string;
 use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Table, Value};
@@ -175,17 +177,6 @@ fn group_glyph(group: &Value, socket: usize) -> Option<u32> {
     .flatten()
 }
 
-fn arg(args: &MultiValue, i: usize) -> Value {
-    args.get(i).cloned().unwrap_or(Value::Nil)
-}
-
-fn string_or_nil(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
-    Ok(match s {
-        Some(s) => Value::String(lua.create_string(s)?),
-        None => Value::Nil,
-    })
-}
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
@@ -203,11 +194,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: MultiValue| {
             let index = chop_arg(
                 lua,
-                arg(&args, 0),
+                nth_arg(&args, 0),
                 "Usage: GetGlyphSocketInfo(index[, talentGroup])",
             )?;
             let socket = socket_of(index);
-            let glyph_id = group_glyph(&arg(&args, 1), socket);
+            let glyph_id = group_glyph(&nth_arg(&args, 1), socket);
             let (true, Some(glyph_id), Some(sockets)) =
                 (socket < NUM_GLYPH_SOCKETS, glyph_id, sockets())
             else {
@@ -218,7 +209,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let (spell, icon) = match glyph_row(glyph_id) {
                 Some(g) => (
                     Value::Integer(i64::from(g.spell)),
-                    string_or_nil(lua, g.icon.as_deref())?,
+                    opt_string(lua, g.icon.as_deref())?,
                 ),
                 None => (Value::Nil, Value::Nil),
             };
@@ -310,11 +301,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: MultiValue| {
             let index = chop_arg(
                 lua,
-                arg(&args, 0),
+                nth_arg(&args, 0),
                 "Usage: GetGlyphLink(index[, talentGroup])",
             )?;
             let socket = socket_of(index);
-            let glyph_id = group_glyph(&arg(&args, 1), socket);
+            let glyph_id = group_glyph(&nth_arg(&args, 1), socket);
             let (true, Some(sockets), Some(glyph_id)) =
                 (socket < NUM_GLYPH_SOCKETS, sockets(), glyph_id)
             else {
@@ -451,11 +442,11 @@ pub(super) fn install_tooltip_method(lua: &Lua, m: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, (this, args): (Table, MultiValue)| {
             let index = chop_arg(
                 lua,
-                arg(&args, 0),
+                nth_arg(&args, 0),
                 "Usage: GameTooltip:SetGlyph(glyphSlot[, groupIndex])",
             )?;
             let socket = socket_of(index);
-            let Some(glyph_id) = group_glyph(&arg(&args, 1), socket) else {
+            let Some(glyph_id) = group_glyph(&nth_arg(&args, 1), socket) else {
                 return Ok(());
             };
             let Some(sockets) = sockets() else {

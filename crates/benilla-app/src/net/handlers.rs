@@ -71,7 +71,7 @@ fn call(world: &mut World, id: SystemId<In<SessionEvent>>, name: &str, ev: Sessi
         error!("net: handler `{name}` did not run: {e}");
     }
     // The reference's handler fires its events itself, after its changes (`0x520fe0`).
-    crate::ui_script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// One step of an exclusive handler: what the handler queued so far fires, then `system` runs and its raises fire with the `World` lent, so a listener reads the state as of this step and the handler's next step reads what the listener wrote (`0x81b530` runs the listeners inside the handler); `None` when the step cannot run, logged as [`call`] logs a handler.
@@ -81,11 +81,11 @@ where
     O: 'static,
     S: IntoSystem<I, O, M> + 'static,
 {
-    crate::ui_script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     // The step holds the `World`: it raises on the handler queue alone, fired as it returns.
     let ran = benilla_ui::script::world_loan::hold(|| world.run_system_cached_with(system, input));
-    crate::ui_script::live::fire_handler_events(world);
-    crate::script_calls::step_ran(ran)
+    crate::ui_host::script::live::fire_handler_events(world);
+    crate::ui_host::script_calls::step_ran(ran)
 }
 
 /// `app.net_handler(SessionEventKind::X, on_x)` registers a system taking `In<SessionEvent>`;
@@ -110,8 +110,8 @@ impl NetHandlerApp for App {
             .get_resource_or_init::<NetHandlers>()
             .push(kind, (id, name));
         // The queues a handler fires its UI events and unique signals into.
-        self.init_resource::<crate::ui_script::live::UiEvents>()
-            .init_non_send_resource::<crate::ui_script::live::UniqueSignals>();
+        self.init_resource::<crate::ui_host::script::live::UiEvents>()
+            .init_non_send_resource::<crate::ui_host::script::live::UniqueSignals>();
         self
     }
 }
@@ -126,8 +126,6 @@ pub(crate) fn dispatch_queued(world: &mut World, rx: &crossbeam_channel::Receive
         handlers.run(world, ev);
     }
     world.insert_resource(handlers);
-    // The poll's batch is handled: a zero timer a handler armed runs now (`0x6334f0`).
-    super::session::run_new_world_load(world);
 }
 
 /// `events` in wire order: the cache replay and the handler tests.
@@ -137,7 +135,6 @@ pub(crate) fn dispatch(world: &mut World, events: Vec<SessionEvent>) {
         handlers.run(world, ev);
     }
     world.insert_resource(handlers);
-    super::session::run_new_world_load(world);
 }
 
 #[cfg(test)]

@@ -140,6 +140,13 @@ pub struct ItemTemplateView {
     /// (`EnchantID`) and that enchant's name, the gem tooltip's line and a socket's once filled.
     /// `None` when the template names no row.
     pub gem: Option<GemView>,
+    /// The zone and the map the item is bound to (`ItemRec+0x1b0`, `+0x1b4`); 0 for anywhere.
+    pub area: u32,
+    pub map: u32,
+    /// The template lifetime in seconds (`ItemRec+0x1e8`); 0 for none.
+    pub duration: i32,
+    /// `Holidays.dbc` id (`ItemRec+0x1f0`); 0 for none.
+    pub holiday: u32,
 }
 
 /// One of an item's spell blocks.
@@ -756,7 +763,7 @@ impl super::UiScript {
     }
 }
 
-/// The client's loaded item tables, read in place at the call: `ItemRandomProperties`, `ItemRandomSuffix`, `SpellItemEnchantment` and the two scaling tables.
+/// The client's loaded item tables, read in place at the call: `ItemRandomProperties`, `ItemRandomSuffix`, `SpellItemEnchantment`, the two scaling tables, `ChrRaces` and `ChrClasses`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ItemTables {
     pub random_properties: std::collections::HashMap<u32, super::RandomPropertyView>,
@@ -764,6 +771,28 @@ pub struct ItemTables {
     pub rand_prop_points: std::collections::HashMap<u32, RandPropPointsView>,
     pub enchant_rows: std::collections::HashMap<u32, EnchantRowView>,
     pub scaling: super::ScalingTables,
+    /// Every `ChrRaces.dbc` row in record order (`0xad3444`).
+    pub races: Vec<ChrRaceRow>,
+    /// Every `ChrClasses.dbc` row in record order (`0xad3420`).
+    pub classes: Vec<ChrClassRow>,
+}
+
+/// What the tooltip's race and class lines read of a `ChrRaces.dbc` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChrRaceRow {
+    pub id: u32,
+    /// `+0x4`: bit `0x1` keeps the race out of the lines.
+    pub flags: u32,
+    /// `Name_lang` (`+0x38`).
+    pub name: String,
+}
+
+/// What the tooltip's race and class lines read of a `ChrClasses.dbc` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChrClassRow {
+    pub id: u32,
+    /// `Name_lang` (`+0x10`).
+    pub name: String,
 }
 
 /// One `RandPropPoints.dbc` row (`0x7075a0`).
@@ -930,18 +959,16 @@ pub fn equip_loc_token(inventory_type: u32) -> &'static str {
     TOKENS.get(inventory_type as usize).copied().unwrap_or("")
 }
 
-/// `GetItemInfo`'s argument (`0x516c60`): a number, or a string holding `item:` anywhere, a bare
-/// item string or a full link (a case-sensitive substring search). A name (the reference searches the
-/// item cache by name) and any other string are id 0. A non-number non-string raises.
-fn parse_item_arg(v: &Value) -> mlua::Result<(i64, ItemLinkFields)> {
-    let as_number = match v {
-        Value::Integer(i) => Some(*i as f64),
-        Value::Number(n) => Some(*n),
-        Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()),
-        _ => None,
-    };
-    if let Some(n) = as_number {
-        return Ok((n as i64, ItemLinkFields::default()));
+/// `GetItemInfo`'s argument (`0x516c60`): a number or numeric string (`lua_isnumber`, Lua's own
+/// conversion, so `"0x10"` is 16) through `_ftol2` (`0x516c94`), whose dword is the id read, so a
+/// negative is an id past 2^31 and NaN or a number past the i32 range is `0x8000_0000`; or a
+/// string holding `item:` anywhere, a bare item string or a full link (a case-sensitive substring
+/// search). A name (the reference searches the item cache by name) and any other string are id 0,
+/// `None` for a number. A non-number non-string raises.
+fn parse_item_arg(lua: &Lua, v: &Value) -> mlua::Result<(Option<i64>, ItemLinkFields)> {
+    if let Some(n) = super::binding_abi::number_of(lua, v)? {
+        let id = super::binding_abi::ftol(n) as u32;
+        return Ok((Some(i64::from(id)), ItemLinkFields::default()));
     }
     let Value::String(s) = v else {
         return Err(mlua::Error::RuntimeError(
@@ -952,8 +979,11 @@ fn parse_item_arg(v: &Value) -> mlua::Result<(i64, ItemLinkFields)> {
         mlua::Error::RuntimeError("Usage: GetItemInfo(itemID|\"name\"|\"itemlink\")".into())
     })?;
     let s = String::from_utf8_lossy(s.as_bytes());
-    Ok(ItemLinkFields::parse(&s)
-        .map_or((0, ItemLinkFields::default()), |(id, f)| (i64::from(id), f)))
+    Ok(
+        ItemLinkFields::parse(&s).map_or((None, ItemLinkFields::default()), |(id, f)| {
+            (Some(i64::from(id)).filter(|&id| id != 0), f)
+        }),
+    )
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -1017,17 +1047,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetItemInfo",
         lua.create_function(|lua, arg: Value| {
-            let (id, fields) = parse_item_arg(&arg)?;
+            let (id, fields) = parse_item_arg(lua, &arg)?;
             // A name, not an item string: an item the player holds by that name (`0x709de0`).
             let id = match (&arg, id) {
-                (Value::String(s), 0) => {
+                (Value::String(s), None) => {
                     let name = s.to_string_lossy();
                     let model = lua
                         .app_data_ref::<crate::script::ModelCell>()
                         .expect("model app_data");
                     super::socket::item_id_by_name(&model, &name).map_or(0, i64::from)
                 }
-                (_, id) => id,
+                (_, id) => id.unwrap_or(0),
             };
             let Ok(item_id) = u32::try_from(id) else {
                 return Ok(MultiValue::new()); // no record holds a negative or past-u32 id
@@ -1378,6 +1408,47 @@ mod tests {
         // Id 0 records no ask.
         assert!(s.eval::<bool>("return GetItemInfo(0) == nil").unwrap());
         assert!(s.take_item_stat_asks().is_empty());
+    }
+
+    /// A number or numeric string is `_ftol2` (`0x516c94`), Lua's own conversion reading the
+    /// string, and its dword is the id read: NaN and every number past the i32 range read id
+    /// 0x8000_0000, and -5 reads 0xffff_fffb, where a 64-bit truncation found no record for
+    /// them and a Rust parse took "0x19" for a name.
+    #[test]
+    fn the_item_id_takes_12340s_read() {
+        let mut s = UiScript::new().unwrap();
+        for (id, name) in [
+            (25, "Worn Shortsword"),
+            (0x8000_0000, "Far"),
+            (0xffff_fffb, "Wrapped"),
+        ] {
+            s.set_item_template(
+                id,
+                ItemTemplateView {
+                    name: name.into(),
+                    quality: 1,
+                    ..Default::default()
+                },
+            );
+        }
+        for (arg, want) in [
+            ("25.9", Some("Worn Shortsword")),
+            ("'0x19'", Some("Worn Shortsword")),
+            ("' 25 '", Some("Worn Shortsword")),
+            ("2 ^ 32 + 25", Some("Far")),
+            ("2 ^ 31 + 7", Some("Far")),
+            ("-2 ^ 31 - 1", Some("Far")),
+            ("0 / 0", Some("Far")),
+            ("-5", Some("Wrapped")),
+            ("0.5", None),
+        ] {
+            assert_eq!(
+                s.eval::<Option<String>>(&format!("return (GetItemInfo({arg}))"))
+                    .unwrap(),
+                want.map(str::to_string),
+                "GetItemInfo({arg})"
+            );
+        }
     }
 }
 

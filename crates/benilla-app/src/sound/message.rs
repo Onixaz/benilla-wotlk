@@ -15,8 +15,8 @@ use bevy::prelude::*;
 
 use benilla_ui::messages::MessageRecord;
 
-use crate::net::{ObjectStore, SelfPlayer};
 use benilla_assets::WorldAssets;
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 use super::kit::{self, KitRef, SoundCategory, SoundKits};
 use super::vocal::{self, VocalSpeech, NO_SPEECH_TAG};

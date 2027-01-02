@@ -24,6 +24,7 @@ use super::{ItemRecordWait, ItemTemplateView};
 
 mod names;
 mod render;
+mod restrictions;
 mod set_count;
 mod socket_tips;
 mod sockets;
@@ -777,7 +778,11 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 if !has_player {
                     return Ok(Value::Nil);
                 }
-                let offset = lua.coerce_number(offset)?.map_or(0, |n| n as i64 - 1);
+                // The inline chop's low dword less one (`0x631c58`), an i32 that wraps; no
+                // number is offset 0.
+                let offset = lua.coerce_number(offset)?.map_or(0, |n| {
+                    i64::from(crate::script::binding_abi::chop(n).wrapping_sub(1))
+                });
                 let shift = super::binding_abi::bool_or_default(Some(&shift), false);
                 let Some(offered) = view_of(lua, item_id) else {
                     return Ok(Value::Nil);
@@ -1328,8 +1333,12 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             else {
                 return Err(mlua::Error::runtime(BAD));
             };
-            // The slot read at the call (`0x5a4c10`).
-            let (tab, slot) = ((tab - 1.0) as i64, (slot - 1.0) as i64);
+            // Each has 1.0 taken off as a double, then the inline chop keeps the qword's low
+            // dword (`0x630518`, `0x63053e`), which the slot read at the call takes unsigned
+            // (`0x5a4c10`: tab below 6, slot below the tab's count). A u32 past a u8 is past
+            // both.
+            let chopped = |n: f64| crate::script::binding_abi::chop(n - 1.0) as u32;
+            let (tab, slot) = (chopped(tab), chopped(slot));
             let s = u8::try_from(tab)
                 .ok()
                 .zip(u8::try_from(slot).ok())
@@ -1384,7 +1393,9 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     frame_name(lua, h)
                 )));
             };
-            let roll_id = roll_id as i64 as i32;
+            // The inline chop's low dword (`0x630120`), matched as a dword against the rolls'
+            // ids (`0x6fb150`): an id with its top bit set is found too.
+            let roll_id = crate::script::binding_abi::chop(roll_id) as u32;
             let entry = {
                 let model = crate::script::model_mut_of(lua);
                 crate::script::loot_roll::find(&model, i64::from(roll_id))
@@ -1855,7 +1866,8 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
 
     // GameTooltip:SetTradeSkillItem(skillIndex [, reagentIndex]) (`0x62eae0`): the reagent's
     // item, else the product with its made counts, else the recipe's own spell; a header or a bad
-    // reagent raises.
+    // reagent raises. The reagent is `_ftol2` (`0x62ecaf`), walked 1-based (`0x62ecc0`), so NaN
+    // and every number past the i32 range are no reagent and raise.
     m.set(
         "SetTradeSkillItem",
         lua.create_function(
@@ -1866,7 +1878,9 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     )
                 };
                 let index = lua.coerce_number(skill_index)?.ok_or_else(invalid)? as i64;
-                let reagent = lua.coerce_number(reagent_index)?.map(|n| n as i64);
+                let reagent = lua
+                    .coerce_number(reagent_index)?
+                    .map(|n| i64::from(crate::script::binding_abi::ftol(n)));
                 enum Hover {
                     Item(u32, Sell),
                     Spell(u32),

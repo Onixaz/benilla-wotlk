@@ -362,15 +362,6 @@ fn frame_type(s: &str) -> Option<FrameType> {
     Some(FrameType { kind, factory })
 }
 
-/// A Lua number-ish → f32 (nil/other → 0.0), for offset/color args.
-pub(super) fn as_f32(v: &Value) -> f32 {
-    match v {
-        Value::Number(n) => *n as f32,
-        Value::Integer(i) => *i as f32,
-        _ => 0.0,
-    }
-}
-
 /// [`as_f32`] in `f64`, for `ColorSelect:SetColorRGB`, whose quantizer an `f32` detour could push
 /// across a rounding boundary.
 pub(super) fn as_f64(v: &Value) -> f64 {
@@ -548,7 +539,8 @@ pub(super) fn install_in_game(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: mlua::MultiValue| {
             let first = args.into_iter().next().unwrap_or(Value::Nil);
             if let Some(n) = lua.coerce_number(first.clone())? {
-                let name = match n as i64 as i32 {
+                // Through `_ftol2` (`0x514bbe`): 2^32 + 1 is past the i32 range, not button 1.
+                let name = match super::binding_abi::ftol(n) {
                     1 => "LeftButton".to_string(),
                     2 => "RightButton".to_string(),
                     3 => "MiddleButton".to_string(),

@@ -512,6 +512,25 @@ fn set_map_zoom_walks_the_levels_and_raises_past_the_catalog() {
     assert!(err.contains("Usage: SetMapZoom(continentIndex [,zoneIndex])"));
 }
 
+/// `SetMapZoom`'s zone is `_ftol2` less one, as its continent (`0x546a66`): NaN and every number
+/// past the i32 range are `0x7fff_ffff`, a zone past the list, where a 64-bit truncation kept
+/// 2^32 + 1 as zone 1.
+#[test]
+fn set_map_zoom_takes_12340s_ftol_for_the_zone() {
+    let s = vm();
+    for (zone, want) in [
+        ("1.9", (Some("Elwynn".into()), 2, 1)),
+        ("'0x1'", (Some("Elwynn".into()), 2, 1)),
+        ("2 ^ 32 + 1", (Some("Azeroth".into()), 2, 0)),
+        ("-2 ^ 32 + 2", (Some("Azeroth".into()), 2, 0)),
+        ("2 ^ 31 + 1", (Some("Azeroth".into()), 2, 0)),
+        ("0 / 0", (Some("Azeroth".into()), 2, 0)),
+    ] {
+        s.run(&format!("SetMapZoom(2, {zone})")).unwrap();
+        assert_eq!(map(&s), want, "SetMapZoom(2, {zone})");
+    }
+}
+
 /// `GetCurrentMapAreaID` answers the row id plus one, which `SetMapByID` takes less one, the
 /// round trip the stock window-size toggle makes; a continent row selects the continent and an
 /// instance row its own map.
