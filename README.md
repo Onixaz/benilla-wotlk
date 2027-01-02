@@ -4,7 +4,7 @@
 
 # Benilla-Wotlk
 
-Benilla-WotLK is an effort to preserve and recreate the original Wrath of the Lich King client experience using a modern, independently developed game engine.
+Benilla-WotLK is an effort to preserve and recreate the original Wrath of the Lich King client experience using [Bevy](https://bevy.org), a modern, independently developed game engine.
 
 Originally based on the [Benilla](https://github.com/samwhosung/benilla) project, which targets World of Warcraft 1.12.1, Benilla-WotLK has since evolved into a standalone project focused exclusively on version 3.3.5a (build 12340).
 
