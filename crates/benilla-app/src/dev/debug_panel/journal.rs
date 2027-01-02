@@ -8,8 +8,8 @@ use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts};
 
 use crate::dev::debug_panel::{overlay_text, OVERLAY_FILL, OVERLAY_TEXT_DIM};
+use crate::frames::action::Spells;
 use crate::units::creature_anim::{CastEvent, CastEventKind};
-use crate::windows::action::Spells;
 use benilla_session::net::{Guid, NetCommands, SelfGuid};
 
 use crate::ui_host::script::InspectMode;

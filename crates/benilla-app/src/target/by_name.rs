@@ -164,9 +164,9 @@ pub(crate) struct ByNameScan<'w, 's> {
     factions: Option<Res<'w, super::Factions>>,
     reputations: Res<'w, benilla_session::net::Reputations>,
     /// The group, for the reaction's party rung; none without the party plugin.
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
     /// The form table behind a unit's creature type, for `StartAttack`'s totem skip.
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     /// The possessed unit, the search record's unit while we possess one (`0x5201c8`).
     pub(super) viewer: crate::player::far_sight::Viewer<'w, 's>,
 }
@@ -625,7 +625,7 @@ pub(super) fn target_named(
     commit: &mut SelectCommit,
     name: &str,
     exact: bool,
-    sink: &mut dyn crate::windows::action::signals::SignalSink,
+    sink: &mut dyn crate::frames::action::signals::SignalSink,
 ) -> bool {
     let query = name.trim();
     if query.is_empty() {
@@ -673,7 +673,7 @@ pub(super) fn assist_named(
     commit: &mut SelectCommit,
     name: Option<&str>,
     how: &str,
-    sink: &mut dyn crate::windows::action::signals::SignalSink,
+    sink: &mut dyn crate::frames::action::signals::SignalSink,
 ) -> bool {
     let basis = match name {
         Some(name) => scan_params
@@ -700,9 +700,9 @@ pub(super) fn assist_named(
 /// to the name scan; the subject must be a held unit. A miss is the error key the binding shows.
 fn follow_subject(
     scan_params: &ByNameScan,
-    tokens: &crate::windows::unit::UnitTokens,
+    tokens: &crate::frames::unit::UnitTokens,
     selection: &Selection,
-    vm: crate::windows::unit::VmUnits<'_>,
+    vm: crate::frames::unit::VmUnits<'_>,
     name: &str,
     exact: bool,
 ) -> Result<u64, &'static str> {
@@ -750,9 +750,9 @@ pub(crate) enum FollowGate {
 pub(crate) fn follow_gate(
     In((name, exact)): In<(String, bool)>,
     scan_params: ByNameScan,
-    tokens: crate::windows::unit::UnitTokens,
+    tokens: crate::frames::unit::UnitTokens,
     // The focus and the names a token reads, which the VM owns.
-    vm: crate::windows::unit::UnitVm,
+    vm: crate::frames::unit::UnitVm,
     selection: Res<Selection>,
     index: Res<GuidIndex>,
     stores: Query<&ObjectStore>,
@@ -798,7 +798,7 @@ pub(crate) fn start_follow(
     me: Query<&ObjectStore, With<SelfPlayer>>,
     mut follow: ResMut<crate::player::FollowState>,
     mut stand: MessageWriter<crate::player::StandStateRequest>,
-    clock: crate::host::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
 ) {
     info!("follow: now following guid {guid:#x}");
     follow.start(guid, clock.now());
@@ -830,7 +830,7 @@ pub(crate) struct SelectCommit<'w, 's> {
     factions: Option<Res<'w, super::Factions>>,
     reputations: Res<'w, benilla_session::net::Reputations>,
     /// The group, for the reaction's party rung; none without the party plugin.
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
     /// `assistAttack`, the assist tail's second leg.
     assist_attack: Res<'w, super::AssistAttack>,
     /// The setter's head.
@@ -848,7 +848,7 @@ impl SelectCommit<'_, '_> {
         &mut self,
         basis: Entity,
         how: &str,
-        sink: &mut dyn crate::windows::action::signals::SignalSink,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) -> bool {
         let Some(guid) = self
             .stores
@@ -893,7 +893,7 @@ impl SelectCommit<'_, '_> {
     }
 
     /// Deselect, a no-op with nothing selected; see [`super::click::clear`].
-    pub(super) fn clear(&mut self, sink: &mut dyn crate::windows::action::signals::SignalSink) {
+    pub(super) fn clear(&mut self, sink: &mut dyn crate::frames::action::signals::SignalSink) {
         let engaged = self.engaged();
         super::click::deselect(self.selection.as_mut(), &mut self.seam, engaged, sink);
     }
@@ -902,7 +902,7 @@ impl SelectCommit<'_, '_> {
     pub(crate) fn select_unit(
         &mut self,
         guid: u64,
-        sink: &mut dyn crate::windows::action::signals::SignalSink,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) {
         let Some(&entity) = self.index.0.get(&guid) else {
             return;
@@ -918,7 +918,7 @@ impl SelectCommit<'_, '_> {
     pub(super) fn target_if_valid(
         &mut self,
         guid: u64,
-        sink: &mut dyn crate::windows::action::signals::SignalSink,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) -> bool {
         if let Some(&entity) = self.index.0.get(&guid) {
             self.commit(entity, guid, sink);
@@ -956,7 +956,7 @@ impl SelectCommit<'_, '_> {
         &mut self,
         entity: Entity,
         guid: u64,
-        sink: &mut dyn crate::windows::action::signals::SignalSink,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) {
         let me = self.me.single().ok();
         // The re-swing's gate is `StartAttack`'s on the new target: alive, then the attack check,
@@ -988,7 +988,7 @@ impl SelectCommit<'_, '_> {
     pub(super) fn commit_guid(
         &mut self,
         guid: u64,
-        sink: &mut dyn crate::windows::action::signals::SignalSink,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) -> bool {
         if let Some(&entity) = self.index.0.get(&guid) {
             self.commit(entity, guid, sink);
@@ -1045,13 +1045,13 @@ fn resolve_interact_unit_step(
         Option<&ObjectStore>,
         Option<&benilla_session::net::NetEntity>,
     )>,
-    tokens: crate::windows::unit::UnitTokens,
+    tokens: crate::frames::unit::UnitTokens,
     selection: Res<Selection>,
     mouseover: Option<Res<super::MouseoverGuid>>,
     index: Res<GuidIndex>,
     names: Res<NameCache>,
     go_templates: Option<Res<crate::game_world::go_templates::GameObjectTemplates>>,
-    group: Option<Res<crate::windows::party::GroupState>>,
+    group: Option<Res<crate::frames::party::GroupState>>,
 ) -> InteractResolve {
     use benilla_protocol::messages::ObjectType;
     use benilla_protocol::EntityKind;
@@ -1075,7 +1075,7 @@ fn resolve_interact_unit_step(
     // `0x5201e5`: a token naming a unit is the match, held or not (an unheld one finds no object at
     // `0x5277fa`). `"none"` reads guid all-ones, no object either. Any other token naming nobody
     // resolves to the sentinel (`0x60b00a`), which the match takes as a name (`0x5201f5`-`0x520203`).
-    match tokens.token_guid_or_unknown(&unit, &selection, crate::windows::unit::VmUnits::of(&vm)) {
+    match tokens.token_guid_or_unknown(&unit, &selection, crate::frames::unit::VmUnits::of(&vm)) {
         Ok(Some(guid)) => {
             return InteractResolve::Target(index.0.get(&guid).copied());
         }
@@ -1288,9 +1288,9 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<NameCache>();
         world.init_resource::<benilla_session::net::Reputations>();
-        world.init_resource::<crate::windows::party::GroupState>();
+        world.init_resource::<crate::frames::party::GroupState>();
         world
-            .resource_mut::<crate::windows::party::GroupState>()
+            .resource_mut::<crate::frames::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -1597,8 +1597,8 @@ mod tests {
             world.init_resource::<Selection>();
             world.init_resource::<crate::spell::QueuedMeleeSpell>();
             world.init_resource::<crate::spell::AutoRepeatActive>();
-            world.init_resource::<crate::windows::loot::LootState>();
-            world.init_resource::<crate::windows::loot::LootLatch>();
+            world.init_resource::<crate::frames::loot::LootState>();
+            world.init_resource::<crate::frames::loot::LootLatch>();
             world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
             world.init_resource::<super::super::AssistAttack>();
             world.init_resource::<GuidIndex>();

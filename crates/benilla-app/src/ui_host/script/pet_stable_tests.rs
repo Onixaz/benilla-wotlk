@@ -26,7 +26,7 @@ fn load_stable() -> UiScript {
     s
 }
 
-/// The pet as `windows::pet::unit` pushes it on the summon, nameless until the name query answers.
+/// The pet as `frames::pet::unit` pushes it on the summon, nameless until the name query answers.
 fn pet(name: Option<&str>) -> UnitState {
     UnitState {
         exists: true,

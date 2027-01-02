@@ -6,7 +6,7 @@
 
 use benilla_ui::script::{EditAction, EditUnit, QuadContent, ScriptValue, UiScript};
 
-use crate::host::local_state::test_env::{EnvGuard, ENV_LOCK};
+use crate::runtime::local_state::test_env::{EnvGuard, ENV_LOCK};
 
 /// Records each global's first definition in order: `__newindex` fires only for a new key, so a
 /// file that redefines a stock function is not logged, and one that loads stock code is.
@@ -105,7 +105,7 @@ pub(super) fn production_load_seeded(
     s.set_screen_resolutions(vec![mode], Some(mode));
     // A reply that hid nothing, so `GetNumAddOns` counts the registry.
     s.note_addon_info_reply(&[]);
-    s.register_cvars(crate::host::cvars::registered_pairs());
+    s.register_cvars(crate::runtime::cvars::registered_pairs());
     seed(&mut s);
     s.run(before).unwrap();
     // The layer passed in, not set through `WOW_STOCK_UI`: every test in this process reads it.
@@ -398,7 +398,7 @@ fn the_dev_commands_are_host_rows_in_a_dev_build_alone() {
 
     let (mut s, failures) = production_load("devcmds-player", false);
     assert!(failures.is_empty(), "load failures: {failures:#?}");
-    crate::windows::chat::commands::register_dev_commands(&s, false);
+    crate::frames::chat::commands::register_dev_commands(&s, false);
     for line in lines {
         assert_eq!(
             type_line(&s, line),
@@ -416,7 +416,7 @@ fn the_dev_commands_are_host_rows_in_a_dev_build_alone() {
 
     let (mut s, failures) = production_load("devcmds-dev", false);
     assert!(failures.is_empty(), "load failures: {failures:#?}");
-    crate::windows::chat::commands::register_dev_commands(&s, true);
+    crate::frames::chat::commands::register_dev_commands(&s, true);
     for line in lines {
         assert_eq!(type_line(&s, line), 0, "{line}");
         let queued = s.take_chat_input();

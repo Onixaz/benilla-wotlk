@@ -268,7 +268,7 @@ pub(super) fn zone_audio(
     world: benilla_world::world_point::WorldPoint,
     mut slots: ResMut<ZoneSoundSlots>,
     screen_effect: Res<crate::player::death::screen_effect::ActiveScreenEffect>,
-    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
+    movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
     ids: Option<Res<crate::game_world::area::ZoneIds>>,
 ) {
     let (Some(areas), Some(mut kits), Some(assets)) = (areas, kits, assets) else {
@@ -1010,11 +1010,14 @@ pub(super) fn on_screen_drop(
 }
 
 /// Every world entry sizes the intro cooldowns and zeroes them (`0x4c9330`, called at `0x4055ec`).
-fn reset_intro_cooldowns(mut slots: ResMut<ZoneSoundSlots>, kits: Option<Res<SoundKits>>) {
-    let len = kits.map_or(slots.intro_table_len, |k| {
-        k.catalog().max_id().saturating_add(1)
-    });
-    slots.reset_intro_cooldowns(len);
+pub(crate) fn reset_intro_cooldowns(world: &mut World) {
+    let rows = world
+        .get_resource::<SoundKits>()
+        .map(|k| k.catalog().max_id().saturating_add(1));
+    if let Some(mut slots) = world.get_resource_mut::<ZoneSoundSlots>() {
+        let len = rows.unwrap_or(slots.intro_table_len);
+        slots.reset_intro_cooldowns(len);
+    }
 }
 
 /// The ambience stop (`0x4c85f0`), reached from the ambience enable (`0x4d1584`) and the loading
@@ -1041,11 +1044,11 @@ fn stop_zone_ambience(zone: &mut ZoneAudio) {
 /// group muted (all sound off, the group off or a movie playing) stops its streams before the set
 /// returns (`0x4d15e2`, `0x4d1582`).
 pub(super) fn on_enable_cvar(
-    ev: On<crate::host::cvars::CvarChanged>,
+    ev: On<crate::runtime::cvars::CvarChanged>,
     zone: Option<NonSendMut<ZoneAudio>>,
     mut slots: Option<ResMut<ZoneSoundSlots>>,
     config: Res<SoundConfig>,
-    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
+    movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
     time: Res<Time>,
 ) {
     let music = ev.is("Sound_EnableMusic");
@@ -1470,7 +1473,7 @@ fn play_music(
     out: Option<NonSendMut<SoundOutput>>,
     assets: Option<Res<WorldAssets>>,
     config: Option<Res<SoundConfig>>,
-    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
+    movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
     mut slots: Option<ResMut<ZoneSoundSlots>>,
 ) {
     let (Some(mut zone), Some(mut out), Some(config)) = (zone, out, config) else {
@@ -1642,7 +1645,7 @@ fn music_context_of(world: &World) -> zone_slots::MusicContext {
             .get_resource::<Time>()
             .map_or(0.0, |t| t.elapsed_secs_f64()),
         world.get_resource::<SoundConfig>(),
-        world.get_resource::<crate::windows::movie::MoviePlaying>(),
+        world.get_resource::<crate::game_world::movie::MoviePlaying>(),
     )
 }
 
@@ -1766,7 +1769,7 @@ pub(super) fn stop_for_restart(world: &mut World) {
         .map_or(0.0, |t| t.elapsed_secs_f64());
     let cx = {
         let config = world.get_resource::<SoundConfig>();
-        let movie = world.get_resource::<crate::windows::movie::MoviePlaying>();
+        let movie = world.get_resource::<crate::game_world::movie::MoviePlaying>();
         zone_slots::music_context(now, config, movie)
     };
     if let Some(mut slots) = world.get_resource_mut::<ZoneSoundSlots>() {
@@ -1891,10 +1894,6 @@ pub(super) fn plugin(app: &mut App) {
             report_stream_voices
                 .after(super::glue::report_stream_voices)
                 .in_set(crate::game_loop::NetStep::Startup),
-        )
-        .add_systems(
-            OnEnter(benilla_session::char_select::ClientState::InWorld),
-            reset_intro_cooldowns,
         );
 }
 
@@ -3019,7 +3018,7 @@ mod tests {
                 ambience: [7, 8],
                 reverb: 9,
             };
-            world.insert_resource(crate::glue::loading_screen::LoadingScreen::test_covering());
+            world.insert_resource(crate::ui_host::loading_screen::LoadingScreen::test_covering());
         }
         app.world_mut()
             .run_system_cached(crate::sound::feed_world_hold)
@@ -3040,7 +3039,7 @@ mod tests {
         );
 
         app.world_mut()
-            .insert_resource(crate::glue::loading_screen::LoadingScreen::default());
+            .insert_resource(crate::ui_host::loading_screen::LoadingScreen::default());
         app.world_mut()
             .run_system_cached(crate::sound::feed_world_hold)
             .expect("runs");
@@ -3074,9 +3073,7 @@ mod tests {
             intro_table_len: 1,
             ..Default::default()
         });
-        app.world_mut()
-            .run_system_cached(super::reset_intro_cooldowns)
-            .expect("runs");
+        super::reset_intro_cooldowns(app.world_mut());
         let slots = app.world().resource::<ZoneSoundSlots>();
         assert_eq!(slots.intro_table_len, 6);
         assert!(slots.intro_next_valid.is_empty());
@@ -3118,7 +3115,7 @@ mod tests {
     }
 
     fn set(app: &mut bevy::prelude::App, name: &str, new: &str) {
-        app.world_mut().trigger(crate::host::cvars::CvarChanged {
+        app.world_mut().trigger(crate::runtime::cvars::CvarChanged {
             name: name.into(),
             old: String::new(),
             new: new.into(),
@@ -4628,7 +4625,7 @@ mod tests {
     /// (`0x4c93d1`, `0x4c93dc`). Timed on the mock device's own clock.
     #[test]
     fn the_loading_screen_keeps_the_streams_and_its_drop_stops_them() {
-        use crate::glue::loading_screen::LoadingScreen;
+        use crate::ui_host::loading_screen::LoadingScreen;
         let (mut device, mut app) = enable_rig();
         app.insert_resource(LoadingScreen::test_covering())
             .add_systems(bevy::prelude::PreUpdate, crate::sound::feed_world_hold);
@@ -4954,7 +4951,7 @@ mod tests {
     /// The drop stops what the screen covered, never a `PlayMusic` of the frame it drops in or later.
     #[test]
     fn a_play_after_the_loading_screens_drop_is_not_stopped() {
-        use crate::glue::loading_screen::LoadingScreen;
+        use crate::ui_host::loading_screen::LoadingScreen;
         let mut app = bevy::prelude::App::new();
         app.insert_resource(bevy::prelude::Time::<()>::default())
             .init_resource::<crate::sound::SoundConfig>()

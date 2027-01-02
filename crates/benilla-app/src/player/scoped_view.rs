@@ -12,7 +12,7 @@
 use bevy::camera::{PerspectiveProjection, Projection};
 use bevy::prelude::*;
 
-use crate::windows::action::Spells;
+use crate::frames::action::Spells;
 use benilla_session::net::SelfPlayer;
 use benilla_world::view::{WorldCamera, CAM_FOVY};
 

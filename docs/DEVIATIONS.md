@@ -53,7 +53,7 @@ addon calls (#399).
   friend, invite, conversation or block row, and with every count at 0 no such row exists.
 - **The console screen.** benilla has no drop-down console: a console line comes in through
   `/console` and its output is a system line in chat. Of the console's own fourteen commands
-  (`0x766240`-`0x766265`) only `repeat` is built (`crates/benilla-app/src/host/console.rs`); the
+  (`0x766240`-`0x766265`) only `repeat` is built (`crates/benilla-app/src/runtime/console.rs`); the
   thirteen that set the screen's look, size, font and history act on a screen benilla does not
   draw and are not registered.
 - **Knowledge base.** The help frame downloads its articles over HTTP from a Blizzard web
@@ -209,7 +209,7 @@ issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 | `SoundSamplePreferences` | 12340 loads it and never reads it |
 | `SoundWaterType` | 12340 loads it and never reads it |
 | `UISoundLookups` | 12340 loads it and never reads it |
-| `VideoHardware` | the graphics defaults by video card (`0x76ba30`). Its newest cards are from about 2006 and cannot run benilla, so every card that can takes the fallback row, 693, whose values the CVar table already holds (`crates/benilla-app/src/host/cvars/table.rs`). 12340 also keeps the last run's row in the Windows registry and asks "Hardware changed. Reload default settings?" when it differs (`0x76b620`); here it never would, so benilla keeps no such record and never asks |
+| `VideoHardware` | the graphics defaults by video card (`0x76ba30`). Its newest cards are from about 2006 and cannot run benilla, so every card that can takes the fallback row, 693, whose values the CVar table already holds (`crates/benilla-app/src/runtime/cvars/table.rs`). 12340 also keeps the last run's row in the Windows registry and asks "Hardware changed. Reload default settings?" when it differs (`0x76b620`); here it never would, so benilla keeps no such record and never asks |
 | `WorldChunkSounds` | the per-chunk zone sound override (`0x4cd870` builds it, `0x4c68e0` reads it on each location update) looks up a table that has no rows in 3.3.5a, so it never overrides anything |
 | `WorldSafeLocs` | read only by the admin `worldport` console command (`0x407210`), not planned (#1119); the graveyard branch of `GetMapLandmarkInfo` (`0x545a30`) never runs, since the landmark builder (`0x546310`) never sets its flag |
 
@@ -218,7 +218,7 @@ issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 On macOS benilla answers as the Mac build of 12340: `IsMacClient()` is 1, the `platform="mac"` rows
 of a binding file register, and the Mac build's own 23 verbs and 12 CVars exist
 (`crates/benilla-ui/src/script/mac_client.rs`, `REGISTERED_MAC` in
-`crates/benilla-app/src/host/cvars/table.rs`). What those verbs drive is left out, and the UI layer
+`crates/benilla-app/src/runtime/cvars/table.rs`). What those verbs drive is left out, and the UI layer
 (`crates/benilla-app/assets/ui/FrameXMLFixes.xml`) hides `GameMenuButtonMacOptions` and restores
 `GameMenuFrame`'s height and `GameMenuButtonUIOptions`'s anchor so the game menu is the same on
 every platform. The addresses in this table are the Mac build's.

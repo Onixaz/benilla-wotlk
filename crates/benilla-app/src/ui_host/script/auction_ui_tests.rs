@@ -56,11 +56,11 @@ fn tree() -> Vec<AuctionCategory> {
     let data = benilla_formats::wow_data().expect("install");
     let mut chain = benilla_formats::open_chain(&data).unwrap();
     let classes =
-        crate::windows::items::ItemClasses(benilla_formats::load_item_classes(&mut chain).unwrap());
-    let subclasses = crate::windows::items::ItemSubClasses(
+        crate::frames::items::ItemClasses(benilla_formats::load_item_classes(&mut chain).unwrap());
+    let subclasses = crate::frames::items::ItemSubClasses(
         benilla_formats::load_item_sub_classes(&mut chain).unwrap(),
     );
-    crate::windows::auction::categories(Some(&classes), Some(&subclasses))
+    crate::frames::auction::categories(Some(&classes), Some(&subclasses))
 }
 
 fn row(
@@ -139,7 +139,7 @@ fn query(s: &mut UiScript) -> Option<AuctionQuery> {
 }
 
 fn lock() -> std::sync::MutexGuard<'static, ()> {
-    crate::host::local_state::test_env::ENV_LOCK
+    crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

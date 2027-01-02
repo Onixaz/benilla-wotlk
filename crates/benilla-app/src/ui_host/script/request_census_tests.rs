@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::test_support::{rel_path, rust_files, src_dir};
+use crate::game_test_support::{rel_path, rust_files, src_dir};
 
 /// Accessors the engine drains that hold no verb's request: (accessor, the reader's file, the
 /// reader, why it is no queue between Lua and the engine). Sorted.
@@ -30,7 +30,7 @@ const NOT_REQUESTS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "run_glue_scan_tick",
-        "ui_host/script/glue_mgr.rs",
+        "glue/glue_mgr.rs",
         "drive_glue_mgr",
         "no request: the Scan.dll check's end, which 12340 polls from the glue idle's state-14 arm (0x4db994, finished at 0x4db9a8) once the verb started the scan's thread (0x4e5e5d)",
     ),
@@ -42,13 +42,13 @@ const NOT_REQUESTS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "take_calendar",
-        "ui_host/script/lifecycle.rs",
+        "frames/lifecycle.rs",
         "run_pending_reload",
         "no request: the calendar state carried across the reload into the next VM",
     ),
     (
         "take_currency_folds",
-        "ui_host/script/lifecycle.rs",
+        "frames/lifecycle.rs",
         "run_pending_reload",
         "no request: the currency list's folds carried across the reload into the next VM",
     ),
@@ -72,13 +72,13 @@ const NOT_REQUESTS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "take_macros_dirty",
-        "windows/macros/mod.rs",
+        "frames/macros/mod.rs",
         "save_to_account_data",
         "the macro cache's changed flag, read once at the UI shutdown's account data save (0x528f00)",
     ),
     (
         "take_player_login_armed",
-        "ui_host/script/lifecycle.rs",
+        "frames/lifecycle.rs",
         "fire_armed_player_login",
         "no request: the UI load's own one-shot PLAYER_LOGIN latch (0x528193), read when the load ends",
     ),
@@ -180,7 +180,7 @@ pub(crate) fn production_files(root: &Path) -> Vec<(PathBuf, String)> {
         })
         .map(|f| {
             let text = std::fs::read_to_string(&f).expect("readable source");
-            let text = crate::test_support::production(&text);
+            let text = crate::game_test_support::production(&text);
             (f, text)
         })
         .collect()
@@ -553,7 +553,7 @@ fn no_borrow_end_hands_on_a_new_field() {
 const MESSAGE_REQUESTS: &[(&str, &str, u32)] = &[
     ("GlueLogin", "glue/login/mod.rs", 1752),
     ("SheathRequest", "units/creature_anim/sheath.rs", 2437),
-    ("StandStateRequest", "player.rs", 1712),
+    ("StandStateRequest", "player/mod.rs", 1712),
 ];
 
 /// The messages that carry none, under the reason each group has: (why, the messages). Each group

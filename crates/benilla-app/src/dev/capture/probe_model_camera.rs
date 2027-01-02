@@ -160,7 +160,8 @@ fn read_leg(
 
 fn shoot(commands: &mut Commands, name: &str) {
     // Written under `local_state`, never into the install.
-    let Some(path) = crate::host::local_state::home().map(|d| d.join(format!("{name}.png"))) else {
+    let Some(path) = crate::runtime::local_state::home().map(|d| d.join(format!("{name}.png")))
+    else {
         warn!("PROBE_MODEL_CAMERA: no local-state folder — skipping the {name} shot");
         return;
     };

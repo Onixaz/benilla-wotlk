@@ -230,7 +230,7 @@ pub(super) fn spawn_chain_beams(
     (mut go_targets, packets): (MessageReader<SpellGoTargets>, Query<(Entity, &ChainHops)>),
     mut area_kits: MessageWriter<DelayedAreaKit>,
     visuals: Option<Res<SpellVisuals>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     asset_server: Res<AssetServer>,
     index: Res<GuidIndex>,
     stores: Query<(&benilla_session::net::ObjectStore, Option<&Guid>)>,

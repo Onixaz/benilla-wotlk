@@ -230,11 +230,11 @@ impl Default for SoundConfig {
 /// The one-frame lag behind the raise is what keeps the enter-world click audible.
 fn feed_world_hold(
     mut config: ResMut<SoundConfig>,
-    screen: Res<crate::glue::loading_screen::LoadingScreen>,
+    screen: Res<crate::ui_host::loading_screen::LoadingScreen>,
     zone: Option<NonSendMut<crate::sound::zone::ZoneAudio>>,
     slots: Option<ResMut<crate::sound::zone_slots::ZoneSoundSlots>>,
     time: Res<Time>,
-    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
+    movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
 ) {
     let hold = screen.covering();
     if config.world_hold != hold {
@@ -462,7 +462,7 @@ pub(crate) struct SoundPlugin;
 
 /// The sound CVars' change callback: volumes clamp to `[0, 1]`, enables are `!= 0` as the reference
 /// parses them (`setne al`).
-pub(crate) fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut sound: ResMut<SoundConfig>) {
+pub(crate) fn on_cvar(ev: On<crate::runtime::cvars::CvarChanged>, mut sound: ResMut<SoundConfig>) {
     let v = ev.num();
     match ev.key().as_str() {
         "sound_mastervolume" => sound.master = v.clamp(0.0, 1.0),
@@ -501,7 +501,7 @@ impl Plugin for SoundPlugin {
         let (drivers, settings) = engine::boot_settings();
         let mixer = if let Some(why) = silent {
             info!("{why} — audio disabled");
-            crate::host::client_logs::log_sound_init(&format!("Audio disabled ({why})"));
+            crate::runtime::client_logs::log_sound_init(&format!("Audio disabled ({why})"));
             None
         } else {
             match Mixer::new(probe_dir.as_deref(), drivers.device(settings.driver)) {
@@ -509,7 +509,7 @@ impl Plugin for SoundPlugin {
                     let rate = m
                         .sample_rate()
                         .map_or_else(|| "unknown".to_owned(), |r| format!("{r} Hz"));
-                    crate::host::client_logs::log_sound_init(&format!(
+                    crate::runtime::client_logs::log_sound_init(&format!(
                         "Output initialized (driver={}, rate={rate})",
                         drivers
                             .name(settings.driver)
@@ -519,7 +519,9 @@ impl Plugin for SoundPlugin {
                 }
                 Err(e) => {
                     warn!("no audio device — running silent: {e:#}");
-                    crate::host::client_logs::log_sound_init(&format!("Output init failed: {e:#}"));
+                    crate::runtime::client_logs::log_sound_init(&format!(
+                        "Output init failed: {e:#}"
+                    ));
                     None
                 }
             }
@@ -554,7 +556,7 @@ impl Plugin for SoundPlugin {
             Startup,
             (
                 load_materials.after(benilla_assets::AssetSet::Open),
-                engine::write_back_driver.after(crate::host::cvars::CvarLoad),
+                engine::write_back_driver.after(crate::runtime::cvars::CvarLoad),
                 // `ChrRaces` arrives with the entity tables.
                 load_voice_filters.after(crate::units::entities::setup_entities),
             ),
@@ -669,7 +671,7 @@ pub(crate) fn dev_systems(app: &mut App) {
 /// The dev chord + `M` flips [`SoundConfig::muted`]; the chord never collides with a game
 /// binding.
 fn toggle_mute(keys: Res<ButtonInput<KeyCode>>, mut config: ResMut<SoundConfig>) {
-    if crate::run_mode::dev_chord(&keys, KeyCode::KeyM) {
+    if crate::runtime::run_mode::dev_chord(&keys, KeyCode::KeyM) {
         config.muted = !config.muted;
         info!("sound {}", if config.muted { "muted" } else { "unmuted" });
     }
