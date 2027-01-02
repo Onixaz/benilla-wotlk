@@ -96,6 +96,9 @@ pub struct EnchantView {
     pub remaining_ms: Option<u64>,
     /// The spell an enchant's use effect (7) casts, 0 for none (`0x707c60`).
     pub use_spell: u32,
+    /// The row's first effect is a use spell: the tooltip prints its "Use:" line in place of the
+    /// name (`0x629776`).
+    pub use_line: bool,
     /// The sockets a prismatic enchant (slot 6) adds, its effect 8's points (`0x708140`).
     pub prismatic_sockets: u32,
     /// A gem enchant's activation condition, a meta gem's.

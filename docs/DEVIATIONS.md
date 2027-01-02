@@ -1041,3 +1041,11 @@ means and records the difference here.
   an enemy in melee (`0x72b660`), have no walk to stop at their end (`0x72738b`). So a cast that
   tracks its target, started during a walk or a follow, leaves the character running on past it.
 - **benilla:** lets go of forward as the turn takes over, so the character stops.
+
+### Edit box: a negative letter cap
+
+- **12340:** `SetMaxLetters` stores a negative number as it is (`0x976640`), and only 0 means no cap
+  (`0x965b1a`). The trim compares the letter count with the cap signed (`0x965b4e`), so even an empty
+  text is too long, and deletes from the end until it is not (`0x965ba3`-`0x965c0b`). An empty text
+  still has 0 letters, so the loop never ends and the client hangs.
+- **benilla:** keeps the number for `GetMaxLetters` and trims nothing, as with no cap.
