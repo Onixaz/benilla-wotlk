@@ -515,11 +515,9 @@ impl SpellDisplay {
         self.attributes_ex2 & ATTR_EX2_AUTO_REPEAT != 0 || self.attributes & ATTR_RANGED != 0
     }
 
-    /// `Attributes & 0x200`: the cast aims itself at the equipped main hand, so a weapon imbue
-    /// binds on the press with no item cursor (`CastSpell 0x80ccd0`, the cast begin `0x80c790`, for
-    /// a player caster). Only the shaman weapon imbues carry it.
-    pub fn targets_main_hand_item(&self) -> bool {
-        self.attributes & ATTR_TARGET_MAIN_HAND_ITEM != 0
+    /// `Attributes & 0x200`: the cast picks a worn weapon hand itself, so an imbue binds on the press with no item cursor (`0x80c95a`, the cast begin).
+    pub fn targets_equipped_item(&self) -> bool {
+        self.attributes & ATTR_TARGETS_EQUIPPED_ITEM != 0
     }
 
     /// `AttributesEx2 & 0x20` alone: the cast send sets the client's auto-repeat state from it,
