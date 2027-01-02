@@ -292,6 +292,11 @@ fn first_use_block(
     template?.spells.iter().find(|s| s.trigger == 0)
 }
 
+/// The template's first on-use block's charges (`0x706bf0`), 0 with none.
+pub(crate) fn template_use_charges(template: &ItemInfo) -> i32 {
+    first_use_block(Some(template)).map_or(0, |b| b.charges)
+}
+
 /// An item object's base charges (`0x706f40`): its use enchant's row `Charges`, else the
 /// template's first on-use block's charges, 0 with neither.
 pub(crate) fn object_base_charges(
