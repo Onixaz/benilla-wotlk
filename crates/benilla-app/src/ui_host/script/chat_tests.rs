@@ -396,7 +396,7 @@ fn chat_click_dismisses_a_stuck_spell_but_not_an_item() {
 
 // ── ChatTypeInfo: the addon-facing color table ────────────────────────────────────────────────
 
-/// `ChatTypeInfo` and [`crate::windows::chat::default_color`] both carry the reference's registry
+/// `ChatTypeInfo` and [`crate::frames::chat::default_color`] both carry the reference's registry
 /// (`0x9fa558`): every kind agrees to the byte, and `id` is its registry slot
 /// (`GetChatTypeIndex`, `ChatFrame.lua:2273`).
 #[test]
@@ -1153,7 +1153,7 @@ fn a_quick_exit_and_reentry_keeps_the_plates_hover_fade() {
 #[test]
 fn the_stock_afk_and_dnd_commands_reach_the_wire() {
     benilla_formats::wow_data_or_skip!();
-    use crate::windows::chat::edit::SendType;
+    use crate::frames::chat::edit::SendType;
     use benilla_session::net::ChatKind;
 
     let typed = |line: &str| -> (String, String) {

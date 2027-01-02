@@ -48,6 +48,16 @@ pub(crate) fn now(lua: &Lua) -> f64 {
     t
 }
 
+/// A cooldown triple `(start_ms, duration_ms, enabled)` on the `GetTime` clock as the verbs
+/// answer it, in seconds: the one conversion every cooldown reader shares.
+pub(crate) fn ms_triple((start_ms, duration_ms, enabled): (i64, u32, bool)) -> (f64, f64, bool) {
+    (
+        start_ms as f64 / 1000.0,
+        f64::from(duration_ms) / 1000.0,
+        enabled,
+    )
+}
+
 /// Register `GetTime` and `GetGameTime`.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();

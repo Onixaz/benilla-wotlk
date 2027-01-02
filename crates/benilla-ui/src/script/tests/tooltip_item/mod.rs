@@ -222,7 +222,12 @@ fn axe() -> ItemTemplateView {
         max_durability: 90,
         required_level: 37,
         allowable_class: (1 << 0) | (1 << 3), // Warrior, Rogue
-        spell_triggers: vec![(2, 9633, "Ravager".into())],
+        spell_lines: vec![ItemSpellLine {
+            trigger: 2,
+            spell: 9633,
+            text: "Ravager".into(),
+            ..Default::default()
+        }],
         description: "A wicked axe of the Scarlet Crusade.".into(),
         sell_price: 15230,
         ..Default::default()
@@ -277,9 +282,11 @@ mod bindings;
 mod cooldown;
 mod law;
 mod mechanics;
+mod palette_harness;
 mod quality;
 mod restrictions;
 mod retrieving;
 mod scaling;
 mod set;
 mod sockets;
+mod spell_lines;

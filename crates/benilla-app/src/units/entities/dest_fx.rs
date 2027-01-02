@@ -316,7 +316,7 @@ pub(super) struct AwaitingTransit;
 /// Note each GO of a travelling spell by the time it lands, and drop those landed (`0x804c10`).
 pub(super) fn record_spells_in_transit(
     mut gos: MessageReader<SpellGoTargets>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     units: Query<&GlobalTransform>,
     stores: Query<&benilla_session::net::ObjectStore>,
     time: Res<Time>,
@@ -442,11 +442,11 @@ pub(super) fn arm_ground_effects(
     waiting: Query<AreaObject, With<AwaitingTransit>>,
     transit: Res<SpellsInTransit>,
     visuals: Option<Res<SpellVisuals>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     fx: Option<ResMut<SpellFx>>,
     asset_server: Res<AssetServer>,
     mut sounds: MessageWriter<SpellKitSound>,
-    spell_effect_level: Option<Res<crate::host::video::SpellEffectLevel>>,
+    spell_effect_level: Option<Res<crate::runtime::video::SpellEffectLevel>>,
     mut links: ResMut<MapLinks>,
 ) {
     let (Some(visuals), Some(spells), Some(mut fx)) = (visuals, spells, fx) else {
@@ -757,7 +757,7 @@ type PointModel = (
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct PointFx<'w, 's> {
     commands: Commands<'w, 's>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     time: Res<'w, Time>,
     anim_clock: Option<Res<'w, benilla_world::rig_anim::AnimClock>>,
     instances: Query<'w, 's, PointModel>,
@@ -1017,9 +1017,9 @@ mod tests {
             visual: VISUAL,
             ..Default::default()
         };
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays([(SPELL, display)].into()),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let net = NetEntity {
             kind: EntityKind::DynamicObject,
@@ -1053,7 +1053,7 @@ mod tests {
             .init_resource::<SpellsInTransit>()
             .add_message::<SpellGoTargets>()
             .add_systems(Update, record_spells_in_transit);
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(std::collections::HashMap::from(
                 [(
                     SPELL,
@@ -1063,7 +1063,7 @@ mod tests {
                     },
                 )],
             )),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let mut caster = |mask: u32| {
             app.world_mut()
@@ -1193,9 +1193,9 @@ mod tests {
                 };
                 (id, spell)
             });
-            app.insert_resource(crate::windows::action::Spells {
+            app.insert_resource(crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(spells.into()),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             });
             let mut dm = crate::units::entities::empty_shell();
             dm.parts = Some(Vec::new());
@@ -2442,9 +2442,9 @@ mod tests {
             visual: 1,
             ..Default::default()
         };
-        app.insert_resource(crate::windows::action::Spells {
+        app.insert_resource(crate::frames::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays([(10, display)].into()),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let mut fields = vec![
             (FIELD_DYNAMICOBJECT_SPELLID, 10),

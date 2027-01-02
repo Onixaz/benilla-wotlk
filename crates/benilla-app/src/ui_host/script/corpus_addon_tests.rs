@@ -1,7 +1,7 @@
 //! TellMeWhen, DragonUI, Bartender4 and QuestHelper from the 3.3.5a addon corpus, each driven as a
 //! player drives it. Bartender4 and QuestHelper embed every library they use and run in the addon
-//! harness's VM, one addon and its dependencies ([`crate::addon_harness::probe`],
-//! [`crate::addon_harness::survey`]). DragonUI and TellMeWhen run through the client's own walk
+//! harness's VM, one addon and its dependencies ([`crate::dev::addon_harness::probe`],
+//! [`crate::dev::addon_harness::survey`]). DragonUI and TellMeWhen run through the client's own walk
 //! ([`super::corpus_seat`]): DragonUI's minimap module needs the stock `Blizzard_TimeManager`
 //! loaded off the chain, and TellMeWhen ships no `CallbackHandler-1.0` of its own, so it runs beside
 //! Bagnon in one Lua state, as on a client with any other Ace3 addon installed.
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use benilla_formats::addon_corpus_or_skip as corpus_or_skip;
 use benilla_ui::script::{QuadContent, UiScript};
 
-use crate::addon_harness::probe::{probe, ProbeOutcome, Step};
-use crate::addon_harness::{survey, AddonReport, Drew, Used};
+use crate::dev::addon_harness::probe::{probe, ProbeOutcome, Step};
+use crate::dev::addon_harness::{survey, AddonReport, Drew, Used};
 
 use super::corpus_seat::{centre_of, seat};
 

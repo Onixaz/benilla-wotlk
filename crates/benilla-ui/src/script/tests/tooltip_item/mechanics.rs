@@ -182,7 +182,7 @@ fn wrap_lines_measure_wrapped_in_one_pass_and_survive_the_reenter_loop() {
         ItemTemplateView {
             name: "Storybook".into(),
             quality: 1,
-            charges: 1,
+            max_count: 1,
             description:
                 "An exceedingly long tale of adventure and woe that would never fit on one line."
                     .into(),
@@ -221,7 +221,7 @@ fn wrap_lines_measure_wrapped_in_one_pass_and_survive_the_reenter_loop() {
         s.resolve();
     };
     answer(&mut s);
-    // name 14 + gap 2 + the charges line 14 + gap 2 + description 36 + 2·pad 20 = 88.
+    // name 14 + gap 2 + the unique line 14 + gap 2 + description 36 + 2·pad 20 = 88.
     s.run(
         r#"
         assert(TT:GetWidth() == 270, "wrap column + padding, got " .. TT:GetWidth())

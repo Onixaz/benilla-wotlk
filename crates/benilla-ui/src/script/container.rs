@@ -96,6 +96,9 @@ pub struct EnchantView {
     pub remaining_ms: Option<u64>,
     /// The spell an enchant's use effect (7) casts, 0 for none (`0x707c60`).
     pub use_spell: u32,
+    /// The row's first effect is a use spell: the tooltip prints its "Use:" line in place of the
+    /// name (`0x629776`).
+    pub use_line: bool,
     /// The sockets a prismatic enchant (slot 6) adds, its effect 8's points (`0x708140`).
     pub prismatic_sockets: u32,
     /// A gem enchant's activation condition, a meta gem's.
@@ -256,15 +259,6 @@ pub(crate) fn index_slot(model: &super::Model, bag: i64, slot: u32) -> Option<Co
     }
 }
 
-/// A cooldown triple from ms to seconds on the `GetTime` clock.
-fn ms_triple((start_ms, duration_ms, enabled): (i64, u32, bool)) -> (f64, f64, bool) {
-    (
-        start_ms as f64 / 1000.0,
-        f64::from(duration_ms) / 1000.0,
-        enabled,
-    )
-}
-
 /// A history read's `start, duration, enable` at `GetTime` `now` (`0x8090c0`): what runs, or
 /// `0, 0, 1` with nothing running. An expired triple reads cold, so a re-feed cannot replay the
 /// finish flash.
@@ -286,13 +280,7 @@ pub(crate) fn index_cooldown(
 ) -> Option<(f64, f64, bool)> {
     let (anchor, ui_now) = (model.clock_wall.get(), model.now);
     match super::read_live(|l| l.indexed_container_slot(bag, slot, anchor, ui_now)).flatten() {
-        Some(live) => live?.cooldown.map(|(start_ms, duration_ms, enabled)| {
-            (
-                start_ms as f64 / 1000.0,
-                f64::from(duration_ms) / 1000.0,
-                enabled,
-            )
-        }),
+        Some(live) => live?.cooldown.map(super::clock::ms_triple),
         None => live_cooldown(model, bag, slot),
     }
 }
@@ -308,13 +296,7 @@ pub(crate) fn live_bags(model: &super::Model) -> Vec<(i64, ContainerState)> {
 pub(crate) fn live_cooldown(model: &super::Model, bag: i64, slot: u32) -> Option<(f64, f64, bool)> {
     let (anchor, ui_now) = (model.clock_wall.get(), model.now);
     match super::read_live(|l| l.container_slot(bag, slot, anchor, ui_now)).flatten() {
-        Some(live) => live?.cooldown.map(|(start_ms, duration_ms, enabled)| {
-            (
-                start_ms as f64 / 1000.0,
-                f64::from(duration_ms) / 1000.0,
-                enabled,
-            )
-        }),
+        Some(live) => live?.cooldown.map(super::clock::ms_triple),
         None => model.container_cooldowns.get(&(bag, slot)).copied(),
     }
 }
@@ -335,15 +317,12 @@ impl super::UiScript {
         match state {
             Some(s) => {
                 for (&slot, cs) in &s.slots {
-                    let Some((start_ms, duration_ms, enabled)) = cs.cooldown else {
+                    let Some(cooldown) = cs.cooldown else {
                         continue;
                     };
-                    let abs = (
-                        start_ms as f64 / 1000.0,
-                        f64::from(duration_ms) / 1000.0,
-                        enabled,
-                    );
-                    model.container_cooldowns.insert((bag, slot), abs);
+                    model
+                        .container_cooldowns
+                        .insert((bag, slot), super::clock::ms_triple(cooldown));
                 }
                 model.containers.insert(bag, s);
             }
@@ -944,7 +923,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(match live {
                 Some(super::InventoryItemCooldown::Off) => off,
                 Some(super::InventoryItemCooldown::History(c)) => {
-                    history_answer(c.map(ms_triple), now)
+                    history_answer(c.map(super::clock::ms_triple), now)
                 }
                 // The stand-in: no charges are held, so only an empty slot reads off.
                 None => match index_slot(&model, bag, slot) {

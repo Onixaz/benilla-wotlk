@@ -27,7 +27,7 @@ pub(crate) fn form_moved(world: &mut World, old: u8, new: u8) {
 #[allow(clippy::too_many_arguments)] // the kit player's state and the form rows
 fn play_left(
     In((old, new)): In<(u8, u8)>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     self_q: Query<&Transform, With<SelfPlayer>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,

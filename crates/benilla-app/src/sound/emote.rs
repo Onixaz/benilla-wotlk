@@ -1,7 +1,7 @@
 //! Emote sounds: `SMSG_TEXT_EMOTE` plays the performer's race/sex voice kit (`EmotesTextSound`)
 //! for the active player and the party only. Our own `/wave` goes out as `CMSG_TEXT_EMOTE` with the
 //! voice file it picked and plays through the server echo, which every hearer reads the same file
-//! from. The catalog also serves `crate::windows::chat` and `crate::units::creature_anim`.
+//! from. The catalog also serves `crate::frames::chat` and `crate::units::creature_anim`.
 
 use bevy::prelude::*;
 
@@ -245,7 +245,7 @@ fn emote_sounds(
     mut msgs: MessageReader<TextEmoteSound>,
     units: Query<(&ObjectStore, &Transform)>,
     owners: VoiceOwners,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     emotes: Option<Res<EmoteSounds>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -516,9 +516,9 @@ mod tests {
                 let cheer = sounds.text_id("CHEER").expect("/cheer");
                 (cheer, sounds.0.voice(cheer, 1, 0).expect("a voiced emote"))
             };
-            let sent = crate::windows::chat::insert_add_resources(&mut world);
+            let sent = crate::frames::chat::insert_add_resources(&mut world);
             let sentences: &[(usize, &str)] = if sentence { &[(4, "%s cheers.")] } else { &[] };
-            world.insert_resource(crate::windows::chat::feed::EmoteTexts(
+            world.insert_resource(crate::frames::chat::feed::EmoteTexts(
                 benilla_formats::EmoteTextCatalog::from_rows(cheer, sentences),
             ));
             let script = benilla_ui::script::UiScript::new().unwrap();
@@ -535,7 +535,7 @@ mod tests {
             world.insert_non_send_resource(script);
             world.init_resource::<Messages<benilla_session::net::EmoteMessage>>();
             world.init_resource::<crate::units::creature_anim::PlaySeq>();
-            world.init_resource::<crate::windows::social::SocialState>();
+            world.init_resource::<crate::frames::social::SocialState>();
             let me = world.spawn(ObjectStore::default()).id();
             let ann = world
                 .spawn((
@@ -590,7 +590,7 @@ mod tests {
             self.world
                 .resource_mut::<crate::units::names::NameCache>()
                 .insert_player(ANN, "Ann".into(), None);
-            crate::windows::chat::feed::land_cached(&mut self.world);
+            crate::frames::chat::feed::land_cached(&mut self.world);
         }
 
         /// Run the voice system's frame: whether it opened the voice since the last.
@@ -640,12 +640,12 @@ mod tests {
             let mut scene = Heard::new(&data, true, named);
             scene
                 .world
-                .resource_mut::<crate::windows::chat::ChatLog>()
+                .resource_mut::<crate::frames::chat::ChatLog>()
                 .leave_world();
             scene.packet();
             assert!(!scene.heard(), "named {named}: outside");
             scene.name_lands();
-            crate::windows::chat::feed::enter_world(&mut scene.world);
+            crate::frames::chat::feed::enter_world(&mut scene.world);
             assert!(!scene.heard(), "named {named}: after the entry");
             assert_eq!(scene.lines(), 0, "named {named}");
         }
@@ -669,7 +669,7 @@ mod tests {
             let mut scene = Heard::new(&data, true, named);
             scene
                 .world
-                .resource_mut::<crate::windows::social::SocialState>()
+                .resource_mut::<crate::frames::social::SocialState>()
                 .set_ignores_for_test(vec![ANN]);
             scene.packet();
             assert!(!scene.heard());
@@ -689,7 +689,7 @@ mod tests {
         scene.packet();
         scene
             .world
-            .resource_mut::<crate::windows::social::SocialState>()
+            .resource_mut::<crate::frames::social::SocialState>()
             .set_ignores_for_test(vec![ANN]);
         scene.name_lands();
         assert_eq!(scene.lines(), 1);

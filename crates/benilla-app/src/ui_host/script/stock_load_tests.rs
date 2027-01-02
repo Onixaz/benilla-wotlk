@@ -1,7 +1,7 @@
 //! The whole stock interface loads off the player's chain with no raise: every `OnLoad` and
 //! load-time handler of `FrameXML.toc` runs to its end, so no frame is left half set up.
 
-use crate::host::local_state::test_env::ENV_LOCK;
+use crate::runtime::local_state::test_env::ENV_LOCK;
 
 /// The raises whose frame waits on a port of its own, each by the file that raises and its issue:
 /// at load, and from the frame's handlers after it (`test_ui::errors_but_unported`).

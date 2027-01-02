@@ -20,10 +20,10 @@ use bevy::prelude::*;
 use benilla_protocol::EntityKind;
 use benilla_ui::script::UiScript;
 
+use crate::frames::binder::BinderState;
+use crate::frames::gossip::GossipState;
 use crate::game_world::area::AreaTableRes;
 use crate::player::Player;
-use crate::windows::binder::BinderState;
-use crate::windows::gossip::GossipState;
 use benilla_session::net::{ChatKind, ClientCommand, HomeBind, NetCommands};
 
 /// Innkeeper Keldamyr's spawn (vmangos `creature` guid 46343), the `.go xyz` target.
@@ -36,7 +36,7 @@ const INNKEEPER_ENTRY: u32 = 6736;
 const NPC_FLAG_INNKEEPER: u32 = crate::target::cursor_mode::npc_flags::INNKEEPER;
 /// The wire `GOSSIP_ICON` byte every `GOSSIP_OPTION_INNKEEPER` row sends.
 const ICON_INNKEEPER: u8 = 5;
-/// The type string [`crate::windows::gossip`]'s table must produce for [`ICON_INNKEEPER`].
+/// The type string [`crate::frames::gossip`]'s table must produce for [`ICON_INNKEEPER`].
 const ICON_TYPE_BINDER: &str = "binder";
 /// The chat bubble, what an unmapped icon byte falls back to.
 const ICON_TYPE_REGRESSION: &str = "gossip";
@@ -55,7 +55,7 @@ const BIND_TIMEOUT_SECS: f64 = 20.0;
 const LINE_TIMEOUT_SECS: f64 = 20.0;
 
 /// `ERR_DEATHBIND_SUCCESS_S` (`GlobalStrings.lua:1544`), written out so step 7 asserts against
-/// the reference string, not `windows::binder`'s.
+/// the reference string, not `frames::binder`'s.
 fn bound_line(area_name: &str) -> String {
     "%s is now your home.".replace("%s", area_name)
 }

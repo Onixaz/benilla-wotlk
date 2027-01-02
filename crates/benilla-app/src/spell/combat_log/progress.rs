@@ -1,14 +1,14 @@
 //! The progression lines the combat-log module also handles: the XP number and line, the
 //! exploration toast and jingle, and the level-up block.
 
-use crate::windows::chat::ChatSink as _;
+use crate::frames::chat::ChatSink as _;
 use bevy::prelude::*;
 
 use benilla_protocol::messages::{ExplorationXp, LevelUpInfo, XpGain};
 
+use crate::frames::chat::{XpLine, REST_STATE_KEYS};
+use crate::frames::unit::RestStates;
 use crate::units::combat_text::CombatTextSpawn;
-use crate::windows::chat::{XpLine, REST_STATE_KEYS};
-use crate::windows::unit::RestStates;
 use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid};
 
 /// `SMSG_LOG_XPGAIN` (`0x7191a0`): `"XP: %d"` over self, category 4, the one emitter that skips
@@ -145,8 +145,8 @@ fn exploration_line_xp(xp: u32, player_flags: Option<u32>) -> u32 {
 
 /// `SMSG_LEVELUP_INFO`'s level-gated tutorials, ahead of its event.
 pub(super) fn level_tutorials(level: u32, ui: &mut crate::ui_host::script::live::UiEvents) {
-    for id in crate::windows::tutorial::level_triggers(level) {
-        crate::windows::tutorial::queue_trigger(ui, id);
+    for id in crate::frames::tutorial::level_triggers(level) {
+        crate::frames::tutorial::queue_trigger(ui, id);
     }
 }
 

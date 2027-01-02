@@ -21,7 +21,7 @@ fn log_path() -> Option<String> {
     match std::env::var("WOW_HOVER_LOG") {
         Err(_) => None,
         Ok(v) if v.is_empty() || v == "0" => None,
-        Ok(v) if v == "1" => match crate::host::local_state::diagnostics_dir() {
+        Ok(v) if v == "1" => match crate::runtime::local_state::diagnostics_dir() {
             Some(dir) => Some(dir.join("hover-log.csv").to_string_lossy().into_owned()),
             None => {
                 warn!(
@@ -149,7 +149,7 @@ fn write_row(
     mut rec: ResMut<Recorder>,
 ) {
     let frame_ms = time.delta_secs() * 1000.0;
-    let cpu_now = crate::host::perf::process_cpu_secs();
+    let cpu_now = crate::runtime::perf::process_cpu_secs();
     let cpu_ms = match (rec.prev_cpu, cpu_now) {
         (Some(prev), Some(now)) => ((now - prev) * 1000.0) as f32,
         _ => 0.0,
@@ -246,7 +246,7 @@ fn summarize(label: &str, rows: &[&Row]) -> String {
     // Over 1.5 budgets, not the raw budget: vsynced wall time jitters around the interval.
     let dropped = rows
         .iter()
-        .filter(|r| r.frame_ms > crate::host::perf::FRAME_BUDGET_MS * 1.5)
+        .filter(|r| r.frame_ms > crate::runtime::perf::FRAME_BUDGET_MS * 1.5)
         .count();
     format!(
         "  {label:<34} n={:<6} wall p50={:>6.2} p99={:>6.2} max={:>7.2}  cpu p50={:>6.2} \
