@@ -47,6 +47,7 @@ fn template() -> SessionEvent {
         type_id: 29,
         display_id: 0,
         name: "Banner".into(),
+        cursor_name: String::new(),
         open_text: String::new(),
         close_text: String::new(),
         data: data(40, STATE as i32),

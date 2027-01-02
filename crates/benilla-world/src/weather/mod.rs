@@ -1,11 +1,13 @@
-//! Weather's visual state, driven by `SMSG_WEATHER`: the two channels of the reference's ramp, each
-//! a clamped lerp over `(|Δ|·scale + 0.001)·10` seconds.
+//! Weather's visual state, driven by `SMSG_WEATHER`: the channels of the reference's ramp, each a
+//! clamped lerp. Two run over `(|Δ|·span + 0.001)·10` seconds:
 //!
-//! - Channel A, the effect intensity (scale 1), swings fully in about 10 s. The effect density is
+//! - Channel A, the effect intensity (span 1), swings fully in about 10 s. The effect density is
 //!   `max((A − 0.25)·4/3, 0)`, so nothing falls below 0.25.
-//! - Channel B, the sky density (scale 4), has its endpoints clamped to [0, 0.25] by the weather
+//! - Channel B, the sky density (span 4), has its endpoints clamped to [0, 0.25] by the weather
 //!   setter, so it also swings in about 10 s. Lighting turns it into the storm blend: the overcast
-//!   leads the rain up and starts clearing at once on the way down.
+//!   leads the rain up and starts clearing at once on the way down. What it reads is channel B
+//!   times the scale below.
+//! - The scale, the `Weather.dbc` row's, ramps over `(|Δ|·4 + 0.001)·5` seconds.
 //!
 //! The wire's last byte is 0 for smooth, nonzero for instant: the net handler inverts it for the
 //! weather setter, whose flag is 1 for smooth; vmangos always sends 0. The channels run on real
@@ -49,6 +51,8 @@ struct Channel {
     /// Ramp epoch, seconds (real time).
     start: f64,
     span_scale: f32,
+    /// Seconds per unit of scaled change.
+    unit_secs: f32,
 }
 
 impl Channel {
@@ -58,12 +62,23 @@ impl Channel {
             to: 0.0,
             start: 0.0,
             span_scale,
+            unit_secs: 10.0,
+        }
+    }
+
+    /// The row scale's channel, at rest at 1 (`0x78d130`), on half the base time (`0x7849d1`).
+    fn scale() -> Self {
+        Self {
+            from: 1.0,
+            to: 1.0,
+            unit_secs: 5.0,
+            ..Self::new(4.0)
         }
     }
 
     fn value(&self, now: f64) -> f32 {
         // The `+ 0.001` sits inside the abs, as in the reference.
-        let den = ((self.to - self.from) * self.span_scale + 0.001).abs() * 10.0;
+        let den = ((self.to - self.from) * self.span_scale + 0.001).abs() * self.unit_secs;
         let t = (((now - self.start) as f32) / den).clamp(0.0, 1.0);
         self.from + (self.to - self.from) * t
     }
@@ -92,6 +107,11 @@ pub struct WeatherState {
     pub effect_kind: WeatherKind,
     intensity: Channel,
     sky: Channel,
+    scale: Channel,
+    /// The drop texture of the current rain or snow, empty for none (the manager's `+0x38`).
+    pub(crate) texture: String,
+    /// The latest update asked for no ramp (the manager's `+0x25`).
+    pub(crate) instant: bool,
     /// Channel A this frame, for instruments. Consumers take `effect_density`, which also feeds
     /// the mist rate, so mist starts past A = 0.625.
     pub(crate) intensity_a: f32,
@@ -99,6 +119,8 @@ pub struct WeatherState {
     pub effect_density: f32,
     /// Channel B this frame, the sky density in [0, 0.25].
     pub sky_density: f32,
+    /// The sky density times the row's scale, what lighting reads (`0x7849f9`).
+    pub storm_density: f32,
     /// The `weatherDensity` CVar, 0 to 3, which scales only the rain, snow and mist spawn rates.
     /// Deviation: it defaults to 3 where the reference registers 2, because the precipitation
     /// rates were graded against a reference install running 3.
@@ -119,16 +141,80 @@ impl Default for WeatherState {
             effect_kind: WeatherKind::Fine,
             intensity: Channel::new(1.0),
             sky: Channel::new(4.0),
+            scale: Channel::scale(),
+            texture: String::new(),
+            instant: false,
             intensity_a: 0.0,
             effect_density: 0.0,
             sky_density: 0.0,
+            storm_density: 0.0,
             weather_density: 3,
             cut_seq: 0,
         }
     }
 }
 
+/// The texture the weather setter gives a rain or snow row that names none (`0x783b90`).
+fn default_texture(kind: WeatherKind) -> Option<&'static str> {
+    match kind {
+        WeatherKind::Rain => Some(precip::RAIN_TEXTURE),
+        WeatherKind::Snow => Some(precip::SNOW_TEXTURE),
+        WeatherKind::Fine | WeatherKind::Sand => None,
+    }
+}
+
 impl WeatherState {
+    /// One update, the whole weather setter (`0x7846a0`). `running` is whether any effect exists,
+    /// an old one still draining too.
+    fn receive(&mut self, update: &WeatherMessage, running: bool, now: f64) {
+        let kind = WeatherKind::from_wire(update.weather_type);
+        self.apply_row(
+            kind,
+            update.texture.as_deref(),
+            update.scale,
+            update.instant,
+            running,
+            now,
+        );
+        self.apply(kind, update.grade, update.instant, now);
+    }
+
+    /// The row's half of the setter, run before [`Self::apply`] moves the type.
+    fn apply_row(
+        &mut self,
+        kind: WeatherKind,
+        texture: Option<&str>,
+        scale: f32,
+        instant: bool,
+        running: bool,
+        now: f64,
+    ) {
+        // A type change forgets the texture (`0x7846d4`); a row naming none keeps what is left
+        // (`0x784753`), so plain rain straight after red rain stays red.
+        if kind != self.effect_kind {
+            self.texture.clear();
+        }
+        if let Some(texture) = texture {
+            texture.clone_into(&mut self.texture);
+        }
+        if self.texture.is_empty() {
+            self.texture.push_str(default_texture(kind).unwrap_or(""));
+        }
+        self.instant = instant;
+        // Fine weather over a running effect holds the old scale (`0x7847bb`).
+        let target = if running && kind == WeatherKind::Fine {
+            self.scale.to
+        } else {
+            scale
+        };
+        // With no effect the scale is set at once (`0x7847b3`).
+        if instant || !running {
+            self.scale.snap(target);
+        } else {
+            self.scale.retarget(target, now);
+        }
+    }
+
     /// Applies one wire update as the weather setter does. Every type, `Fine` included, ramps both
     /// channels to its clamped grade, channel B to at most 0.25 (`0x7846a0`, `0x784814`): a graded
     /// fine weather drops nothing (the effects check the type) but still blends the storm light in.
@@ -182,6 +268,7 @@ impl WeatherState {
         self.intensity_a = a;
         self.effect_density = ((a - 0.25) * (4.0 / 3.0)).max(0.0);
         self.sky_density = self.sky.value(now);
+        self.storm_density = self.sky_density * self.scale.value(now);
     }
 
     /// The spawn-rate gain `K` for the current `weather_density`.
@@ -199,10 +286,10 @@ impl WeatherState {
     }
 }
 
-/// The storm light-blend weight, from the sky density alone with no sun term; lighting lerps the
+/// The storm light-blend weight, from the scaled sky density with no sun term; lighting lerps the
 /// storm `LightParams` over the clear one by it.
-pub fn storm_blend(sky_density: f32) -> f32 {
-    (sky_density * 4.0).min(1.0)
+pub fn storm_blend(storm_density: f32) -> f32 {
+    (storm_density * 4.0).min(1.0)
 }
 
 /// The weather tick's set; lighting's resolve runs after it to see this frame's densities.
@@ -240,6 +327,7 @@ fn parse_env_script(v: &str) -> Vec<EnvStep> {
 fn weather_tick(
     time: Res<Time<Real>>,
     mut msgs: MessageReader<WeatherMessage>,
+    precip: Option<Res<precip::Precip>>,
     mut state: ResMut<WeatherState>,
     mut debug: ResMut<DebugState>,
     mut env_script: Local<Option<Vec<EnvStep>>>,
@@ -262,27 +350,29 @@ fn weather_tick(
         debug.weather.grade = step.grade;
         debug.weather.instant = step.instant;
     }
+    let drops_left = precip.is_some_and(|p| p.holds_drops());
+    let running = |state: &WeatherState| state.effect_kind != WeatherKind::Fine || drops_left;
     // An armed panel override wins and consumes the wire messages, so a zone re-send cannot
     // fight it.
     if debug.weather.force {
         if debug.weather.dirty {
             debug.weather.dirty = false;
-            state.apply(
-                WeatherKind::from_wire(debug.weather.kind),
-                debug.weather.grade,
-                debug.weather.instant,
-                now,
-            );
+            // No row, as 12340's own forced weather (`0x787903`).
+            let update = WeatherMessage {
+                weather_type: debug.weather.kind,
+                grade: debug.weather.grade,
+                instant: debug.weather.instant,
+                scale: 1.0,
+                texture: None,
+            };
+            let running = running(&state);
+            state.receive(&update, running, now);
         }
         msgs.clear();
     } else {
         for m in msgs.read() {
-            state.apply(
-                WeatherKind::from_wire(m.weather_type),
-                m.grade,
-                m.instant,
-                now,
-            );
+            let running = running(&state);
+            state.receive(m, running, now);
         }
     }
     state.resolve(now);
@@ -295,6 +385,7 @@ fn weather_tick(
         && now >= *next_dump
         && ((state.intensity_a - state.intensity.to).abs() > 1e-4
             || (state.sky_density - state.sky.to).abs() > 1e-4
+            || (state.storm_density - state.sky_density * state.scale.to).abs() > 1e-4
             || state.effect_density > 0.0)
     {
         *next_dump = now + 1.0;
@@ -303,7 +394,7 @@ fn weather_tick(
             state.intensity_a,
             state.effect_density,
             state.sky_density,
-            storm_blend(state.sky_density),
+            storm_blend(state.storm_density),
         );
     }
 }
@@ -313,11 +404,15 @@ fn weather_tick(
 pub(crate) struct WeatherPlugin;
 
 /// The zone's weather command, owned here so the world runs without a network stack.
-#[derive(Message, Clone, Copy)]
+#[derive(Message, Clone)]
 pub struct WeatherMessage {
     pub weather_type: u32,
     pub grade: f32,
     pub instant: bool,
+    /// The row's scale on the storm light, 1 with no row.
+    pub scale: f32,
+    /// The row's drop texture.
+    pub texture: Option<String>,
 }
 
 impl Plugin for WeatherPlugin {
@@ -354,6 +449,8 @@ mod tests {
             weather_type: 2,
             grade: 0.8,
             instant: true,
+            scale: 1.0,
+            texture: None,
         });
         world.resource_mut::<DebugState>().weather.force = true;
         WeatherState::reset_in_world(&mut world);
@@ -496,6 +593,75 @@ mod tests {
         assert_eq!(s.cut_seq, seq + 1);
         assert_eq!(s.effect_kind, WeatherKind::Fine);
         assert_eq!(s.density_for(WeatherKind::Rain), 0.0);
+    }
+
+    fn row(kind: u32, scale: f32, texture: Option<&str>) -> WeatherMessage {
+        WeatherMessage {
+            weather_type: kind,
+            grade: 1.0,
+            instant: false,
+            scale,
+            texture: texture.map(String::from),
+        }
+    }
+
+    /// The texture follows the row and falls back to the type's default (`0x78470d`-`0x784766`).
+    #[test]
+    fn the_drop_texture_follows_the_row_or_the_types_default() {
+        let red = r"textures\Weather\RainDropRed01.blp";
+        let mut s = WeatherState::default();
+        s.receive(&row(1, 1.0, None), false, 0.0);
+        assert_eq!(s.texture, precip::RAIN_TEXTURE);
+        s.receive(&row(1, 1.0, Some(red)), true, 1.0);
+        assert_eq!(s.texture, red);
+        // A row naming none keeps it while the type stays.
+        s.receive(&row(1, 1.0, None), true, 2.0);
+        assert_eq!(s.texture, red);
+        // A type change forgets it.
+        s.receive(&row(2, 1.0, None), true, 3.0);
+        assert_eq!(s.texture, precip::SNOW_TEXTURE);
+        s.receive(&row(1, 1.0, None), true, 4.0);
+        assert_eq!(s.texture, precip::RAIN_TEXTURE);
+        s.receive(&row(1, 1.0, Some(red)), true, 5.0);
+        s.receive(&row(0, 1.0, None), true, 6.0);
+        assert_eq!(s.texture, "");
+        s.receive(&row(1, 1.0, None), true, 7.0);
+        assert_eq!(s.texture, precip::RAIN_TEXTURE);
+    }
+
+    /// The light takes density times scale, and the scale ramps over 20 s for a whole unit
+    /// (`0x7849c9`-`0x784a01`).
+    #[test]
+    fn the_storm_light_follows_the_density_times_the_scale() {
+        let mut s = WeatherState::default();
+        // With no effect running the scale is set at once: a sandstorm row leaves the light alone.
+        s.receive(&row(3, 0.0, None), false, 0.0);
+        s.resolve(20.0);
+        assert_eq!((s.sky_density, s.storm_density), (0.25, 0.0));
+        // Over a running effect it ramps, here with the density already full.
+        s.receive(&row(1, 1.0, None), true, 100.0);
+        s.resolve(110.0);
+        assert!((storm_blend(s.storm_density) - 0.5).abs() < 0.01);
+        s.resolve(120.1);
+        assert_eq!(storm_blend(s.storm_density), 1.0);
+        // Fine weather over it holds the scale, so the light clears with the density.
+        s.receive(&row(3, 0.0, None), true, 200.0);
+        s.resolve(230.0);
+        let clear = WeatherMessage {
+            grade: 0.5,
+            ..row(0, 1.0, None)
+        };
+        s.receive(&clear, true, 230.0);
+        s.resolve(300.0);
+        assert_eq!((s.sky_density, s.storm_density), (0.25, 0.0));
+        // An instant update jumps.
+        let instant = WeatherMessage {
+            instant: true,
+            ..row(1, 1.0, None)
+        };
+        s.receive(&instant, true, 301.0);
+        s.resolve(301.0);
+        assert_eq!(storm_blend(s.storm_density), 1.0);
     }
 
     #[test]

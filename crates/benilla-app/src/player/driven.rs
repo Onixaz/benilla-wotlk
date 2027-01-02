@@ -1088,16 +1088,18 @@ impl Driven {
     /// Puts the body on the transport `guid` names, or off any for zero, whatever it stands in
     /// (`0x6f0c70` -> `0x6ec400`): off the old deck's frame, onto the new one's, the position, the
     /// facing and the move's state carried between them, and a swim stopped on boarding
-    /// ([`board_stops_swim`]). A deck not streamed is none.
-    pub(super) fn take_transport(&mut self, guid: u64, decks: &[Deck]) {
+    /// ([`board_stops_swim`]). A deck not streamed is none. Whether the transport changed
+    /// (`0x6f0c8f`).
+    pub(super) fn take_transport(&mut self, guid: u64, decks: &[Deck]) -> bool {
         let target = decks.iter().find(|d| d.guid == guid).map_or(0, |d| d.guid);
         let b = &mut self.block;
         if target == b.transport {
-            return;
+            return false;
         }
         let matrix = |guid| decks.iter().find(|d| d.guid == guid).map(|d| &d.matrix);
         change_transport(b, matrix(b.transport), target, matrix(target));
         self.lists = FacetLists::default();
+        true
     }
 
     /// The deck's facing under the body, 0 off one.
