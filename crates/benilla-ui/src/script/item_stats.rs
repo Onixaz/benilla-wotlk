@@ -1027,14 +1027,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            let id = match &arg {
-                Value::Integer(i) => *i as u32,
-                Value::Number(n) => *n as i64 as u32,
-                Value::String(s) => {
-                    super::item_verbs::item_id_by_name(&model, &s.to_string_lossy()) as u32
-                }
-                _ => 0,
-            };
+            // `is-number` then `lua_tointeger` (`0x517555`), so a numeric string is an id too;
+            // another string is a name or link (`0x709de0`).
+            let id = super::item_verbs::item_arg(
+                lua,
+                &model,
+                &arg,
+                super::binding_abi::IntCast::ToInteger,
+            )?;
             // Both reads pass no callback (`0x517530`): a miss answers nil and asks nothing.
             let Some((wearable, product)) =
                 item_record(&model, id).map(|v| (v.inventory_type != 0, v.recipe_creates))
