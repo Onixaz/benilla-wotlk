@@ -60,19 +60,42 @@ fn self_unit_flags(world: &mut World) -> Option<u32> {
 
 /// The regen leg of the player's destroy and the UI shutdown (`0x6e50c8`/`0x528ff0`): in combat, regen enabled again (`0x524600`, `0x529015`); `None` with no object.
 pub(crate) fn regain_regen_in_combat(world: &mut World) -> Option<()> {
-    if self_unit_flags(world)? & UNIT_FLAG_IN_COMBAT == 0 {
-        return Some(());
-    }
-    crate::ui_host::script::safe_world::lend(world, |script| script.set_regen_enabled(true));
-    crate::runtime::bindings::refresh_combat_binding_layer(world);
+    let flags = self_unit_flags(world)?;
+    regain_regen(world, flags);
     Some(())
 }
 
-/// Our player's destroy (`0x6e70a8` -> `0x6e5090`), only with its object (`0x6e709e`): regen in combat (`0x6e50d2`), the world leave (`0x6e50da`), the auto-ranged mode cleared (`0x6e5133`-`0x6e5147`), the silent follow idle (`0x734c06`); deviation: `UnitExists("player")` still answers true in its `PLAYER_LEAVING_WORLD`.
-pub(crate) fn destroy_active_player(world: &mut World) {
-    if regain_regen_in_combat(world).is_none() {
+/// The regen leg on the unit flags `flags`.
+fn regain_regen(world: &mut World, flags: u32) {
+    if flags & UNIT_FLAG_IN_COMBAT == 0 {
         return;
     }
+    crate::ui_host::script::safe_world::lend(world, |script| script.set_regen_enabled(true));
+    crate::runtime::bindings::refresh_combat_binding_layer(world);
+}
+
+/// Our object leaves every read, the active guid standing: its [`SelfPlayer`] mark and descriptor go, and the entity stays indexed for the object manager's purge.
+fn unlist_active_player(world: &mut World) {
+    let held: Vec<Entity> = world
+        .query_filtered::<Entity, With<SelfPlayer>>()
+        .iter(world)
+        .collect();
+    for entity in held {
+        world
+            .entity_mut(entity)
+            .remove::<(SelfPlayer, ObjectStore)>();
+    }
+}
+
+/// Our player's destroy (`0x6e70a8` -> `0x6e5090`), only with its object (`0x6e709e`): the object is out of the lookup ahead of its destructor (`0x4d5985` -> `0x4d4790`, then `0x4d59d4`), which runs the regen in combat (`0x6e50d2`), the world leave (`0x6e50da`), the auto-ranged mode cleared (`0x6e5133`-`0x6e5147`) and the silent follow idle (`0x734c06`), so from the regen on `"player"`, `"pet"` and `"vehicle"` name nobody.
+pub(crate) fn destroy_active_player(world: &mut World) {
+    let Some(flags) = self_unit_flags(world) else {
+        return;
+    };
+    // What the steps before queued reads our object still held.
+    crate::ui_host::script::live::fire_handler_events(world);
+    unlist_active_player(world);
+    regain_regen(world, flags);
     crate::frames::lifecycle::run_leave_world_sweep(world);
     // Then the auto-ranged mode's state (`0x6e5133`-`0x6e5147`).
     crate::spell::auto_combat::at_destroy(world);
@@ -3009,14 +3032,20 @@ mod tests {
                 .guid
                 .is_some()
         };
+        // Our next object, as a create makes it.
+        let reborn = |world: &mut World| {
+            world.spawn((SelfPlayer, ObjectStore(Default::default())));
+        };
         follow(&mut world);
         assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
         assert!(!following(&world), "the follow is idle after the destroy");
         // The latch is spent: a second departure leaves nothing, and the follow still idles.
+        reborn(&mut world);
         follow(&mut world);
         assert_eq!(destroy(&mut world), "");
         assert!(!following(&world));
         // Re-armed, as the next world's create does: its departure is its own.
+        reborn(&mut world);
         world
             .resource_mut::<crate::frames::lifecycle::LeavingWorldArmed>()
             .arm();
