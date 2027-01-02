@@ -1103,10 +1103,7 @@ pub(super) fn resolve_slot(
             .map(|f| crate::items::object_use_spell(f, Some(&t), rolls.enchants))
             .filter(|&spell| spell != 0)
             .and_then(|spell| {
-                let sd = spells.and_then(|s| s.get(spell));
-                cooldowns?
-                    .info(spell, entry, sd, now)
-                    .ui_triple(now, ui_now)
+                super::item_use::history_read(cooldowns?, spells, spell, entry, now, now, ui_now)
             }),
     })
 }

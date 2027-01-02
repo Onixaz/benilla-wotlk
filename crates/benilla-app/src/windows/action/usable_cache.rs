@@ -733,16 +733,15 @@ impl<'a, 'w, 's> Reads<'a, 'w, 's> {
                 let use_spell = template.and_then(|t| t.use_spell);
                 // A template with no on-use spell reads through a worn copy (`0x5a86b0`), its use
                 // enchant's spell standing in (`0x5a89b0`, `0x707c60`).
-                let worn_copy = crate::windows::items::worn_use_copy(
-                    &store.0,
+                let read = crate::windows::items::item_use::EntryUse::of(
+                    Some(&store.0),
                     self.objects,
                     self.items,
                     self.enchants,
                     id,
+                    template,
                 );
-                let worn_spell = worn_copy.map_or(0, |f| {
-                    crate::items::object_use_spell(f, self.items.template_cached(id), self.enchants)
-                });
+                let worn_spell = read.worn_spell();
                 // An item with no use spell is a slot with no spell: it needs our control (`0x5aa063`, `0x5aa0a7`).
                 if use_spell.is_none() && worn_spell == 0 && !self.control {
                     return Usable::default();
@@ -762,7 +761,7 @@ impl<'a, 'w, 's> Reads<'a, 'w, 's> {
                     && template.is_some_and(|t| {
                         usable::arena_refuses(
                             t,
-                            worn_copy,
+                            read.worn,
                             self.enchants,
                             Some(&self.spells.catalog),
                         )
@@ -851,13 +850,15 @@ impl<'a, 'w, 's> Reads<'a, 'w, 's> {
         use benilla_ui::frames::macros::run::BoundSpell;
         let button = self.slots.buttons.get(&slot)?;
         let item_spell = |entry| {
-            crate::windows::items::slot_use_spell(
+            crate::windows::items::item_use::EntryUse::of(
                 self.me.map(|(_, s)| &s.0),
                 self.objects,
                 self.items,
                 self.enchants,
                 entry,
+                self.items.template_cached(entry),
             )
+            .spell()
         };
         let spell = match button.kind {
             ACTION_KIND_SPELL => button.action,
