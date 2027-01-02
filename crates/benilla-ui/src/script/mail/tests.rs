@@ -548,6 +548,32 @@ fn the_attachment_button_swaps_with_the_cursor_and_right_click_clears() {
     );
 }
 
+/// The limited-duration leg (`0x5700f5`-`0x570110`) and then the zone and map leg (`0x57011f`,
+/// `0x57012a`), after the conjured leg.
+#[test]
+fn a_holiday_or_place_bound_item_is_refused_in_order() {
+    const LIMITED: &str = "ERR_MAIL_LIMITED_DURATION_ITEM";
+    const CONJURED: &str = "ERR_MAIL_CONJURED_ITEM";
+    let shown = |set: fn(&mut ItemTemplateView)| {
+        let mut s = opened(vec![]);
+        with_linen(&mut s);
+        let mut t = ItemTemplateView::default();
+        set(&mut t);
+        s.set_item_template(2589, t);
+        s.run("PickupContainerItem(0, 1) ClickSendMailItemButton(1)")
+            .unwrap();
+        assert!(s.eval::<bool>("return GetSendMailItem(1) == nil").unwrap());
+        s.take_shown()
+    };
+    assert_eq!(shown(|t| t.holiday = 372), [LIMITED]);
+    assert_eq!(shown(|t| t.area = 1519), [CONJURED]);
+    assert_eq!(shown(|t| t.map = 533), [CONJURED]);
+    // No template lifetime is needed beside the flag, unlike the auction's test.
+    assert_eq!(shown(|t| t.flags = 0x1_0000), [LIMITED]);
+    assert_eq!(shown(|t| (t.holiday, t.area) = (372, 1519)), [LIMITED]);
+    assert_eq!(shown(|t| (t.flags, t.holiday) = (0x2, 372)), [CONJURED]);
+}
+
 /// `clearItem` is `lua_toboolean` (`0x57058b`): anything but nil and false clears, `0` and `"0"`
 /// included, where the boolean coercion would read both as false.
 #[test]

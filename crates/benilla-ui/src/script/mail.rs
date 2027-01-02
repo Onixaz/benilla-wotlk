@@ -279,9 +279,7 @@ fn num_send_items(model: &Model) -> usize {
     model.mail_send_items.iter().flatten().count()
 }
 
-/// The reason the outgoing-mail add (`0x56fff0`) refuses an item, by its message key. Its holiday
-/// and zone- or instance-bound arms read template fields the VM does not carry; the server refuses
-/// those.
+/// The reason the outgoing-mail add (`0x56fff0`) refuses an item, by its message key.
 fn attach_refusal(model: &Model, item: &CursorItem) -> Option<&'static str> {
     if model.mail_lock_send_items {
         return Some("ERR_CLIENT_LOCKED_OUT");
@@ -303,8 +301,13 @@ fn attach_refusal(model: &Model, item: &CursorItem) -> Option<&'static str> {
     if t.flags & 0x2 != 0 {
         return Some("ERR_MAIL_CONJURED_ITEM");
     }
-    if t.flags & 0x1_0000 != 0 || s.is_some_and(|s| s.duration_ms.is_some()) {
+    // Flag `0x10000` counts with no template lifetime here (`0x5700f5`).
+    if t.flags & 0x1_0000 != 0 || t.holiday != 0 || s.is_some_and(|s| s.duration_ms.is_some()) {
         return Some("ERR_MAIL_LIMITED_DURATION_ITEM");
+    }
+    // A zone- or map-bound template reads as conjured (`0x57011f`, `0x57012a`).
+    if t.area != 0 || t.map != 0 {
+        return Some("ERR_MAIL_CONJURED_ITEM");
     }
     // An equipped bag that still holds items.
     if t.container_slots > 0 && item.bag == cursor::EQUIPMENT_BAG {
