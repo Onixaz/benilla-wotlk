@@ -164,11 +164,12 @@ fn debugstack_ends_at_the_handler_as_in_12340() {
 /// A slash command the host dispatches itself runs its handler through the same wrapper, which
 /// `debugstack` leaves out. This is Benilla's own dispatch, with no 12340 counterpart: 12340
 /// dispatches `SlashCmdList` in Lua, from the chat edit box, so its stack goes on into that code.
+/// The bare script has no `ChatFrame.lua`, so the test declares `SlashCmdList` itself.
 #[test]
 fn debugstack_in_a_host_dispatched_slash_command_hides_the_wrapper() {
     let mut s = script();
     s.run_chunk_named(
-        b"SLASH_STACKPROBE1 = '/stackprobe' \
+        b"SlashCmdList = {} SLASH_STACKPROBE1 = '/stackprobe' \
           SlashCmdList['STACKPROBE'] = function(msg) SLASH_STACK = debugstack(1) end",
         "@Probe.lua",
     )
