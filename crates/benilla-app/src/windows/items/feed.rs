@@ -76,16 +76,32 @@ fn token_reads(me: Option<&ObjectStore>, items: &Items) -> TokenReads {
     )
 }
 
-/// The tooltip's "N Charges" count, 0 for no line. The builder reads a template 0 as `-1`, prints
-/// nothing for `-1` and otherwise the absolute value: food's `-1` shows no line, a `-5` pool "5
-/// Charges". It prints per spell slot; one line here, as no vmangos `item_template` row has two
-/// pools.
-fn charges_count(spells: &[benilla_protocol::messages::ItemSpellEntry]) -> i32 {
-    spells
-        .iter()
-        .find(|s| s.spell_id != 0 && s.charges != 0 && s.charges != -1)
-        .map(|s| s.charges.abs())
-        .unwrap_or(0)
+/// The larger of a spell's recovery and category recovery in ms, each through spell modifier 11
+/// (`0x62c101`-`0x62c147`).
+fn row_cooldown_ms(
+    d: &benilla_formats::SpellDisplay,
+    mods: Option<&crate::spell::SpellModifiers>,
+) -> u32 {
+    let (recovery, category) = match mods {
+        Some(m) => m.row_cooldowns(d),
+        None => (d.recovery_ms, d.category_recovery_ms),
+    };
+    (recovery as i32).max(category as i32).max(0) as u32
+}
+
+/// The cooldown a template spell's "Use:" line ends with, 0 for none (`0x62c0e5`-`0x62c14b`): the
+/// template's own when 0 or more; below 0, none when the category cooldown is 0 or more, else the
+/// spell row's.
+fn use_cooldown_ms(
+    s: &benilla_protocol::messages::ItemSpellEntry,
+    row: Option<&benilla_formats::SpellDisplay>,
+    mods: Option<&crate::spell::SpellModifiers>,
+) -> u32 {
+    match u32::try_from(s.cooldown_ms) {
+        Ok(ms) => ms,
+        Err(_) if s.category_cooldown_ms >= 0 => 0,
+        Err(_) => row.map_or(0, |d| row_cooldown_ms(d, mods)),
+    }
 }
 
 /// A reputation rank (0..=7) to `FACTION_STANDING_LABEL{rank+1}`, the unsuffixed key the reference
@@ -213,14 +229,29 @@ fn template_view(
         required_rep_faction: t.required_rep_faction,
         required_rep_rank: t.required_rep_rank,
         lock_id: t.lock_id,
-        spell_triggers: tooltip.map_or_else(Vec::new, |strings| {
+        spell_lines: tooltip.map_or_else(Vec::new, |strings| {
             t.spells
                 .iter()
                 .filter(|s| s.spell_id != 0)
-                .filter_map(|s| spell_text(s.spell_id, strings).map(|n| (s.trigger, s.spell_id, n)))
+                .filter_map(|s| {
+                    let text = spell_text(s.spell_id, strings)?;
+                    let row = spells.as_ref().and_then(|sp| sp.catalog.get(s.spell_id));
+                    Some(benilla_ui::script::ItemSpellLine {
+                        trigger: s.trigger,
+                        spell: s.spell_id,
+                        text,
+                        index: s.index,
+                        charges: s.charges,
+                        // Only a "Use:" line names one.
+                        cooldown_ms: if s.trigger == 0 {
+                            use_cooldown_ms(s, row, mods)
+                        } else {
+                            0
+                        },
+                    })
+                })
                 .collect()
         }),
-        charges: charges_count(&t.spells),
         description: t.description.clone(),
         page_text: t.page_text,
         sell_price: t.sell_price,
@@ -597,6 +628,68 @@ impl ItemRecordLive<'_, '_> {
         cost_ctx: &crate::spell::usable::PowerCostCtx,
     ) -> Option<benilla_ui::script::ItemTemplateView> {
         let t = self.items.template_cached(id)?;
+        let tooltip_read = tooltip.is_some();
+        let build = |reads: Reads<'_>| {
+            template_view(
+                t,
+                spells.map(|s| s.at(self.difficulty.index())),
+                reads.mods,
+                reads.level,
+                reads.skill_catalog,
+                reads.home_area,
+                &|| reads.gender,
+                self.factions.as_deref().map(|f| f.catalog()),
+                self.sub_classes.as_deref().map(|s| &s.0),
+                self.classes.as_deref().map(|c| &c.0),
+                self.icons.as_deref(),
+                tooltip.map(|get| (get, reads.caster)),
+                self.enchants.as_deref(),
+                self.limits.as_deref(),
+            )
+        };
+        Some(self.with_reads(me, spells, known, tooltip_read, cost_ctx, build))
+    }
+
+    /// A use enchant's spell as its "Use:" line reads it: the expanded description, `None` for no
+    /// row or an empty one, and the row's own cooldown (`0x62c68e`-`0x62c733`).
+    pub(crate) fn use_line(
+        &self,
+        spell_id: u32,
+        me: Option<&ObjectStore>,
+        spells: Option<&crate::windows::action::Spells>,
+        known: &std::collections::BTreeSet<u32>,
+        strings: benilla_ui::script::GlobalStrings<'_>,
+        cost_ctx: &crate::spell::usable::PowerCostCtx,
+    ) -> Option<benilla_ui::script::ItemUseLine> {
+        let row = spells?.catalog.get(spell_id)?;
+        self.with_reads(me, spells, known, true, cost_ctx, |reads| {
+            let text = spell_desc_text(
+                spells.map(|s| s.at(self.difficulty.index())),
+                spell_id,
+                reads.level,
+                reads.home_area,
+                &|| reads.gender,
+                reads.mods,
+                strings,
+                reads.caster,
+            )?;
+            Some(benilla_ui::script::ItemUseLine {
+                text,
+                cooldown_ms: row_cooldown_ms(row, reads.mods),
+            })
+        })
+    }
+
+    /// Run `f` with what a spell's text reads of us; the caster only for a `tooltip` read.
+    fn with_reads<R>(
+        &self,
+        me: Option<&ObjectStore>,
+        spells: Option<&crate::windows::action::Spells>,
+        known: &std::collections::BTreeSet<u32>,
+        tooltip: bool,
+        cost_ctx: &crate::spell::usable::PowerCostCtx,
+        f: impl FnOnce(Reads<'_>) -> R,
+    ) -> R {
         let skill_catalog = self.skill_lines.as_deref().map(|s| &*s.catalog);
         let level = |d: &benilla_formats::SpellDisplay| {
             let catalog = spells.map(|s| &s.catalog);
@@ -604,28 +697,16 @@ impl ItemRecordLive<'_, '_> {
             crate::spell::player_spell_level(d, d.id, me, skill_catalog, catalog, items)
         };
         let mods = self.spell_mods.as_deref();
-        let home_area = self.bind_location();
-        let gender = me.and_then(|s| s.0.unit_gender()).unwrap_or(0);
-        let build = |caster: Option<&dyn benilla_formats::Caster>| {
-            template_view(
-                t,
-                spells.map(|s| s.at(self.difficulty.index())),
-                mods,
-                &level,
-                skill_catalog,
-                home_area,
-                &|| gender,
-                self.factions.as_deref().map(|f| f.catalog()),
-                self.sub_classes.as_deref().map(|s| &s.0),
-                self.classes.as_deref().map(|c| &c.0),
-                self.icons.as_deref(),
-                tooltip.map(|get| (get, caster)),
-                self.enchants.as_deref(),
-                self.limits.as_deref(),
-            )
+        let reads = Reads {
+            level: &level,
+            mods,
+            skill_catalog,
+            home_area: self.bind_location(),
+            gender: me.and_then(|s| s.0.unit_gender()).unwrap_or(0),
+            caster: None,
         };
-        let (Some(_), Some(store), Some(mods)) = (tooltip, me, mods) else {
-            return Some(build(None));
+        let (true, Some(store), Some(mods)) = (tooltip, me, mods) else {
+            return f(reads);
         };
         // The tooltip's `$`-tokens read our fields, known spells and auras now.
         let operands = crate::spell::text_caster::Operands::of(me, &self.items);
@@ -644,8 +725,21 @@ impl ItemRecordLive<'_, '_> {
             &cost,
             &cost_second,
         );
-        Some(build(Some(&caster)))
+        f(Reads {
+            caster: Some(&caster),
+            ..reads
+        })
     }
+}
+
+/// What a spell's text and cooldown read of us, as [`ItemRecordLive`] lends it.
+struct Reads<'a> {
+    level: &'a dyn Fn(&benilla_formats::SpellDisplay) -> u32,
+    mods: Option<&'a crate::spell::SpellModifiers>,
+    skill_catalog: Option<&'a benilla_formats::SkillLineCatalog>,
+    home_area: Option<&'a str>,
+    gender: u8,
+    caster: Option<&'a dyn benilla_formats::Caster>,
 }
 
 /// What the item use's requirement check reads at the use (`0x6dc3f0`): the record off the cache and
@@ -1048,7 +1142,7 @@ pub(super) fn bag_family_name(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_chr_rows, charges_count};
+    use super::{build_chr_rows, use_cooldown_ms};
     use crate::windows::action::real_spells;
     use benilla_protocol::messages::ItemSpellEntry;
 
@@ -1064,19 +1158,34 @@ mod tests {
         }
     }
 
-    /// The builder's charge gate.
+    fn cooled(cooldown_ms: i32, category_cooldown_ms: i32) -> ItemSpellEntry {
+        ItemSpellEntry {
+            index: 0,
+            spell_id: 8690,
+            trigger: 0,
+            charges: 0,
+            cooldown_ms,
+            category: 0,
+            category_cooldown_ms,
+        }
+    }
+
+    /// The template's cooldown when 0 or more; below 0, the spell row's larger recovery, unless
+    /// the template names a category cooldown of its own (`0x62c0e5`-`0x62c14b`).
     #[test]
-    fn charge_gate_matches_the_real_builder() {
-        // Food and water carry `-1` in vmangos `item_template` (bread 4540, water 159 and 5350).
-        assert_eq!(charges_count(&[slot(433, -1)]), 0, "food's -1 = no line");
-        // A pool that uses the item up: Flame Deflector 4376 (`4057, -5`).
-        assert_eq!(charges_count(&[slot(4057, -5)]), 5, "wand-style pool");
-        assert_eq!(charges_count(&[slot(4057, 3)]), 3);
-        assert_eq!(charges_count(&[slot(433, 0)]), 0, "template 0 = sentinel");
-        assert_eq!(charges_count(&[slot(0, -5)]), 0, "no spell = no slot");
-        assert_eq!(charges_count(&[]), 0);
-        // A leading sentinel slot does not mask a later pool.
-        assert_eq!(charges_count(&[slot(433, -1), slot(4057, -10)]), 10);
+    fn a_use_lines_cooldown_is_the_templates_else_the_spell_rows() {
+        let row = benilla_formats::SpellDisplay {
+            recovery_ms: 10_000,
+            category_recovery_ms: 1_800_000,
+            ..Default::default()
+        };
+        let cd = |s: ItemSpellEntry| use_cooldown_ms(&s, Some(&row), None);
+        assert_eq!(cd(cooled(120_000, -1)), 120_000);
+        assert_eq!(cd(cooled(0, -1)), 0);
+        assert_eq!(cd(cooled(-1, -1)), 1_800_000);
+        assert_eq!(cd(cooled(-1, 0)), 0);
+        assert_eq!(cd(cooled(-1, 60_000)), 0);
+        assert_eq!(use_cooldown_ms(&cooled(-1, -1), None, None), 0);
     }
 
     /// On the real Spell.dbc, an undescribed spell such as a key's `Opening` builds no trigger
