@@ -6,7 +6,7 @@
 //! never 0. The walk is sequential and wraps by clamping (`i < 0 || i >= count` gives 0), not by
 //! modulo; `count <= 0` bails. `showGameTips` off skips the CVar write as well as the draw, so it
 //! freezes the index; so does a nonzero first-login byte in the picked character's
-//! `SMSG_CHAR_ENUM` entry.
+//! `SMSG_CHAR_ENUM` entry (`0x4d9dfb`).
 //!
 //! Only the glue-to-world load shows a tip: the setter has one caller, and neither
 //! `SMSG_TRANSFER_PENDING` arm sets it. The tip is picked at the entry raise and cleared only at
@@ -324,8 +324,8 @@ fn load_game_tips(mut tips: ResMut<GameTips>, assets: Option<Res<benilla_assets:
 }
 
 /// Picks the row for a rising screen and returns the index to store. `show` is `showGameTips` and
-/// `first_login` is the roster entry's nonzero first-login flag; either guard skips the tip
-/// and the advance.
+/// `first_login` is the roster entry's nonzero first-login byte; either guard skips the tip and
+/// the advance (`0x4d9dfb`, `0x4d9e04`).
 pub(crate) fn raise(
     tips: &mut GameTips,
     show: bool,
@@ -416,7 +416,7 @@ mod tests {
             .resource_mut::<crate::runtime::cvars::Cvars>()
             .set("gameTip", "1");
         world.insert_resource(tips(&["a", "b", "c"]));
-        world.init_resource::<crate::glue::loading_screen::LoadingScreen>();
+        world.init_resource::<crate::ui_host::loading_screen::LoadingScreen>();
         // The very same level-1 character, with a nonzero first-login byte, then without it.
         let mut row = crate::glue::char_select::test_character(7, "New");
         for (byte, shown, next, cvar) in [
@@ -432,11 +432,13 @@ mod tests {
                 panic!("char enum")
             };
             world.insert_resource(Roster::with_pending_pick(characters, row.guid));
-            crate::glue::loading_screen::raise_for_entry(&mut world);
+            crate::ui_host::loading_screen::raise_for_entry(&mut world);
             assert_eq!(world.resource::<GameTips>().shown(), shown);
             assert_eq!(world.resource::<GameTipSetting>().next, next);
             assert_eq!(
-                world.resource::<crate::runtime::cvars::Cvars>().get("gameTip"),
+                world
+                    .resource::<crate::runtime::cvars::Cvars>()
+                    .get("gameTip"),
                 Some(cvar)
             );
         }

@@ -80,7 +80,7 @@ pub struct Character {
     pub flags: u32,
     /// The paid-service flags: `0x1` customize, `0x10000` faction change, `0x100000` race change.
     pub customize_flags: u32,
-    /// The first-login byte from `SMSG_CHAR_ENUM`: nonzero suppresses the world entry tip.
+    /// The first-login byte (`0x464db1`): nonzero skips the world entry's tip.
     pub first_login: u8,
     /// Equipment order: head, neck, shoulders, shirt, chest, waist, legs, feet, wrists, hands,
     /// finger x2, trinket x2, back, main hand, off hand, ranged, tabard.
