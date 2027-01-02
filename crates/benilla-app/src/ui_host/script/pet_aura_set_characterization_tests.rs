@@ -223,7 +223,7 @@ fn a_buff_with_no_unit_aura_effect_sends_no_cancel() {
     let spell = rig
         .app
         .world()
-        .resource::<crate::windows::action::Spells>()
+        .resource::<crate::frames::action::Spells>()
         .catalog
         .iter()
         .filter(|(_, d)| {

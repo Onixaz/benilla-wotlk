@@ -20,10 +20,10 @@
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
+use crate::frames::loot::{LootConfig, LootLatch, LootState};
 use crate::items::pending_item_ops::PendingItemOps;
 use crate::items::Items;
 use crate::net::Objects;
-use crate::windows::loot::{LootConfig, LootLatch, LootState};
 use benilla_session::net::{ChatKind, ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// The default template, Brooding Darkwater Clam (entry 44700), which AzerothCore's 3.3.5a data
@@ -330,7 +330,7 @@ fn clam_probe(
 }
 
 /// Right-click the clam through the live VM's `UseContainerItem`, so the real dispatcher
-/// (`windows::items::ScriptItemUse::use_container_item`) picks the packet.
+/// (`frames::items::ScriptItemUse::use_container_item`) picks the packet.
 fn click(chunks: &mut super::probes::ProbeChunks, probe: &ClamProbe, round: u8) {
     let slot = probe.slot;
     info!("PROBE_CLAM: round {round} — UseContainerItem(0, {slot}) through the live VM");

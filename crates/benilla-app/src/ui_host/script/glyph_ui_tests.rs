@@ -10,7 +10,7 @@ use benilla_ui::script::{
     SpellInfoSource, SpellTooltipView, TalentInfo, UiScript, UnitState,
 };
 
-use crate::windows::talent::tests::{body, valid_over, TalentTestView};
+use crate::frames::talent::tests::{body, valid_over, TalentTestView};
 
 const DWARF: u8 = 3;
 const HUNTER: u8 = 3;
@@ -91,7 +91,7 @@ fn push_model(s: &mut UiScript) -> (Model, TalentTestView) {
         &body(0, 0, vec![(vec![], vec![major as u16]), (vec![], vec![])]),
         &valid_over(&talents, &spells),
     );
-    let pages = crate::windows::talent::player_pages(&talents, &spells, DWARF, HUNTER);
+    let pages = crate::frames::talent::player_pages(&talents, &spells, DWARF, HUNTER);
     info.enter_world(|| Some(pages));
     s.set_spell_info_source(std::rc::Rc::new(Names(spells.clone())));
     s.set_spell_tooltip(
@@ -105,7 +105,7 @@ fn push_model(s: &mut UiScript) -> (Model, TalentTestView) {
     let view = TalentTestView {
         info,
         units: (Some(0x10), None),
-        glyph_catalog: crate::windows::glyph::catalog_view(&glyphs, &spells),
+        glyph_catalog: crate::frames::glyph::catalog_view(&glyphs, &spells),
         glyph_sockets: Some(GlyphSockets {
             slots: [21, 22, 23, 24, 25, 26],
             glyphs: [major, 0, 0, 0, 0, 0],
@@ -134,7 +134,7 @@ fn open_glyph_tab(s: &mut UiScript) {
 #[test]
 fn the_glyphs_tab_shows_the_inscribed_glyph_and_the_open_sockets() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -218,7 +218,7 @@ fn the_glyphs_tab_shows_the_inscribed_glyph_and_the_open_sockets() {
 #[test]
 fn a_shift_right_click_removes_the_glyph_after_the_confirm() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -269,7 +269,7 @@ fn a_shift_right_click_removes_the_glyph_after_the_confirm() {
 #[test]
 fn a_targeting_glyph_matches_its_sockets_and_a_click_places_it() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =

@@ -34,7 +34,7 @@ use benilla_formats::{CinematicCatalog, CinematicPath};
 use benilla_world::view::WorldCamera;
 use bevy::prelude::*;
 
-use crate::glue::loading_screen::LoadingScreen;
+use crate::ui_host::loading_screen::LoadingScreen;
 use benilla_session::char_select::ClientState;
 use benilla_session::net::{ClientCommand, NetCommands};
 
@@ -218,10 +218,7 @@ impl Plugin for CinematicPlugin {
                 hide_cursor
                     .in_set(crate::player::CameraSeatSet)
                     .after(drive),
-            )
-            // Leaving the world drops a cinematic with no ack, as the reference's teardown does
-            // (it clears the flag and sends no `CMSG_COMPLETE_CINEMATIC`).
-            .add_systems(OnExit(ClientState::InWorld), abandon_on_leaving_world);
+            );
     }
 }
 
@@ -232,7 +229,7 @@ impl Plugin for CinematicPlugin {
 /// ([`crate::ui_host::script`] re-seats them on a resize).
 fn hide_cursor(
     cine: Res<Cinematic>,
-    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
+    movie: Option<Res<crate::game_world::movie::MoviePlaying>>,
     mut cursor: Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     mut ours: Local<Takeover>,
 ) {
@@ -277,7 +274,7 @@ fn load_catalog(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
 fn on_trigger(
     In(ev): In<benilla_protocol::SessionEvent>,
     mut cine: ResMut<Cinematic>,
-    session: Option<Res<crate::windows::logout::LogoutState>>,
+    session: Option<Res<crate::frames::logout::LogoutState>>,
     screen: Option<Res<LoadingScreen>>,
     mut fade: Option<ResMut<crate::ui_host::screen_fade::ScreenFade>>,
 ) {
@@ -639,11 +636,12 @@ pub(crate) fn stop_in(world: &mut World) {
     });
 }
 
-/// Leaving the world drops a cinematic without acking; the socket goes with it.
-fn abandon_on_leaving_world(
-    mut cine: ResMut<Cinematic>,
-    mut fade: ResMut<crate::ui_host::screen_fade::ScreenFade>,
-) {
+/// Leaving the world drops a cinematic with no `CMSG_COMPLETE_CINEMATIC`, as the reference's world
+/// leave clears its flag alone (`0x528c30`).
+pub(crate) fn abandon_on_leaving_world(world: &mut World) {
+    let Some(mut cine) = world.get_resource_mut::<Cinematic>() else {
+        return;
+    };
     if let Some(play) = cine.playing.take() {
         info!("cinematic: {} abandoned (left the world)", play.sequence_id);
     }
@@ -654,7 +652,9 @@ fn abandon_on_leaving_world(
     cine.stop_owed = false;
     cine.unshot = false;
     // Clear any fade: the glue comes up next and must not sit behind our black.
-    fade.clear();
+    if let Some(mut fade) = world.get_resource_mut::<crate::ui_host::screen_fade::ScreenFade>() {
+        fade.clear();
+    }
 }
 
 /// Fire the `CINEMATIC_START`/`CINEMATIC_STOP` edges with the `World` lent (`0x527fec`,
@@ -719,7 +719,7 @@ fn feed_ui(
     // The end's chat zone update follows its event (`0x51d7d8`, `0x51d915`), then the input
     // control's cursor bit and world enter (`0x51d91f`-`0x51d932`).
     if edge == Some(true) && !playing {
-        crate::windows::chat::zone_update_after_cinematic(world);
+        crate::frames::chat::zone_update_after_cinematic(world);
         crate::ui_host::script::live::fire_handler_events(world);
         crate::player::camera::cursor_bit_returned_in_call(world);
     }
@@ -885,8 +885,7 @@ mod ack_ledger {
         app.insert_resource(Cinematic::playing_for_test());
         app.insert_resource(net);
         app.init_resource::<crate::ui_host::screen_fade::ScreenFade>();
-        app.add_systems(Update, abandon_on_leaving_world);
-        app.update();
+        abandon_on_leaving_world(app.world_mut());
         assert_eq!(acks(&rx), 0);
         assert!(!app.world().resource::<Cinematic>().is_playing());
     }
@@ -1022,9 +1021,9 @@ mod trigger_turn {
             }],
         )));
         world.insert_resource(if in_game {
-            crate::windows::logout::LogoutState::in_game()
+            crate::frames::logout::LogoutState::in_game()
         } else {
-            crate::windows::logout::LogoutState::default()
+            crate::frames::logout::LogoutState::default()
         });
         world
     }
@@ -1176,7 +1175,7 @@ mod trigger_turn {
         app.init_resource::<Cinematic>();
         app.insert_resource(seed.remove_resource::<Cinematics>().unwrap());
         app.insert_resource(
-            seed.remove_resource::<crate::windows::logout::LogoutState>()
+            seed.remove_resource::<crate::frames::logout::LogoutState>()
                 .unwrap(),
         );
         app.insert_resource(NetCommands(tx));
@@ -1317,7 +1316,7 @@ mod trigger_turn {
         app.init_resource::<Cinematic>();
         app.insert_resource(seed.remove_resource::<Cinematics>().unwrap());
         app.insert_resource(
-            seed.remove_resource::<crate::windows::logout::LogoutState>()
+            seed.remove_resource::<crate::frames::logout::LogoutState>()
                 .unwrap(),
         );
         app.insert_resource(NetCommands(tx));
@@ -1587,7 +1586,7 @@ mod ui_edges {
     fn a_movie_hides_the_cursor_while_it_plays() {
         let mut world = World::new();
         world.init_resource::<Cinematic>();
-        world.insert_resource(crate::windows::movie::MoviePlaying::playing_for_test());
+        world.insert_resource(crate::game_world::movie::MoviePlaying::playing_for_test());
         world.spawn((
             bevy::window::CursorOptions::default(),
             bevy::window::PrimaryWindow,
@@ -1602,7 +1601,7 @@ mod ui_edges {
         world.run_system_cached(hide_cursor).unwrap();
         assert!(!visible(&mut world), "hidden while the movie plays");
         world
-            .resource_mut::<crate::windows::movie::MoviePlaying>()
+            .resource_mut::<crate::game_world::movie::MoviePlaying>()
             .stop_for_test();
         world.run_system_cached(hide_cursor).unwrap();
         assert!(visible(&mut world), "back at its stop");

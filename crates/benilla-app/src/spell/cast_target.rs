@@ -203,6 +203,8 @@ pub(crate) struct CastContext<'a> {
     pub(crate) self_owner_auras: Option<&'a UnitAuras>,
     /// The cast's unit candidate's aura table, the target aura-spell legs' read.
     pub(crate) target_auras: Option<&'a UnitAuras>,
+    /// The current map's difficulty, at which the aura-spell legs read their spells (`0x802850`).
+    pub(crate) difficulty: Option<u32>,
     /// The caster's combo points on the cast's target, the finisher gate's read
     /// (`GetComboPoints(target)`, the player's at `0x80d518`, the pet's at `0x80d54e`).
     pub(crate) combo_points: u8,
@@ -271,7 +273,7 @@ pub(crate) struct CastTargeting<'w, 's> {
     /// The creature-type gate's template cache and form table; a harness without them resolves
     /// no type.
     names: Option<Res<'w, NameCache>>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     self_transform: Query<'w, 's, &'static Transform, With<SelfPlayer>>,
     transforms: Query<'w, 's, &'static Transform>,
     /// `Option`: the body exists only in world, and the cast-result handler must fetch this param
@@ -282,6 +284,7 @@ pub(crate) struct CastTargeting<'w, 's> {
     range_units: super::RangeUnits<'w, 's>,
     /// The player's and the pet's combo banks; a harness without them holds none.
     combo: Option<Res<'w, super::ComboPoints>>,
+    difficulty: crate::frames::party::SpellDifficulty<'w>,
 }
 
 impl CastTargeting<'_, '_> {
@@ -357,6 +360,7 @@ impl CastTargeting<'_, '_> {
             self_owner_auras: self
                 .creator_auras(self_store.map(|store| (store, self.self_auras.iter().next()))),
             target_auras: selected.and_then(|e| self.unit_auras.get(e).ok()),
+            difficulty: self.difficulty.index(),
             combo_points: self.combo_on(false, 0),
         }
     }
@@ -469,9 +473,9 @@ impl CastTargeting<'_, '_> {
     /// `vm` answering the focus and a name.
     pub(crate) fn aim(
         &self,
-        tokens: &crate::windows::unit::UnitTokens,
+        tokens: &crate::frames::unit::UnitTokens,
         at: &CastAt,
-        vm: crate::windows::unit::VmUnits<'_>,
+        vm: crate::frames::unit::VmUnits<'_>,
     ) -> Aim {
         match at {
             CastAt::Selection => Aim::Selection,
@@ -626,7 +630,7 @@ impl Default for SecureAbilityToggle {
 /// `autoSelfCast`'s, `autoDismount`'s, `autoDismountFlying`'s, `autoStand`'s, `autoUnshift`'s and
 /// `secureAbilityToggle`'s change callbacks: flags.
 pub(crate) fn on_cvar(
-    ev: On<crate::host::cvars::CvarChanged>,
+    ev: On<crate::runtime::cvars::CvarChanged>,
     mut auto: ResMut<AutoSelfCast>,
     mut dismount: ResMut<AutoDismount>,
     mut posture: ResMut<AutoPosture>,
@@ -1281,7 +1285,7 @@ mod tests {
             .0
             .extend([(OWNER, owner), (PET, pet)]);
         let answers = |world: &mut World, mask: u32| {
-            let spells = crate::windows::action::Spells {
+            let spells = crate::frames::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(
                     [(
                         2620u32,
@@ -1295,7 +1299,7 @@ mod tests {
                     .into_iter()
                     .collect(),
                 ),
-                ..crate::windows::action::Spells::empty_for_tests()
+                ..crate::frames::action::Spells::empty_for_tests()
             };
             world
                 .run_system_once(move |targeting: CastTargeting| {
@@ -1358,9 +1362,9 @@ pub(crate) struct RangeFactsView<'w, 's> {
     factions: Option<Res<'w, Factions>>,
     reputations: Option<Res<'w, Reputations>>,
     /// The group the party and raid tables read at the call.
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
     names: Option<Res<'w, NameCache>>,
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     self_transform: Query<'w, 's, &'static Transform, (With<SelfPlayer>, With<ObjectStore>)>,
     transforms: Query<'w, 's, &'static Transform, With<ObjectStore>>,
     range_units: super::RangeUnits<'w, 's>,

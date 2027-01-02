@@ -68,6 +68,14 @@ pub struct ComboBanks {
     pub pet_guid: u64,
 }
 
+/// What the unit tooltip reads off an unheld group member's record (`0x513c30`) beside the
+/// [`UnitState`] legs the getters share.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UnheldMember {
+    /// The `AreaTable.dbc` name of the record's zone; `None` where the id names no row.
+    pub zone: Option<String>,
+}
+
 /// One unit as the `Unit*` bindings read it at the call, built by the lent view from the live
 /// object (or pushed by a fixture); plain data, with no mlua handles or ECS types.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -80,6 +88,8 @@ pub struct UnitState {
     /// is the server's, which drops out-of-range objects. Not [`Self::exists`]: an out-of-range
     /// party member exists without an object.
     pub has_object: bool,
+    /// Set for a party or raid member the client holds no object for, off their group record.
+    pub unheld_member: Option<UnheldMember>,
     /// `UnitIsTapped`: `UNIT_DYNAMIC_FLAGS` (field 143) bit `0x4`, someone holds the kill credit.
     /// Set only from a live descriptor, which supplies the reference's object-presence check.
     pub tapped: bool,
@@ -126,8 +136,8 @@ pub struct UnitState {
     pub controlling: bool,
     /// `UnitIsGhost`: `PLAYER_FLAGS` bit `0x10`, so players only.
     pub ghost: bool,
-    /// The reaction toward the player on `UnitReaction`'s scale, 1 hated to 7 revered, which
-    /// Exalted reads too, 0 unknown (nil). Fed for the tokens naming another unit; `"player"` and
+    /// The reaction toward the player on `UnitReaction`'s scale, 1 hated to 8 exalted, 0 unknown
+    /// (nil). Fed for the tokens naming another unit; `"player"` and
     /// `"pet"` stay 0.
     pub reaction: u8,
     /// The player's reaction toward the unit, `UnitReaction("player", unit)` on the same scale:

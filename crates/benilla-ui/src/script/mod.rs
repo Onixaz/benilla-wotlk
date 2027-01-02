@@ -240,6 +240,7 @@ mod modified_click;
 mod movieframe;
 mod net_stats;
 pub(crate) mod object;
+mod palette;
 mod unit_cast;
 pub use object::frame_kind_from_tag;
 mod achievement;
@@ -299,7 +300,7 @@ mod ui_errors;
 mod update_walk;
 pub use update_walk::{set_world_frame_step, WorldFrameStep};
 mod vehicle;
-pub use tooltip_unit::{skill_rung, skill_rung_suffix, summon_title_line, TooltipTint};
+pub use tooltip_unit::{skill_rung, skill_rung_suffix, summon_title_line, BeastLore, TooltipTint};
 pub use tracking::{TownKind, TownType, TrackingSpell, TOWN_TYPES};
 pub use who_sort::{cmp_utf8i, contains_utf8i, sort_utf8i, starts_with_utf8i};
 mod trade;
@@ -333,7 +334,9 @@ pub use aura::{AuraFacts, AuraState, UnitAuraSlots};
 pub(crate) use backdrop::set_edge_blend as backdrop_set_edge_blend;
 pub use backdrop::{inset_atlas_bleed, pieces, Backdrop, BackdropPiece, Insets};
 pub use barber::{BarberRead, BarberStyle};
-pub use battlefield_positions::{BattlefieldFlagLive, BattlefieldPositionLive};
+pub use battlefield_positions::{
+    BattlefieldFlagLive, BattlefieldPositionLive, BattlefieldVehicleLive,
+};
 pub use battlefield_queue::{
     BattlefieldInstance, BattlefieldJoin, BattlefieldListPush, BattlefieldMgrRequest,
     BattlefieldQueueSlot, BattlefieldRequest, BattlefieldRewardView, BattlegroundType,
@@ -380,7 +383,7 @@ pub use container::{
 pub use cursor::item_lock_args;
 pub use cursor::money::coin_icon;
 pub use cursor::{
-    CursorAction, CursorEquipmentSet, CursorGuildBankItem, CursorItem, CursorMacro,
+    CursorAction, CursorAmmo, CursorEquipmentSet, CursorGuildBankItem, CursorItem, CursorMacro,
     CursorMerchantItem, CursorMoney, CursorPayload, CursorPetAction, CursorSpell, CursorStablePet,
     EnchantConfirm, WorldPick, EQUIPMENT_BAG,
 };
@@ -461,9 +464,10 @@ pub use item_slot::{
 };
 pub use item_stats::equip_loc_token;
 pub use item_stats::{
-    item_usable, item_use_refusal, EnchantEffectView, EnchantRowView, GemView, ItemLimitView,
-    ItemRecordWait, ItemSetMember, ItemSetView, ItemSpellView, ItemTables, ItemTemplateView,
-    PlayerFields, PlayerReqState, RandPropPointsView, RandomSuffixView, ReqFields,
+    item_usable, item_use_refusal, ChrClassRow, ChrRaceRow, EnchantEffectView, EnchantRowView,
+    GemView, ItemLimitView, ItemObjectCharges, ItemRecordWait, ItemSetMember, ItemSetView,
+    ItemSpellLine, ItemSpellView, ItemTables, ItemTemplateView, ItemUseLine, PlayerFields,
+    PlayerReqState, RandPropPointsView, RandomSuffixView, ReqFields,
 };
 pub use item_text::ItemTextRead;
 pub use layout_cache::PlacedFrame;
@@ -576,7 +580,7 @@ pub use ui_scale::resolve_ui_scale;
 pub use unit::{
     grey_band, level_reads_unknown, parse_unit_token, power_token, split_name, unit_is_grey,
     unknownobject, ComboBank, ComboBanks, Hop, Hops, HostBases, PlayerRecord, SelectionRequest,
-    UnitBase, UnitCounts, UnitGuids, UnitState, UnitTokenParse, PET_OF_ANYONE,
+    UnheldMember, UnitBase, UnitCounts, UnitGuids, UnitState, UnitTokenParse, PET_OF_ANYONE,
 };
 pub use vehicle::{
     AimRec, AimUnit, PowerDisplayView, VehicleIndicatorView, VehicleRead, VehicleRequest,
@@ -802,8 +806,8 @@ const SCROLLFRAME_SCRIPTS: &[&str] = &[
 /// the Slider's `+0x330`; `OnMinMaxChanged` fires from `SetMinMaxValues` on a new range
 /// ([`statusbar`]).
 const VALUE_SCRIPTS: &[&str] = &["OnValueChanged", "OnMinMaxChanged"];
-/// Model and the character models (`0x95f420`), fired by the tick's model pass
-/// (`tick_model_panes`): `OnUpdateModel` at the top of a visible pane's paint, `OnAnimFinished`
+/// Model and the character models (`0x95f420`), fired by the render
+/// ([`UiScript::paint_panes`]): `OnUpdateModel` at the top of a visible pane's paint, `OnAnimFinished`
 /// when the armed sequence completes.
 const MODEL_SCRIPTS: &[&str] = &["OnUpdateModel", "OnAnimFinished"];
 /// ColorSelect (`0x96dc50`), slot `+0x338`, fired by its `SetColorRGB`.

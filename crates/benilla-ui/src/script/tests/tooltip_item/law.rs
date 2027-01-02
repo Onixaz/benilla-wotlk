@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::{axe, lines_of, right_color, script};
+use super::{axe, lines_of, right_color, script, with_chr_tables};
 use crate::script::*;
 
 #[test]
@@ -69,8 +69,9 @@ fn item_line_law_and_red_requirements() {
         skills: HashMap::new(),
         ..Default::default()
     });
-    s.run(
-        r#"
+    with_chr_tables(|| {
+        s.run(
+            r#"
         local a = CreateFrame("Button", "Slot"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
         local tt = CreateFrame("GameTooltip", "TT")
         tt:SetOwner(a, "ANCHOR_RIGHT")
@@ -79,6 +80,7 @@ fn item_line_law_and_red_requirements() {
     "#,
     )
     .unwrap();
+    });
     let lines = lines_of(&mut s);
     let texts: Vec<&str> = lines.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(
@@ -141,8 +143,9 @@ fn red_lines_track_player_state() {
         skills: HashMap::new(),
         ..Default::default()
     });
-    s.run(
-        r#"
+    with_chr_tables(|| {
+        s.run(
+            r#"
         local a = CreateFrame("Button", "Slot2"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
         local tt = CreateFrame("GameTooltip", "TT")
         tt:SetOwner(a, "ANCHOR_RIGHT")
@@ -150,6 +153,7 @@ fn red_lines_track_player_state() {
     "#,
     )
     .unwrap();
+    });
     let lines = lines_of(&mut s);
     let find = |needle: &str| {
         lines
@@ -186,7 +190,12 @@ fn verified_families_signable_locked_resists_known() {
                 start_quest: 42,
                 lock_id: 7,
                 resistances: [5, 5, 5, 5, 5, 5],
-                spell_triggers: vec![(6, 2020, "Recipe: Stew".into())],
+                spell_lines: vec![ItemSpellLine {
+                    trigger: 6,
+                    spell: 2020,
+                    text: "Recipe: Stew".into(),
+                    ..Default::default()
+                }],
                 taught: Some((2020, false)),
                 description: "Sign here.".into(),
                 ..Default::default()

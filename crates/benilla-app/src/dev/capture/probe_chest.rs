@@ -23,11 +23,11 @@ use bevy::prelude::*;
 use benilla_protocol::EntityKind;
 
 use super::probes::ProbeClock;
+use crate::frames::loot::{LootKneel, LootLatch, LootState};
 use crate::player::Player;
 use crate::target::click::{resolve_go_action, GoAction};
 use crate::target::lock::GoLockInputs;
 use crate::units::creature_anim::AnimDriver;
-use crate::windows::loot::{LootKneel, LootLatch, LootState};
 use benilla_session::net::{
     ChatKind, ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer,
 };
@@ -186,7 +186,7 @@ fn chest_probe(
     player: Res<Player>,
     objects: Query<NearbyObject, Without<SelfPlayer>>,
     mut go_inputs: GoLockInputs,
-    actions: Res<crate::windows::action::PlayerActions>,
+    actions: Res<crate::frames::action::PlayerActions>,
     loot: Res<LootState>,
     latch: Res<LootLatch>,
     kneel: Res<LootKneel>,

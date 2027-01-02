@@ -75,6 +75,17 @@ impl ItemIdleRoll {
         self.pending = None;
     }
 
+    /// Goes on at `now_ms` from where a model frame's scene stood at `since_ms`
+    /// ([`crate::ui_host::portrait::resume_frame_scene`]): a due arm asked for before the stop moves on by
+    /// the span, one asked for while it stood opens now.
+    pub(crate) fn resume_clock(&mut self, since_ms: i64, now_ms: i64) {
+        if let Some(due) = &mut self.pending {
+            let shift = now_ms - due.clock.now_ms.max(since_ms);
+            due.clock.now_ms += shift;
+            due.clock.prev_ms += shift;
+        }
+    }
+
     /// Make the arm that is due, if any: roll a variation by frequency (`0x826e60` at `0x832cdf`),
     /// then its replay count (`0x826b21`), and mark the slot for the loop-end rolls (`0x832d9a`),
     /// which draw the same two. A booth bake also takes it at once,
@@ -118,7 +129,12 @@ pub(crate) fn roll_item_idle(
     time: Res<Time>,
     clock: Option<Res<AnimClock>>,
     mut rng: ResMut<AnimRng>,
-    mut items: Query<(&mut ItemIdleRoll, &ModelAnimations, &mut AnimPlayer)>,
+    // A model frame's scene that stands has no time advance, so no loop ends to roll at
+    // (`0x81c9c0` only at its shown frame's update, `0x960313`).
+    mut items: Query<
+        (&mut ItemIdleRoll, &ModelAnimations, &mut AnimPlayer),
+        Without<benilla_world::rig_anim::SceneStopped>,
+    >,
 ) {
     let clock = clock.map_or_else(|| AnimClock::from_time(&time), |c| *c);
     for (mut roll, anims, mut player) in &mut items {
@@ -248,6 +264,102 @@ mod tests {
         assert!((seek - 0.1).abs() < 1e-6, "…from that end: {seek}");
         let root = world.get::<AnimPlayer>(item).unwrap().root().unwrap();
         assert_eq!(root.current.start_ms, end as i64);
+    }
+
+    /// A hidden pane's Stand rolls nothing while its scene stands, and, shown again, rolls at the
+    /// end of the loop it went on with: the pane's scene has no time advance while hidden
+    /// (`0x81c9c0` only at its shown frame's update, `0x960313`; hidden, `0x491871`), so no loop
+    /// end passes (`0x82e790` at `0x8323dc`) and no roll draws.
+    #[test]
+    fn a_hidden_panes_stand_rolls_nothing_while_its_scene_stands() {
+        use benilla_world::rig_anim::{resume_scene, stop_scene};
+        let anims = two_stands(true);
+        let mut expect = AnimRng::default();
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<AnimRng>();
+        let item = world
+            .spawn((
+                ItemIdleRoll::new(0, AnimClock::at(250)),
+                anims.clone(),
+                AnimPlayer::default(),
+            ))
+            .id();
+        run_at(&mut world, 400);
+        let first_idx = anims.pick_variation_index(0, expect.draw()).unwrap();
+        let first = &anims.clips[first_idx as usize];
+        expect.replay_count(first.replay);
+        let end = 250 + u64::from(first.duration_ms());
+        // Hidden 50 ms before the loop's end, for ten loops' worth.
+        run_at(&mut world, end - 50);
+        let stood = playing(&mut world, item).1;
+        let stood_end = world
+            .get::<AnimPlayer>(item)
+            .and_then(|p| p.root())
+            .map(|r| r.current.end_ms)
+            .unwrap();
+        stop_scene(&mut world, &[item]);
+        for k in 1..=10 {
+            run_at(&mut world, end - 50 + k * 1000);
+        }
+        assert_eq!(
+            *world.resource::<AnimRng>(),
+            expect,
+            "no loop end passed while it stood: no draw"
+        );
+        assert_eq!(playing(&mut world, item).0, first_idx);
+        // Shown again at 20 s: 50 ms to the end it stood before.
+        world
+            .resource_mut::<Time>()
+            .advance_to(Duration::from_millis(20_000));
+        resume_scene(&mut world, &[item]);
+        run_at(&mut world, 20_000);
+        let (clip_idx, seek) = playing(&mut world, item);
+        assert_eq!(clip_idx, first_idx);
+        assert_eq!(seek, stood, "it goes on from where it stood");
+        run_at(&mut world, 20_100);
+        let second_idx = anims.pick_variation_index(0, expect.draw()).unwrap();
+        assert_eq!(playing(&mut world, item).0, second_idx, "the end rolls");
+        let root = world.get::<AnimPlayer>(item).unwrap().root().unwrap();
+        assert_eq!(
+            root.current.start_ms,
+            stood_end - 1 + 20_000 - (end as i64 - 50),
+            "at the loop's last millisecond it stood before (`0x832384`), moved on by the span it stood"
+        );
+    }
+
+    /// A Stand arm due when the scene stood opens when it goes on, moved on by the span it stood;
+    /// one asked for while it stood was asked for at the standing time, so it opens now.
+    #[test]
+    fn a_due_stand_arm_goes_on_with_its_scene() {
+        let anims = two_stands(true);
+        let start = |ask: i64| {
+            let mut roll = ItemIdleRoll::new(0, AnimClock::at(ask));
+            roll.resume_clock(2_000, 7_000);
+            let mut player = AnimPlayer::default();
+            let mut rng = AnimRng::default();
+            assert!(roll.arm_due(&mut rng, &anims, &mut player));
+            player.root().unwrap().current.start_ms
+        };
+        let opens = |ask: i64| {
+            let mut player = AnimPlayer::default();
+            ItemIdleRoll::new(0, AnimClock::at(ask)).arm_due(
+                &mut AnimRng::default(),
+                &anims,
+                &mut player,
+            );
+            player.root().unwrap().current.start_ms
+        };
+        assert_eq!(
+            start(1_000),
+            opens(6_000),
+            "asked before: on by the 5 s it stood"
+        );
+        assert_eq!(
+            start(3_000),
+            opens(7_000),
+            "asked while it stood: it opens now"
+        );
     }
 
     /// The weights the player gives each playing clip on bone 0.

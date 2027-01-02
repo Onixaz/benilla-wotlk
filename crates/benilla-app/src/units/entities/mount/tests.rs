@@ -389,7 +389,7 @@ fn the_local_dismount_drops_or_holds_the_copy_in_its_call() {
         ))
         .id();
     fresh(&mut world, me);
-    crate::windows::shapeshift::dismount(&mut world);
+    crate::frames::shapeshift::dismount(&mut world);
     let store = world.get::<ObjectStore>(me).unwrap();
     assert!(!store.0.unit_is_mounted(), "dropped in the call");
     assert_eq!(store.0.unit_mount_copy(), 0, "no copy left");
@@ -410,7 +410,7 @@ fn the_local_dismount_drops_or_holds_the_copy_in_its_call() {
             state: crate::units::vehicle::SEATED,
         })
         .id();
-    crate::windows::shapeshift::dismount(&mut world);
+    crate::frames::shapeshift::dismount(&mut world);
     let store = world.get::<ObjectStore>(me).unwrap();
     assert!(!store.0.unit_is_mounted(), "held in the call");
     assert_eq!(store.0.unit_mount_copy(), 25_871, "the copy stays");

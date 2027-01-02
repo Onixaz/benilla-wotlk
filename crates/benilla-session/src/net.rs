@@ -1993,7 +1993,7 @@ pub enum ClientCommand {
         target: u64,
     },
     /// `CMSG_BEGIN_TRADE`: accept a request; the server sends `OPEN_WINDOW` to both. Sent only by
-    /// `benilla-app`'s `windows::trade::answer_trade_request`.
+    /// `benilla-app`'s `frames::trade::answer_trade_request`.
     BeginTrade,
     /// `CMSG_IGNORE_TRADE` (`0x119`): the refusal ladder's ignore leg; vmangos answers the
     /// initiator `TRADE_STATUS_IGNORE_YOU`.
@@ -2024,14 +2024,14 @@ pub enum ClientCommand {
     ClearTradeItem {
         trade_slot: u8,
     },
-    /// `CMSG_LOGOUT_REQUEST`: `SMSG_LOGOUT_COMPLETE` becomes a [`LoggedOutMessage`] and a
-    /// reconnect to character select.
+    /// `CMSG_LOGOUT_REQUEST`: `SMSG_LOGOUT_COMPLETE` runs the game's destroy (`benilla-app`'s
+    /// `game_destroy`) and a reconnect to character select.
     Logout,
     /// `CMSG_LOGOUT_CANCEL`; acked by `SMSG_LOGOUT_CANCEL_ACK`.
     LogoutCancel,
     /// `CMSG_JOIN_CHANNEL`: `/join` and the zone auto-join. `channel_id` (the name's
     /// `ChatChannels.dbc` row, 0 for a custom channel), `auto_joined` and `voice` ride only
-    /// 3.3.5a's body; `benilla-app`'s `windows::chat::ChannelState::join_command` fills them.
+    /// 3.3.5a's body; `benilla-app`'s `frames::chat::ChannelState::join_command` fills them.
     JoinChannel {
         name: String,
         password: String,
@@ -2647,13 +2647,6 @@ pub struct CharActionResultMessage {
     pub code: u8,
 }
 
-/// `SMSG_CHARACTER_LOGIN_FAILED`: the picked character was refused. `result` is the raw reason,
-/// read by the glue manager (`benilla-app`'s `ui::script::glue_mgr`).
-#[derive(Message, Clone, Copy)]
-pub struct CharacterLoginFailedMessage {
-    pub result: u8,
-}
-
 /// We entered the world.
 #[derive(Message)]
 pub struct EnteredWorldMessage {
@@ -2683,10 +2676,6 @@ pub struct BillingTimeRested(pub u32);
 pub struct ServerSaidMessage {
     pub text: String,
 }
-
-/// `SMSG_LOGOUT_COMPLETE`: back to character select. The drain tears down our own entity.
-#[derive(Message)]
-pub struct LoggedOutMessage;
 
 /// A login stage, shown as its `LOGIN_STATE_*` string.
 #[derive(Message, Clone, Copy)]
@@ -2839,12 +2828,6 @@ pub struct KnockBackMessage {
     /// Its place among the frame's forced-move packets ([`ForcedMoveArrivals`]).
     pub arrival: u64,
 }
-
-/// `SMSG_TRANSFER_PENDING` as it arrives. The loading screen raises on it, not on
-/// [`PendingTransfer`]: AzerothCore sends `SMSG_NEW_WORLD` right behind it, and the worldport
-/// takes the latch in the same drain, before any reader of the resource runs.
-#[derive(Message, Clone, Copy)]
-pub struct TransferPendingMessage(pub PendingTransferInfo);
 
 /// A cross-map worldport: snap, swap the map, ack if required.
 #[derive(Message, Clone, Copy)]

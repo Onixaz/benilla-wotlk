@@ -38,15 +38,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // `strsplit(delimiters, str [, pieces])`: split at every byte in `delimiters`, empty pieces
-    // kept; with `pieces` > 0 the last piece is the unsplit remainder. `pieces` of 1 answers the
-    // whole string.
+    // kept; with `pieces` > 0 the last piece is the unsplit remainder. `pieces` of 1, or below 0,
+    // answers the whole string. `pieces` is `luaL_optinteger`'s (`0x816a8d`): half to even, and
+    // NaN or anything past the 32-bit range is -2147483648, the whole string.
     g.set(
         "strsplit",
         lua.create_function(
-            |lua, (delims, s, pieces): (mlua::String, mlua::String, Option<i64>)| {
+            |lua, (delims, s, pieces): (mlua::String, mlua::String, Option<f64>)| {
                 let delims = delims.as_bytes().to_vec();
                 let bytes = s.as_bytes();
-                let pieces = pieces.unwrap_or(0);
+                let pieces = i64::from(pieces.map_or(0, super::binding_abi::tointeger));
                 let mut out = Vec::new();
                 let mut start = 0;
                 if pieces == 0 || pieces > 1 {

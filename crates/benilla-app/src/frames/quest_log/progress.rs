@@ -1,0 +1,857 @@
+//! The quest progress lines, raised from the packets as 12340 raises them: the `SMSG_QUESTUPDATE_*`
+//! group (`0x6d8030`), the forced removal (`0x6d8370`) and the item push's quest-item check
+//! (`0x6d7de0`). Each line names the quest through the template cache and fires
+//! `QUEST_WATCH_UPDATE` with the quest's log row. The completed-quest answer (`0x5b5190`) lands
+//! here too, as it fires its event from the packet.
+
+use benilla_protocol::messages::{
+    quest_flags, quest_slot_state, ItemPushResult, QuestLogSlot, QuestTemplate,
+};
+use benilla_protocol::{SessionEvent, SessionEventKind};
+use benilla_ui::script::{ScriptValue, UiScript};
+use benilla_ui::strings::{fill, Arg};
+use bevy::prelude::*;
+
+use super::{QuestExpiries, QuestLog, QuestLogMarks, GO_OBJECTIVE_BIT};
+use crate::frames::action::Shown;
+use crate::game_world::go_templates::GameObjectTemplates;
+use crate::items::Items;
+use crate::net::NetHandlerApp;
+use crate::ui_host::script::live::UiEvents;
+use crate::units::names::NameCache;
+#[cfg(test)]
+use benilla_session::net::ClientCommand;
+use benilla_session::net::NetCommands;
+
+/// One progress packet, announced in its handler's turn by [`announce_notices`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuestNotice {
+    /// `SMSG_QUESTUPDATE_ADD_KILL`: `entry` a creature, or `(-id)|0x80000000` for a GameObject.
+    Kill {
+        quest_id: u32,
+        entry: u32,
+        count: u32,
+        required: u32,
+    },
+    /// `SMSG_QUESTUPDATE_ADD_PVP_KILL`.
+    PvpKill { quest_id: u32, count: u32 },
+    /// `SMSG_QUESTUPDATE_COMPLETE`.
+    Complete { quest_id: u32 },
+    /// `SMSG_QUESTUPDATE_FAILED`, or `_FAILEDTIMER` when `timed`.
+    Failed { quest_id: u32, timed: bool },
+    /// `SMSG_QUEST_FORCE_REMOVE`.
+    ForceRemoved { quest_id: u32 },
+    /// `SMSG_ITEM_PUSH_RESULT` to the player: the entry, the count added and the bags' total.
+    ItemPush { item: u32, count: u32, total: u32 },
+    /// An item push held for one logged quest's template, which 12340's callback finishes
+    /// (`0x6d7d70`).
+    ItemPushFor {
+        quest_id: u32,
+        item: u32,
+        count: u32,
+        total: u32,
+    },
+}
+
+/// The packet handlers that queue the notices.
+pub(super) fn register(app: &mut App) {
+    use SessionEventKind as K;
+    app.net_handler(K::QuestObjectiveKill, on_kill)
+        .net_handler(K::QuestObjectivePvpKill, on_pvp_kill)
+        .net_handler(K::QuestObjectivesComplete, on_complete)
+        .net_handler(K::QuestFailed, on_failed)
+        .net_handler(K::QuestForceRemoved, on_force_removed)
+        .net_handler(K::QuestsCompleted, on_quests_completed)
+        .net_handler(K::ItemPushResult, on_item_push)
+        // The template callback finishes an item push held for it (`0x6d7d70`), registered after the cache's own handler.
+        .net_handler(K::QuestTemplate, on_template_landed);
+}
+
+/// Announce the queued notices in the calling handler's turn: the line and `QUEST_WATCH_UPDATE` fire from the packet (`0x6d82e9`, `0x6d8241`), ahead of the frame's `QUEST_LOG_UPDATE`.
+fn announce_in_turn(ui: &mut UiEvents) {
+    ui.world(announce_notices);
+}
+
+fn on_template_landed(
+    In(ev): In<SessionEvent>,
+    marks: Res<QuestLogMarks>,
+    mut ui: ResMut<UiEvents>,
+) {
+    let SessionEvent::QuestTemplate(t) = ev else {
+        return;
+    };
+    let held = marks
+        .notices
+        .iter()
+        .any(|n| matches!(n, QuestNotice::ItemPushFor { quest_id, .. } if *quest_id == t.quest_id));
+    if held {
+        announce_in_turn(&mut ui);
+    }
+}
+
+fn on_kill(In(ev): In<SessionEvent>, mut log: ResMut<QuestLogMarks>, mut ui: ResMut<UiEvents>) {
+    if let SessionEvent::QuestObjectiveKill {
+        quest_id,
+        entry,
+        count,
+        required,
+    } = ev
+    {
+        log.notices.push(QuestNotice::Kill {
+            quest_id,
+            entry,
+            count,
+            required,
+        });
+        announce_in_turn(&mut ui);
+    }
+}
+
+fn on_pvp_kill(In(ev): In<SessionEvent>, mut log: ResMut<QuestLogMarks>, mut ui: ResMut<UiEvents>) {
+    if let SessionEvent::QuestObjectivePvpKill { quest_id, count } = ev {
+        log.notices.push(QuestNotice::PvpKill { quest_id, count });
+        announce_in_turn(&mut ui);
+    }
+}
+
+fn on_complete(In(ev): In<SessionEvent>, mut log: ResMut<QuestLogMarks>, mut ui: ResMut<UiEvents>) {
+    if let SessionEvent::QuestObjectivesComplete { quest_id } = ev {
+        log.notices.push(QuestNotice::Complete { quest_id });
+        announce_in_turn(&mut ui);
+    }
+}
+
+fn on_failed(In(ev): In<SessionEvent>, mut log: ResMut<QuestLogMarks>, mut ui: ResMut<UiEvents>) {
+    if let SessionEvent::QuestFailed { quest_id, timed } = ev {
+        log.notices.push(QuestNotice::Failed { quest_id, timed });
+        announce_in_turn(&mut ui);
+    }
+}
+
+fn on_force_removed(
+    In(ev): In<SessionEvent>,
+    mut log: ResMut<QuestLogMarks>,
+    mut ui: ResMut<UiEvents>,
+) {
+    if let SessionEvent::QuestForceRemoved { quest_id } = ev {
+        log.notices.push(QuestNotice::ForceRemoved { quest_id });
+        announce_in_turn(&mut ui);
+    }
+}
+
+/// The completed-quest answer stores the ids and fires `QUEST_QUERY_COMPLETE` from the packet (`0x5b5190`, `0x5b5270`).
+fn on_quests_completed(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
+    if let SessionEvent::QuestsCompleted(ids) = ev {
+        ui.write(move |script| script.set_quests_completed(ids));
+        ui.fire("QUEST_QUERY_COMPLETE", vec![]);
+    }
+}
+
+/// Only a push to the player itself reaches the quest-item check: its object's guid against the active player's (`0x6d7df3`, `0x6d7df8`).
+fn on_item_push(
+    In(ev): In<SessionEvent>,
+    mut log: ResMut<QuestLogMarks>,
+    me: super::OwnPlayer,
+    mut ui: ResMut<UiEvents>,
+) {
+    if let SessionEvent::ItemPushResult(p) = ev {
+        if me.get().is_some_and(|(_, guid)| guid == p.player_guid) {
+            log.notices.push(item_push(&p));
+            announce_in_turn(&mut ui);
+        }
+    }
+}
+
+fn item_push(p: &ItemPushResult) -> QuestNotice {
+    QuestNotice::ItemPush {
+        item: p.item_entry,
+        count: p.count,
+        total: p.total_count,
+    }
+}
+
+/// What a notice needs from the world besides the template cache.
+pub(super) struct Lookups<'a> {
+    pub(super) store: Option<&'a benilla_protocol::ObjectFields>,
+    pub(super) names: &'a NameCache,
+    pub(super) gos: Option<&'a GameObjectTemplates>,
+    pub(super) items: &'a Items,
+    pub(super) commands: &'a NetCommands,
+}
+
+impl Lookups<'_> {
+    /// The player's slot holding `quest_id`.
+    fn slot_of(&self, quest_id: u32) -> Option<QuestLogSlot> {
+        self.store.and_then(|s| {
+            (0..benilla_protocol::messages::PLAYER_QUEST_LOG_SLOTS)
+                .filter_map(|slot| s.player_quest_log(slot))
+                .find(|l| l.quest_id == quest_id)
+        })
+    }
+
+    /// The player's slot state for `quest_id`, 0 when it holds no slot.
+    fn slot_state(&self, quest_id: u32) -> u8 {
+        self.slot_of(quest_id).map_or(0, |l| l.state)
+    }
+}
+
+/// One line the announce shows, then the watch row it signals, if any, then the auto-complete it tests.
+#[derive(Debug, PartialEq)]
+pub(super) struct Announce {
+    pub(super) key: &'static str,
+    pub(super) args: Vec<AnnounceArg>,
+    /// `QUEST_WATCH_UPDATE`'s quest, whose row the event carries.
+    pub(super) watch: Option<u32>,
+    /// An auto-complete quest (`0x6d7d1b`), whose completion test and send follow the line and its event (`0x6d7d35`, `0x6d7d59`).
+    pub(super) complete: Option<u32>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum AnnounceArg {
+    S(String),
+    D(u32),
+}
+
+fn line(key: &'static str, args: Vec<AnnounceArg>, watch: Option<u32>) -> Announce {
+    Announce {
+        key,
+        args,
+        watch,
+        complete: None,
+    }
+}
+
+/// Resolve the queued notices into lines, in order. A notice whose quest-item check waits on a
+/// template comes back held, for the next pass.
+pub(super) fn resolve(
+    log: &QuestLog,
+    expiries: &mut QuestExpiries,
+    notices: Vec<QuestNotice>,
+    w: &Lookups<'_>,
+) -> (Vec<Announce>, Vec<QuestNotice>) {
+    let mut out = Vec::new();
+    let mut held = Vec::new();
+    for notice in notices {
+        match notice {
+            QuestNotice::Kill {
+                quest_id,
+                entry,
+                count,
+                required,
+            } => {
+                if expired(expiries, quest_id, w) {
+                    continue;
+                }
+                let template = log.template(quest_id, w.commands);
+                // An objective with its own text names the line.
+                if let Some(o) = template.and_then(|t| {
+                    t.objectives
+                        .iter()
+                        .find(|o| o.creature_or_go == entry && !o.text.is_empty())
+                }) {
+                    out.push(line(
+                        "ERR_QUEST_ADD_FOUND_SII",
+                        vec![
+                            AnnounceArg::S(o.text.clone()),
+                            AnnounceArg::D(count),
+                            AnnounceArg::D(required),
+                        ],
+                        Some(quest_id),
+                    ));
+                    continue;
+                }
+                // Else the cached creature or GameObject name; an uncached one shows nothing.
+                let (key, name) = if entry & GO_OBJECTIVE_BIT == 0 {
+                    (
+                        "ERR_QUEST_ADD_KILL_SII",
+                        w.names
+                            .resolve_creature(entry, 0, w.commands)
+                            .map(str::to_string),
+                    )
+                } else {
+                    (
+                        "ERR_QUEST_ADD_FOUND_SII",
+                        w.gos
+                            .and_then(|g| g.name_by_entry(entry & !GO_OBJECTIVE_BIT, w.commands))
+                            .map(str::to_string),
+                    )
+                };
+                if let Some(name) = name {
+                    out.push(line(
+                        key,
+                        vec![
+                            AnnounceArg::S(name),
+                            AnnounceArg::D(count),
+                            AnnounceArg::D(required),
+                        ],
+                        Some(quest_id),
+                    ));
+                }
+            }
+            QuestNotice::PvpKill { quest_id, count } => {
+                if expired(expiries, quest_id, w) {
+                    continue;
+                }
+                if let Some(t) = log.template(quest_id, w.commands) {
+                    out.push(line(
+                        "ERR_QUEST_ADD_PLAYER_KILL_SII",
+                        vec![AnnounceArg::D(count), AnnounceArg::D(t.players_slain)],
+                        Some(quest_id),
+                    ));
+                }
+            }
+            QuestNotice::Complete { quest_id } => {
+                if expired(expiries, quest_id, w) {
+                    continue;
+                }
+                match log.template(quest_id, w.commands) {
+                    // No end text: the bare line, and no watch signal.
+                    Some(t) if t.end_text.is_empty() => {
+                        out.push(line("ERR_QUEST_UNKNOWN_COMPLETE", vec![], None));
+                    }
+                    Some(t) => out.push(line(
+                        "ERR_QUEST_OBJECTIVE_COMPLETE_S",
+                        vec![AnnounceArg::S(t.end_text.clone())],
+                        Some(quest_id),
+                    )),
+                    None => {}
+                }
+            }
+            QuestNotice::Failed { quest_id, timed } => {
+                // The expiry is read before the timer arm marks the quest.
+                let was_expired = expired(expiries, quest_id, w);
+                if timed {
+                    expiries.mark(quest_id);
+                }
+                if was_expired {
+                    continue;
+                }
+                if let Some(t) = log.template(quest_id, w.commands) {
+                    out.push(line(
+                        "ERR_QUEST_FAILED_S",
+                        vec![AnnounceArg::S(t.title.clone())],
+                        None,
+                    ));
+                }
+            }
+            QuestNotice::ForceRemoved { quest_id } => {
+                if let Some(t) = log.template(quest_id, w.commands) {
+                    out.push(line(
+                        "ERR_QUEST_FORCE_REMOVED_S",
+                        vec![AnnounceArg::S(t.title.clone())],
+                        None,
+                    ));
+                }
+            }
+            QuestNotice::ItemPush { item, count, total } => {
+                // Each logged, unexpired quest in slot order; the first that asks for the item
+                // ends the walk. An uncached template is asked and finished by its own pass.
+                let Some(store) = w.store else { continue };
+                for slot in 0..benilla_protocol::messages::PLAYER_QUEST_LOG_SLOTS {
+                    let Some(log_slot) = store.player_quest_log(slot) else {
+                        continue;
+                    };
+                    let quest_id = log_slot.quest_id;
+                    if quest_id as i32 <= 0 || expiries.is_expired(quest_id) {
+                        continue;
+                    }
+                    match log.template(quest_id, w.commands) {
+                        Some(t) => {
+                            let push = Push { item, count, total };
+                            if quest_item_loot(t, push, w, &mut out) {
+                                break;
+                            }
+                        }
+                        None if log.template_answered_unknown(quest_id) => {}
+                        None => held.push(QuestNotice::ItemPushFor {
+                            quest_id,
+                            item,
+                            count,
+                            total,
+                        }),
+                    }
+                }
+            }
+            QuestNotice::ItemPushFor {
+                quest_id,
+                item,
+                count,
+                total,
+            } => match log.template(quest_id, w.commands) {
+                Some(t) => {
+                    quest_item_loot(t, Push { item, count, total }, w, &mut out);
+                }
+                None if log.template_answered_unknown(quest_id) => {}
+                None => held.push(QuestNotice::ItemPushFor {
+                    quest_id,
+                    item,
+                    count,
+                    total,
+                }),
+            },
+        }
+    }
+    (out, held)
+}
+
+/// 12340's expiry test (`0x6d8030`): the client's timer mark, else the slot's fail bit.
+fn expired(expiries: &QuestExpiries, quest_id: u32, w: &Lookups<'_>) -> bool {
+    expiries.is_expired(quest_id) || w.slot_state(quest_id) & quest_slot_state::FAIL != 0
+}
+
+/// One item push: the entry, the count added and the bags' total.
+#[derive(Clone, Copy)]
+struct Push {
+    item: u32,
+    count: u32,
+    total: u32,
+}
+
+/// `0x6d7c30`: whether `template` collects `item`, which ends the slot walk, and its line when the
+/// push carried the count past what the bags held, marked for the auto-complete test that follows
+/// it on a quest flagged `0x10000` (`0x6d7d1b`). An uncached item shows nothing.
+fn quest_item_loot(
+    template: &QuestTemplate,
+    Push { item, count, total }: Push,
+    w: &Lookups<'_>,
+    out: &mut Vec<Announce>,
+) -> bool {
+    let Some(&(_, required)) = template
+        .required_items
+        .iter()
+        .find(|&&(id, _)| id != 0 && id == item)
+    else {
+        return false;
+    };
+    let Some(name) = w
+        .items
+        .template(item, 0, w.commands)
+        .map(|t| t.name.clone())
+    else {
+        return true;
+    };
+    if total as i32 - count as i32 >= required as i32 {
+        return true;
+    }
+    let auto = template.flags & quest_flags::AUTO_COMPLETE != 0;
+    out.push(Announce {
+        complete: auto.then_some(template.quest_id),
+        ..line(
+            "ERR_QUEST_ADD_ITEM_SII",
+            vec![
+                AnnounceArg::S(name),
+                AnnounceArg::D(total.min(required)),
+                AnnounceArg::D(required),
+            ],
+            Some(template.quest_id),
+        )
+    });
+    true
+}
+
+/// Announce the queued notices at the handler's step, each resolved as it comes up and its line shown with the `World` lent; a notice whose quest-item check waits on a template stays queued for that template's answer. With no VM the notices wait.
+fn announce_notices(world: &mut World) {
+    let Some(mut vm) = world
+        .get_non_send_resource::<UiScript>()
+        .map(UiScript::share)
+    else {
+        return;
+    };
+    let notices = world
+        .get_resource_mut::<QuestLogMarks>()
+        .map(|mut marks| std::mem::take(&mut marks.notices))
+        .unwrap_or_default();
+    for notice in notices {
+        let lines = match world.run_system_cached_with(resolve_notice, notice) {
+            Ok(lines) => lines,
+            Err(e) => {
+                warn!("ui_quest_log: a progress notice was not resolved: {e}");
+                continue;
+            }
+        };
+        for line in lines {
+            // One line (`0x6d7cfb`, `0x6d82e9`), then its `QUEST_WATCH_UPDATE` with the quest's log row read at the raise (`0x6d7d03`, `0x6d7d13`), then an auto-complete quest's completion test and send (`0x6d7d35`, `0x6d7d59`): each at its own step, after the listeners of the one before.
+            let args: Vec<Arg<'_>> = line
+                .args
+                .iter()
+                .map(|x| match x {
+                    AnnounceArg::S(s) => Arg::S(s),
+                    AnnounceArg::D(d) => Arg::D(i64::from(*d)),
+                })
+                .collect();
+            let text = vm
+                .lua()
+                .globals()
+                .get::<String>(line.key)
+                .ok()
+                .map(|t| fill(&t, &args))
+                .filter(|t| !t.is_empty());
+            if let Some(text) = text {
+                let shown = Shown::keyed(line.key, text);
+                crate::frames::action::show_at_step(world, &mut vm, "ui_quest_log", shown);
+            }
+            if let Some(quest_id) = line.watch {
+                crate::ui_host::script::safe_world::lend_to(world, &mut vm, |s| {
+                    let index = s.quest_log_index(quest_id);
+                    s.fire_event("QUEST_WATCH_UPDATE", vec![ScriptValue::Int(index as i64)]);
+                });
+            }
+            if let Some(quest_id) = line.complete {
+                super::rows::auto_complete_now(world, quest_id);
+            }
+        }
+    }
+}
+
+/// One notice resolved against the caches and our slots as they stand at its step; what waits on a template goes back on the queue.
+fn resolve_notice(
+    In(notice): In<QuestNotice>,
+    me: super::OwnPlayer,
+    (log, mut marks, mut expiries): (
+        Res<QuestLog>,
+        ResMut<QuestLogMarks>,
+        NonSendMut<QuestExpiries>,
+    ),
+    names: Res<NameCache>,
+    gos: Option<Res<GameObjectTemplates>>,
+    items: Res<Items>,
+    commands: Res<NetCommands>,
+) -> Vec<Announce> {
+    let lookups = Lookups {
+        store: me.get().map(|(s, _)| &s.0),
+        names: &names,
+        gos: gos.as_deref(),
+        items: &items,
+        commands: &commands,
+    };
+    let (resolved, held) = resolve(&log, &mut expiries, vec![notice], &lookups);
+    marks.notices.extend(held);
+    resolved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_protocol::field::FIELD_PLAYER_QUEST_LOG_1_1;
+    use benilla_protocol::messages::QuestObjective;
+
+    const QUEST: u32 = 33;
+
+    fn template() -> QuestTemplate {
+        let mut t = QuestTemplate {
+            quest_id: QUEST,
+            title: "Wolves Across the Border".into(),
+            end_text: "Return to Eagan Peltskinner.".into(),
+            players_slain: 5,
+            ..Default::default()
+        };
+        t.objectives[0] = QuestObjective {
+            creature_or_go: 299,
+            required_count: 8,
+            ..Default::default()
+        };
+        t.objectives[1] = QuestObjective {
+            creature_or_go: 0x8000_0000 | 1561,
+            required_count: 1,
+            text: "Ember found".into(),
+            ..Default::default()
+        };
+        t.required_items[0] = (750, 8);
+        t
+    }
+
+    /// Resolve `notices` with the quest in slot 0 at `state`, the template cached.
+    fn run(notices: Vec<QuestNotice>, state: u32) -> (Vec<Announce>, QuestExpiries) {
+        let mut log = QuestLog::default();
+        log.insert_template(template());
+        let store = benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_PLAYER_QUEST_LOG_1_1, QUEST),
+            (FIELD_PLAYER_QUEST_LOG_1_1 + 1, state),
+        ]);
+        let mut names = NameCache::default();
+        names.insert_creature(
+            299,
+            Some(crate::units::names::CreatureRecord {
+                name: "Diseased Young Wolf".into(),
+                ..Default::default()
+            }),
+        );
+        let mut items = Items::default();
+        items.insert_template(750, Some(crate::items::test_template("Tough Wolf Meat")));
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let commands = NetCommands(tx);
+        let w = Lookups {
+            store: Some(&store),
+            names: &names,
+            gos: None,
+            items: &items,
+            commands: &commands,
+        };
+        let mut expiries = QuestExpiries::default();
+        let (out, held) = resolve(&log, &mut expiries, notices, &w);
+        assert!(held.is_empty());
+        (out, expiries)
+    }
+
+    fn s(v: &str) -> AnnounceArg {
+        AnnounceArg::S(v.into())
+    }
+
+    fn d(v: u32) -> AnnounceArg {
+        AnnounceArg::D(v)
+    }
+
+    /// `0x6d8030`'s kill arm: an objective with its own text names the line, else the creature.
+    #[test]
+    fn a_kill_names_its_objective_text_else_the_creature() {
+        let (out, _) = run(
+            vec![
+                QuestNotice::Kill {
+                    quest_id: QUEST,
+                    entry: 299,
+                    count: 3,
+                    required: 8,
+                },
+                QuestNotice::Kill {
+                    quest_id: QUEST,
+                    entry: 0x8000_0000 | 1561,
+                    count: 1,
+                    required: 1,
+                },
+            ],
+            0,
+        );
+        assert_eq!(
+            out,
+            [
+                line(
+                    "ERR_QUEST_ADD_KILL_SII",
+                    vec![s("Diseased Young Wolf"), d(3), d(8)],
+                    Some(QUEST)
+                ),
+                line(
+                    "ERR_QUEST_ADD_FOUND_SII",
+                    vec![s("Ember found"), d(1), d(1)],
+                    Some(QUEST)
+                ),
+            ]
+        );
+    }
+
+    /// An uncached GameObject name shows nothing, as the reference's cache miss does.
+    #[test]
+    fn an_unnamed_gameobject_kill_shows_nothing() {
+        let (out, _) = run(
+            vec![QuestNotice::Kill {
+                quest_id: QUEST,
+                entry: 0x8000_0000 | 9999,
+                count: 1,
+                required: 2,
+            }],
+            0,
+        );
+        assert!(out.is_empty());
+    }
+
+    /// The PvP arm reads the required count from the template, the complete arm the end text.
+    #[test]
+    fn pvp_kills_and_completion_read_the_template() {
+        let (out, _) = run(
+            vec![
+                QuestNotice::PvpKill {
+                    quest_id: QUEST,
+                    count: 2,
+                },
+                QuestNotice::Complete { quest_id: QUEST },
+            ],
+            0,
+        );
+        assert_eq!(
+            out,
+            [
+                line(
+                    "ERR_QUEST_ADD_PLAYER_KILL_SII",
+                    vec![d(2), d(5)],
+                    Some(QUEST)
+                ),
+                line(
+                    "ERR_QUEST_OBJECTIVE_COMPLETE_S",
+                    vec![s("Return to Eagan Peltskinner.")],
+                    Some(QUEST)
+                ),
+            ]
+        );
+    }
+
+    /// A failed slot silences the progress arms; the first timer failure still speaks and marks
+    /// the quest, and a second is silent.
+    #[test]
+    fn a_failed_quest_is_silent_and_a_timer_failure_speaks_once() {
+        let (out, _) = run(
+            vec![QuestNotice::PvpKill {
+                quest_id: QUEST,
+                count: 2,
+            }],
+            u32::from(quest_slot_state::FAIL),
+        );
+        assert!(out.is_empty(), "slot state & 2 is expired");
+
+        let failed = || QuestNotice::Failed {
+            quest_id: QUEST,
+            timed: true,
+        };
+        let (out, log) = run(vec![failed(), failed()], 0);
+        assert_eq!(
+            out,
+            [line(
+                "ERR_QUEST_FAILED_S",
+                vec![s("Wolves Across the Border")],
+                None
+            )]
+        );
+        assert!(log.is_expired(QUEST));
+    }
+
+    /// `0x6d7c30`: a push that lifts the bags past what they held shows the capped count; one
+    /// that was already enough shows nothing.
+    #[test]
+    fn an_item_push_counts_against_the_bags_total() {
+        let push = |count, total| QuestNotice::ItemPush {
+            item: 750,
+            count,
+            total,
+        };
+        let (out, _) = run(vec![push(2, 5), push(3, 10), push(1, 9)], 0);
+        assert_eq!(
+            out,
+            [
+                line(
+                    "ERR_QUEST_ADD_ITEM_SII",
+                    vec![s("Tough Wolf Meat"), d(5), d(8)],
+                    Some(QUEST)
+                ),
+                line(
+                    "ERR_QUEST_ADD_ITEM_SII",
+                    vec![s("Tough Wolf Meat"), d(8), d(8)],
+                    Some(QUEST)
+                ),
+            ],
+            "9 - 1 >= 8: the bags already held enough"
+        );
+    }
+
+    /// `0x6d7c30`: a collected item's line on an auto-complete quest (`0x6d7d1b`) carries the quest for the completion test that follows it; without the flag it carries none, and neither sends from the resolve.
+    #[test]
+    fn an_item_push_marks_an_auto_complete_quest_for_its_test() {
+        let marked = |flags: u32| {
+            let mut log = QuestLog::default();
+            let mut t = QuestTemplate {
+                quest_id: QUEST,
+                flags,
+                ..Default::default()
+            };
+            t.required_items[0] = (750, 8);
+            log.insert_template(t);
+            let store =
+                benilla_protocol::ObjectFields::from_pairs(&[(FIELD_PLAYER_QUEST_LOG_1_1, QUEST)]);
+            let names = NameCache::default();
+            let mut items = Items::default();
+            items.insert_template(750, Some(crate::items::test_template("Tough Wolf Meat")));
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let commands = NetCommands(tx);
+            let w = Lookups {
+                store: Some(&store),
+                names: &names,
+                gos: None,
+                items: &items,
+                commands: &commands,
+            };
+            let push = QuestNotice::ItemPush {
+                item: 750,
+                count: 1,
+                total: 8,
+            };
+            let (out, _) = resolve(&log, &mut QuestExpiries::default(), vec![push], &w);
+            assert_eq!(out.len(), 1, "the line shows either way");
+            assert!(
+                !rx.try_iter()
+                    .any(|c| matches!(c, ClientCommand::QuestgiverComplete { .. })),
+                "the completion waits for the line's listeners"
+            );
+            out[0].complete
+        };
+        assert_eq!(marked(quest_flags::AUTO_COMPLETE), Some(QUEST));
+        assert_eq!(marked(0), None);
+    }
+
+    /// `GetQuestTimers`' expiry inside the call: the mark and the status re-ask once (`0x5e634a`, `0x5e582a`), the cached title for the line; an uncached template is asked and its answer owes the line (`0x5e635c`).
+    #[test]
+    fn a_timer_expiry_is_marked_and_reasked_once_in_the_call() {
+        let mut log = QuestLog::default();
+        log.insert_template(template());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let commands = NetCommands(tx);
+        let mut expiries = QuestExpiries::default();
+        assert_eq!(
+            expiries.expire_in_call(QUEST, &log, &commands),
+            Some(Some("Wolves Across the Border".to_string()))
+        );
+        assert_eq!(expiries.expire_in_call(QUEST, &log, &commands), None);
+        assert!(expiries.is_expired(QUEST));
+        assert_eq!(
+            rx.try_iter()
+                .filter(|c| matches!(c, ClientCommand::QuestgiverStatusMultipleQuery))
+                .count(),
+            1
+        );
+        assert_eq!(expiries.expire_in_call(77, &log, &commands), Some(None));
+        assert!(rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::QuestQuery { quest: 77 })));
+        assert!(expiries.take_waiting(77));
+        assert!(!expiries.take_waiting(77));
+    }
+
+    /// A logged quest whose template is not cached holds the push for its own pass.
+    #[test]
+    fn an_item_push_waits_on_an_uncached_template() {
+        let log = QuestLog::default();
+        let store = benilla_protocol::ObjectFields::from_pairs(&[(FIELD_PLAYER_QUEST_LOG_1_1, 77)]);
+        let names = NameCache::default();
+        let items = Items::default();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let commands = NetCommands(tx);
+        let w = Lookups {
+            store: Some(&store),
+            names: &names,
+            gos: None,
+            items: &items,
+            commands: &commands,
+        };
+        let (out, held) = resolve(
+            &log,
+            &mut QuestExpiries::default(),
+            vec![QuestNotice::ItemPush {
+                item: 750,
+                count: 1,
+                total: 1,
+            }],
+            &w,
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            held,
+            [QuestNotice::ItemPushFor {
+                quest_id: 77,
+                item: 750,
+                count: 1,
+                total: 1
+            }]
+        );
+        assert!(
+            rx.try_iter()
+                .any(|c| matches!(c, ClientCommand::QuestQuery { quest: 77 })),
+            "the miss asks for the template"
+        );
+    }
+}

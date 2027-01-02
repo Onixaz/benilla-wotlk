@@ -22,6 +22,9 @@ fn fixture() -> Vec<RealmInfo> {
             characters,
             realm_type,
             flags: 0,
+            lock: 0,
+            version: [0; 3],
+            build: 0,
             category,
             id: 0,
         };

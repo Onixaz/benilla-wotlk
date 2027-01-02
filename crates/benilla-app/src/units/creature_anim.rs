@@ -200,7 +200,7 @@ pub(crate) fn cancel_auto_repeat_local(
     auto_repeat: &mut crate::spell::AutoRepeatActive,
     commands: &mut Commands,
     net: &benilla_session::net::NetCommands,
-    sink: &mut dyn crate::windows::action::signals::SignalSink,
+    sink: &mut dyn crate::frames::action::signals::SignalSink,
 ) {
     let _ = crate::spell::press_cancel_auto_repeat(
         true,
@@ -218,7 +218,7 @@ pub(crate) fn clear_auto_repeat(
     entity: Option<Entity>,
     auto_repeat: &mut crate::spell::AutoRepeatActive,
     commands: &mut Commands,
-    sink: &mut dyn crate::windows::action::signals::SignalSink,
+    sink: &mut dyn crate::frames::action::signals::SignalSink,
 ) -> bool {
     crate::spell::press_cancel_auto_repeat(false, entity, auto_repeat, commands, None, sink)
 }
@@ -357,7 +357,7 @@ pub(crate) fn set_combat_mode_local(
     auto_repeat: &mut crate::spell::AutoRepeatActive,
     ecs: &mut Commands,
     net: &benilla_session::net::NetCommands,
-    sink: &mut dyn crate::windows::action::signals::SignalSink,
+    sink: &mut dyn crate::frames::action::signals::SignalSink,
 ) {
     stop_attack_local(gate, swing, ecs, queued_melee, net);
     crate::spell::auto_combat::leave_mode(modal, entity, auto_repeat, ecs, net, sink);
@@ -385,7 +385,7 @@ pub(crate) fn start_attack_local(
     sheath: &mut MessageWriter<SheathRequest>,
     commands: &mut Commands,
     net: &benilla_session::net::NetCommands,
-    sink: &mut dyn crate::windows::action::signals::SignalSink,
+    sink: &mut dyn crate::frames::action::signals::SignalSink,
 ) {
     if modal.is_some() {
         commands.queue(move |world: &mut World| {
@@ -440,7 +440,7 @@ pub(crate) fn start_attack_local(
     cancel_auto_repeat_local(Some(entity), auto_repeat, commands, net, sink);
     // The auto-ranged reason's clear (`0x6e2862` -> `0x7fe190`).
     commands.queue(|world: &mut World| {
-        if let Some(mut last) = world.get_resource_mut::<crate::windows::action::LastFailure>() {
+        if let Some(mut last) = world.get_resource_mut::<crate::frames::action::LastFailure>() {
             last.clear_auto_ranged_reason();
         }
     });
@@ -469,7 +469,7 @@ pub(crate) fn toggle_attack_local(
     sheath: &mut MessageWriter<SheathRequest>,
     commands: &mut Commands,
     net: &benilla_session::net::NetCommands,
-    sink: &mut dyn crate::windows::action::signals::SignalSink,
+    sink: &mut dyn crate::frames::action::signals::SignalSink,
 ) {
     if in_mode {
         let sent = swing.as_deref().copied().unwrap_or(read.seen).sent;
@@ -515,9 +515,9 @@ pub(crate) struct AttackSeam<'w, 's> {
     /// Our own entity.
     pub(crate) me: Query<'w, 's, Entity, With<benilla_session::net::SelfPlayer>>,
     /// The open loot, which the selection teardown closes when it loots the outgoing target.
-    pub(crate) loot: ResMut<'w, crate::windows::loot::LootState>,
+    pub(crate) loot: ResMut<'w, crate::frames::loot::LootState>,
     /// The loot latch: the teardown's close drops it, and the right-click loot legs arm it.
-    pub(crate) loot_latch: ResMut<'w, crate::windows::loot::LootLatch>,
+    pub(crate) loot_latch: ResMut<'w, crate::frames::loot::LootLatch>,
     /// `stopAutoAttackOnTargetChange`; a harness without it reads the default, off.
     pub(crate) stop_on_change: Option<Res<'w, crate::target::StopAttackOnTargetChange>>,
     /// The setter's rest held for its tail; a harness without it runs the rest at the commit.
@@ -531,7 +531,7 @@ pub(crate) struct AttackSeam<'w, 's> {
     /// The server's attack start on us and our swing sent: the attack-sent guid `[+0xa20]`.
     attack: Query<'w, 's, (Has<Engaged>, Has<AttackSent>), With<benilla_session::net::SelfPlayer>>,
     /// The spell rows and our channel the enter's cast test reads (`0x8038f0`).
-    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    spells: Option<Res<'w, crate::frames::action::Spells>>,
     own: Query<
         'w,
         's,
@@ -542,6 +542,8 @@ pub(crate) struct AttackSeam<'w, 's> {
     pub(crate) last_enemy: Option<ResMut<'w, crate::target::LastEnemy>>,
     /// `TargetLastFriend`'s memory (`[0xbd07c8]`), stamped inside the setter (`0x524e03`).
     pub(crate) last_friend: Option<ResMut<'w, crate::target::LastFriend>>,
+    /// The pet bar the old target's clear stops a possessed unit through (`0x5242c4`).
+    pub(crate) pet: crate::frames::pet::ClearedPet<'w, 's>,
 }
 
 impl AttackSeam<'_, '_> {
@@ -552,11 +554,11 @@ impl AttackSeam<'_, '_> {
     pub(crate) fn close_loot_on(
         &mut self,
         outgoing: u64,
-        sink: &mut dyn crate::windows::action::signals::SignalSink,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) {
         if self.loot.source() == Some(outgoing) {
             debug!("target: the selection teardown closes the loot on {outgoing:#x}");
-            crate::windows::loot::close_interaction(
+            crate::frames::loot::close_interaction(
                 &mut self.loot,
                 &mut self.loot_latch,
                 &self.net,
@@ -564,6 +566,19 @@ impl AttackSeam<'_, '_> {
                 sink,
             );
         }
+    }
+
+    /// The old target's clear past its loot (`0x5241b0`): the combat-mode teardown, for any held
+    /// target, attacking or not (`0x5242b4`; its stop gates itself, `0x6e167c`-`0x6e168c`, and the
+    /// auto-ranged mode ends), the real StopAttack, which also un-queues a next-swing strike; then
+    /// the possessed unit called off (`0x5242c4`).
+    pub(crate) fn clear_old_target(
+        &mut self,
+        engaged: bool,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
+    ) {
+        self.stop(engaged, sink);
+        self.pet.stop(&self.net);
     }
 
     /// Whether a new target stops the attack instead of swinging on (`0x524f59`).
@@ -574,7 +589,7 @@ impl AttackSeam<'_, '_> {
     /// The auto-repeat cancel (`0x807560`), its stop fired into `sink`.
     pub(crate) fn cancel_auto_repeat(
         &mut self,
-        sink: &mut dyn crate::windows::action::signals::SignalSink,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) {
         let me = self.me.single().ok();
         cancel_auto_repeat_local(
@@ -606,7 +621,7 @@ impl AttackSeam<'_, '_> {
         rest: crate::target::SetterRest,
         at: Option<(u64, bool)>,
         engaged: bool,
-        sink: &mut dyn crate::windows::action::signals::SignalSink,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) -> bool {
         if let Some(hold) = self.setter_rest.as_deref_mut().filter(|h| h.held) {
             debug_assert!(hold.rest.is_none(), "a held step holds one setter rest");
@@ -624,7 +639,7 @@ impl AttackSeam<'_, '_> {
         rest: crate::target::SetterRest,
         at: Option<(u64, bool)>,
         engaged: bool,
-        sink: &mut dyn crate::windows::action::signals::SignalSink,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) -> bool {
         if self.stops_on_target_change() {
             self.cancel_auto_repeat(sink);
@@ -645,7 +660,7 @@ impl AttackSeam<'_, '_> {
         guid: u64,
         attackable: bool,
         engaged: bool,
-        sink: &mut dyn crate::windows::action::signals::SignalSink,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) -> bool {
         if self.modal.get().is_none() && !attackable {
             if self.attacking(engaged) {
@@ -700,7 +715,7 @@ impl AttackSeam<'_, '_> {
     pub(crate) fn stop(
         &mut self,
         engaged: bool,
-        sink: &mut dyn crate::windows::action::signals::SignalSink,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) {
         let me = self.me.single().ok();
         let gate = self.attacking(engaged);
@@ -724,7 +739,7 @@ impl AttackSeam<'_, '_> {
         &mut self,
         target: u64,
         engaged: bool,
-        sink: &mut dyn crate::windows::action::signals::SignalSink,
+        sink: &mut dyn crate::frames::action::signals::SignalSink,
     ) {
         let Ok(e) = self.me.single() else { return };
         let read = self.melee_read(engaged);
@@ -791,6 +806,8 @@ pub(crate) struct RepickCue {
     pub(crate) always: u64,
     /// Our melee enter, whose flag `0x40` spares a running swing (`0x6e286d`, `0x71e0ff`).
     pub(crate) enter: u64,
+    /// The interact target's set to the unit or its clear (`0x51fdaf`, `0x518db0`).
+    pub(crate) interact: u64,
 }
 
 /// What of a unit's change re-picks its base.
@@ -799,6 +816,7 @@ pub(crate) struct RepickBy {
     pub(crate) stand: bool,
     pub(crate) always: bool,
     pub(crate) enter: bool,
+    pub(crate) interact: bool,
 }
 
 impl RepickBy {
@@ -806,16 +824,25 @@ impl RepickBy {
         stand: true,
         always: false,
         enter: false,
+        interact: false,
     };
     pub(crate) const ENTER: Self = Self {
         stand: false,
         always: false,
         enter: true,
+        interact: false,
     };
     pub(crate) const ALWAYS: Self = Self {
         stand: false,
         always: true,
         enter: false,
+        interact: false,
+    };
+    pub(crate) const INTERACT: Self = Self {
+        stand: false,
+        always: false,
+        enter: false,
+        interact: true,
     };
 
     pub(crate) fn any(self) -> bool {
@@ -841,6 +868,7 @@ impl RepickBy {
             (self.stand, &mut cue.stand),
             (self.always, &mut cue.always),
             (self.enter, &mut cue.enter),
+            (self.interact, &mut cue.interact),
         ] {
             if hit {
                 *at = seq.max(*at);
@@ -859,6 +887,17 @@ pub(crate) fn repick_ours(world: &mut World) {
         .next();
     if let Some(me) = me {
         RepickBy::ALWAYS.stamp(world, me);
+    }
+}
+
+/// The unit's base re-picked by the interact target's set to it or clear of it, at its step
+/// (`0x51fdaf`, `0x518db0`); a unit not held has none.
+pub(crate) fn repick_interact(world: &mut World, guid: u64) {
+    let unit = world
+        .get_resource::<benilla_session::net::GuidIndex>()
+        .and_then(|index| index.0.get(&guid).copied());
+    if let Some(unit) = unit {
+        RepickBy::INTERACT.stamp(world, unit);
     }
 }
 
@@ -889,7 +928,7 @@ pub(crate) fn field_repicks(e: &benilla_session::net::FieldChanged, own: bool) -
     RepickBy {
         stand: e.index == FIELD_UNIT_BYTES_1 && moved & 0xff != 0,
         always,
-        enter: false,
+        ..RepickBy::default()
     }
 }
 
@@ -1534,7 +1573,9 @@ mod driver;
 // A monster move's anim tier, applied at its effect start.
 mod spline_tier;
 pub(crate) use driver::wound::KeyWound;
-use driver::{drive_animations, drive_ended_units, drive_hand_grip, wound::play_key_wounds};
+use driver::{
+    drive_animations, drive_ended_units, drive_hand_grip, play_keys, wound::play_key_wounds,
+};
 pub(crate) use driver::{live_oneshot_id, oneshot_is_live, refuses_wound_anim};
 pub(crate) use spline_tier::{
     fly_to_ground_ms, landing_start, PendingSplineTier, SplineDrowns, SplineTier,
@@ -1554,7 +1595,7 @@ use breath::{classify_breath, fire_breath};
 mod impact;
 pub(crate) use impact::route_swing_impacts;
 pub(crate) use impact::{
-    defends, DefenseAnim, PendingImpacts, SpellClang, SwingImpact, SwingSlowdown, UnansweredHit,
+    defends, DefenseAnim, KeyPlay, PendingImpacts, SpellClang, SwingImpact, UnansweredHit,
 };
 
 /// The melee blood spurt.
@@ -1642,7 +1683,7 @@ pub(crate) struct AnimDriver {
     /// refused while a lock holds (`0x73869b`), so a stun's knockdown survives the root's Stand.
     arm: driver::play::BaseArm,
     /// The re-pick events' inputs as last observed: a change is an event that re-picks the base
-    /// (`0x73ac30`); between events the pick holds. The [`RepickCue`] and the interact cue force one.
+    /// (`0x73ac30`); between events the pick holds. The [`RepickCue`] forces one.
     pick_key: Option<driver::mode::PickKey>,
     /// The move events seen on the unit (`0x73ed10`), each a re-pick.
     moves: move_event::MovesSeen,
@@ -1778,13 +1819,40 @@ impl ModelAsked {
     }
 }
 
-/// The last seat anim asked of a vehicle while its model loaded, which the model queues
-/// (`0x832ae4`) and never `[unit+0xb8c]`: played by its first pass.
+/// The seat anims asked of a model while it loads, never `[unit+0xb8c]` picks: it queues each at
+/// the tail with its key bone (`0x832ae4`-`0x832b4a`) and plays them from the head as it loads,
+/// each as of its ask (`0x834330`). Nothing takes one out again, and the queue goes with its model.
 #[derive(Component, Clone, Debug, Default)]
-pub(crate) struct LoadSeat {
-    anim: u16,
-    /// The ride loops already seated, which it plays over.
-    rides: crate::units::vehicle::VehicleSeatLoop,
+pub(crate) struct LoadSeat(pub(crate) Vec<QueuedSeat>);
+
+impl LoadSeat {
+    pub(crate) fn push(world: &mut World, model: Entity, ask: QueuedSeat) {
+        debug!("anim: loading model {model} queues {ask:?}");
+        if let Ok(mut e) = world.get_entity_mut(model) {
+            e.entry::<LoadSeat>().or_default().get_mut().0.push(ask);
+        }
+    }
+}
+
+/// One seat anim in a loading model's queue.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QueuedSeat {
+    pub(crate) anim: u16,
+    /// The key-bone slot, or `None` for the whole model.
+    pub(crate) key_bone: Option<u8>,
+    /// For a seated passenger's ride loop, else an enter's or exit's anim.
+    pub(crate) ride: Option<QueuedRide>,
+    /// The animation clock at the ask.
+    pub(crate) at_ms: i64,
+}
+
+/// Whose ride loop a queued anim is.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QueuedRide {
+    pub(crate) rider: Entity,
+    pub(crate) seat: u8,
+    /// Whether it still holds its key bone: not once it left, or its exit plays there.
+    pub(crate) claims: bool,
 }
 
 /// What a death's next play reads.
@@ -2107,6 +2175,16 @@ pub(crate) struct UnitPreAnimate;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UnitKeyHandlers;
 
+/// The rounds of the units' keys inside [`UnitKeyHandlers`], behind the handlers that only ready a
+/// model: a grab or a throw, a combat key's round, and the clips and effects that these and a
+/// breath or a step start, each in the keys' order.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct KeyRounds;
+
+/// The effect models the units' keys play, made and attached last in [`KeyRounds`].
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct KeyEffects;
+
 /// Adds the units' completion callback (`0x73b510`) behind the walk that ends their sequences: ahead
 /// of the handlers, which hear the keys at the start of what it plays, and of the animate. Nothing
 /// behind it in the frame reads what it queues, so it waits for no flush.
@@ -2120,6 +2198,36 @@ fn answer_sequence_ends(app: &mut App) {
             .before_ignore_deferred(UnitKeyHandlers)
             .before_ignore_deferred(benilla_world::rig_anim::step_anim_players),
     );
+}
+
+/// Adds the units' key rounds ([`KeyRounds`]).
+fn answer_keys(app: &mut App) {
+    app.configure_sets(
+        PostUpdate,
+        (
+            KeyRounds.in_set(UnitKeyHandlers),
+            KeyEffects.in_set(KeyRounds),
+        ),
+    );
+    app.add_systems(
+        PostUpdate,
+        (
+            // The impact keys' round (`0x755e40` -> `0x755a60`), its `UNIT_COMBAT` raised in the
+            // walk, after the world update's missile lists logged their misses.
+            route_swing_impacts,
+            // What the keys start on the units, a grab's or a throw's held move among it.
+            play_keys.run_if(on_message::<KeyPlay>),
+            blood_spurts.run_if(on_message::<SwingImpact>),
+        )
+            .chain()
+            .in_set(KeyRounds)
+            .before(KeyEffects),
+    );
+    app.add_message::<AnimSoundEvent>()
+        .add_message::<SwingImpact>()
+        .add_message::<UnansweredHit>()
+        .add_message::<KeyPlay>()
+        .init_resource::<PendingImpacts>();
 }
 
 /// Drives unit animation in the objects' display (`0x4d4b30`), after the frame's movement.
@@ -2156,23 +2264,17 @@ impl Plugin for CreatureAnimPlugin {
                     // skip-while-releasing guard cancels a gun's blast on its first frame.
                     crate::units::ranged_flex::reset_ranged_props_on_unnock,
                     fire_breath,
-                    // The impact keys' round (`0x755e40` -> `0x755a60`), its `UNIT_COMBAT` raised
-                    // in the walk, after the world update's missile lists logged their misses.
-                    route_swing_impacts,
                 )
                     .chain()
-                    .in_set(UnitKeyHandlers),
+                    .in_set(UnitKeyHandlers)
+                    .before(KeyRounds),
             ),
         );
+        answer_keys(app);
         answer_sequence_ends(app);
-        app.add_message::<AnimSoundEvent>()
-            .add_message::<SwingMessage>()
-            .add_message::<SwingImpact>()
-            .add_message::<UnansweredHit>()
+        app.add_message::<SwingMessage>()
             .add_message::<DefenseAnim>()
             .add_message::<SpellClang>()
-            .add_message::<SwingSlowdown>()
-            .init_resource::<PendingImpacts>()
             .init_resource::<PlaySeq>()
             .init_resource::<gesture::GestureQueue>()
             .add_message::<EmoteAnim>()
@@ -2247,7 +2349,6 @@ impl Plugin for CreatureAnimPlugin {
                     // since the swap crosses from last frame's teardown, armed by the same wire
                     // burst.
                     (arm_morph_latch, replay_morph_kit).chain(),
-                    blood_spurts,
                     (hard_landing_dust, bump_flight_ceiling).chain(),
                     emote_to_anim,
                     gesture::drive_gestures,
@@ -2270,7 +2371,7 @@ impl Plugin for CreatureAnimPlugin {
                     .in_set(crate::game_loop::WorldStep::Objects)
                     // Same frame as the loot kneel: the reference force-plays Loot 50 in the
                     // handler that arms the latch.
-                    .after(crate::windows::loot::resolve_loot_kneel)
+                    .after(crate::frames::loot::resolve_loot_kneel)
                     // `VisualSheath` must land before `resolve_equipment` reads it, or a sheath
                     // change double-swaps the weapon placement for a frame.
                     .before(crate::units::entities::EntityVisualsSet),
@@ -2338,7 +2439,7 @@ pub(crate) fn resolved_clip_index(
 #[cfg(test)]
 mod attack_stand_tests {
     use super::*;
-    use crate::windows::cast::CastBarEdge;
+    use crate::frames::cast::CastBarEdge;
     use benilla_session::net::{ClientCommand, NetCommands};
 
     /// StartAttack stands a seated player even on the already-engaged skip, which jumps past the
@@ -2408,7 +2509,7 @@ mod attack_stand_tests {
         let mut world = World::new();
         let (tx, rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));
-        world.insert_resource(crate::windows::action::Spells {
+        world.insert_resource(crate::frames::action::Spells {
             catalog: SpellCatalog::from_displays(std::collections::HashMap::from([
                 (SHOT, row(0x2)),
                 (FIREBALL, row(0)),
@@ -2421,7 +2522,7 @@ mod attack_stand_tests {
                     minimum_ms: 0,
                 },
             )]),
-            ..crate::windows::action::Spells::empty_for_tests()
+            ..crate::frames::action::Spells::empty_for_tests()
         });
         let me = world
             .spawn((
@@ -2447,8 +2548,8 @@ mod attack_stand_tests {
         world.init_resource::<Messages<SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
         world.init_resource::<Messages<CastEvent>>();
-        world.init_resource::<crate::windows::loot::LootState>();
-        world.init_resource::<crate::windows::loot::LootLatch>();
+        world.init_resource::<crate::frames::loot::LootState>();
+        world.init_resource::<crate::frames::loot::LootLatch>();
         world.init_resource::<crate::ui_host::script::live::UiEvents>();
         (world, rx, me)
     }

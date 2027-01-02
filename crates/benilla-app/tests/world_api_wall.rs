@@ -71,10 +71,10 @@ const INSTRUMENT_ROOTS: &[&str] = &["art_scope", "debug_panel", "perf", "pipe_wa
 /// designed API, so what only they name is counted separately, outside the gate.
 const INSTRUMENT_CONSUMERS: &[&str] = &[
     "dev/capture",
-    "crash",
+    "runtime/crash",
     "dev/debug_panel",
-    "host/perf",
-    "host/pipe_warm",
+    "runtime/perf",
+    "runtime/pipe_warm",
 ];
 
 /// Is this file one of the app-side instruments?
@@ -173,6 +173,9 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("rig_anim::RigAnchor", "wall"),
     ("rig_anim::RigFrame", "wall"),
     ("rig_anim::RigPose", "wall"),
+    ("rig_anim::SceneStopped", "wall"),
+    ("rig_anim::resume_scene", "wall"),
+    ("rig_anim::stop_scene", "wall"),
     ("rig_palette::RigPalettes", "record"),
     ("rig_palette::RigSkin", "record"),
     ("rig_rider::RigRider", "record"),
@@ -184,6 +187,7 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("schedule::SceneQueries", "record"),
     ("schedule::WorldStage", "record"),
     ("schedule::WorldWork", "record"),
+    ("schedule::leave_world", "record"),
     ("sky_order::Rung", "wall"),
     ("surface::TerrainHeight", "wall"),
     ("terrain_stream::SPAWN_XY", "wall"),

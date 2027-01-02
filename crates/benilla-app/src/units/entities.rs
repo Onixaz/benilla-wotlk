@@ -118,7 +118,7 @@ use spell_fx::{attach_spell_fx, resolve_spell_fx};
 
 /// The object a ground-targeted spell would place, drawn at the cursor.
 mod placement_preview;
-pub(crate) use placement_preview::PlacementPreview;
+pub(crate) use placement_preview::{leave_world as drop_placement_preview, PlacementPreview};
 
 /// Dest-anchored spell effects: a DynamicObject's area visual and a cast's burst at its point.
 pub(crate) mod dest_fx;
@@ -274,7 +274,7 @@ pub(crate) struct CubeAssets {
 }
 
 impl CubeAssets {
-    /// The cube mesh and materials, for [`crate::host::pipe_warm`] to compile behind the loading
+    /// The cube mesh and materials, for [`crate::runtime::pipe_warm`] to compile behind the loading
     /// cover.
     pub(crate) fn warm_parts(&self) -> (Handle<Mesh>, [Handle<StandardMaterial>; 2]) {
         (
@@ -971,6 +971,33 @@ pub(crate) fn dev_systems(app: &mut App) {
     );
 }
 
+/// Adds the effects the units' key handlers play, made and attached in the handler (`0x6f9260` at
+/// `0x732d78`, the spurt's in the victim's round `0x755e40`, the step's at `0x723ded`), so the
+/// animate that follows poses them on the frame's own time.
+pub(crate) fn key_effects(app: &mut App) {
+    app.init_resource::<spell_fx::KeyFx>()
+        .init_resource::<dest_fx::KeyPoints>()
+        .add_message::<spell_fx::KeyKitFx>()
+        .add_message::<dest_fx::KeyBurst>()
+        .add_systems(
+            PostUpdate,
+            (
+                (
+                    spell_fx::play_key_fx,
+                    spell_fx::attach_key_fx,
+                    spell_fx::fire_key_fx_starts,
+                )
+                    .chain()
+                    .run_if(on_message::<spell_fx::KeyKitFx>),
+                (dest_fx::spawn_key_bursts, dest_fx::attach_key_bursts)
+                    .chain()
+                    .run_if(on_message::<dest_fx::KeyBurst>),
+            )
+                .chain()
+                .in_set(crate::units::creature_anim::KeyEffects),
+        );
+}
+
 /// The glue screens' character and pet as frame units ([`build_glue_units`]), published in the
 /// pass that reads the look, after the glue VM's feed and before the booth stands them, so a click's
 /// frame acts on it; their dressing and build run with every frame unit's, in the next update.
@@ -1000,14 +1027,10 @@ impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MapLinks>()
             .init_resource::<PlacementPreview>()
-            // Leaving the world frees the preview (`0x8074ef`).
-            .add_systems(
-                OnExit(benilla_session::char_select::ClientState::InWorld),
-                placement_preview::clear_placement_preview,
-            )
             .add_observer(queue_map_link_order);
         app.add_message::<mount::MountDropped>();
         app.add_plugins(UnitPreAnimatePlugin);
+        key_effects(app);
         mount::register(app);
         mirror_image::register(app);
         seen_as::register(app);
@@ -1232,9 +1255,9 @@ impl Plugin for EntitiesPlugin {
                 .in_set(crate::units::creature_anim::UnitKeyHandlers)
                 // A completion callback (`0x832415`), as a GameObject's: after the keys' handlers,
                 // the ranged weapon's Stand re-arms among them, which it rolls the same frame, and
-                // the impacts' raise, which lends the whole World; on models disjoint from the
-                // GameObjects', whose completions it runs ahead of in a fixed order.
-                .after(crate::units::creature_anim::route_swing_impacts)
+                // what those start; on models disjoint from the GameObjects', whose completions it
+                // runs ahead of in a fixed order.
+                .after(crate::units::creature_anim::KeyRounds)
                 .before(crate::game_world::go_anim::GoCompletion),
         )
         .init_resource::<ChainLocations>()
@@ -1404,7 +1427,7 @@ pub(crate) fn setup_entities(
     match benilla_formats::load_pet_personalities(&mut chain) {
         Ok(personalities) => {
             info!("pet stat tables: {} personalities", personalities.len());
-            commands.insert_resource(crate::windows::pet_stats::PetStatTables { personalities });
+            commands.insert_resource(crate::frames::pet_stats::PetStatTables { personalities });
         }
         // Without it happiness answers nil (the icon hides); the rest of the pet page reads the
         // descriptor.
@@ -1420,8 +1443,7 @@ pub(crate) fn setup_entities(
                 families.len(),
                 foods.len()
             );
-            commands
-                .insert_resource(crate::windows::pet_stats::PetFamilyTables { families, foods });
+            commands.insert_resource(crate::frames::pet_stats::PetFamilyTables { families, foods });
         }
         // Without them `UnitCreatureFamily("pet")` is nil, which the stock page's guard turns into
         // a blank level line (`PetPaperDollFrame.lua:68-70`), and the diet tooltip is empty.
@@ -1512,7 +1534,7 @@ pub(crate) fn setup_entities(
                     warn!("shapeshift forms unavailable, no form adds agility attack power: {e:#}");
                     Default::default()
                 });
-            commands.insert_resource(crate::windows::char::SheetTables { gt, form_flags });
+            commands.insert_resource(crate::frames::char::SheetTables { gt, form_flags });
         }
         Err(e) => warn!(
             "gt tables unavailable, the sheet's rating bonuses, crit from stats and spirit \
@@ -1520,11 +1542,11 @@ pub(crate) fn setup_entities(
         ),
     }
     match benilla_formats::load_barber_shop_styles(&mut chain) {
-        Ok(styles) => commands.insert_resource(crate::windows::barber::BarberStyles(styles)),
+        Ok(styles) => commands.insert_resource(crate::frames::barber::BarberStyles(styles)),
         Err(e) => warn!("barber shop styles unavailable, the barber shop offers none: {e:#}"),
     }
     match benilla_formats::load_durability_tables(&mut chain) {
-        Ok(tables) => commands.insert_resource(crate::windows::merchant::RepairTables(tables)),
+        Ok(tables) => commands.insert_resource(crate::frames::merchant::RepairTables(tables)),
         Err(e) => warn!("durability tables unavailable, repair costs show 0: {e:#}"),
     }
     match benilla_formats::load_item_extended_costs(&mut chain) {
@@ -1533,32 +1555,32 @@ pub(crate) fn setup_entities(
                 warn!("item purchase groups unavailable, no purchase-group requirement line: {e:#}");
                 Default::default()
             });
-            commands.insert_resource(crate::windows::merchant::ExtendedCosts(costs, groups));
+            commands.insert_resource(crate::frames::merchant::ExtendedCosts(costs, groups));
         }
         Err(e) => warn!("item extended costs unavailable, token rows read copper only: {e:#}"),
     }
     match benilla_formats::load_bank_bag_slot_prices(&mut chain) {
-        Ok(prices) => commands.insert_resource(crate::windows::bank::BankPrices(prices)),
+        Ok(prices) => commands.insert_resource(crate::frames::bank::BankPrices(prices)),
         Err(e) => warn!("bank bag slot prices unavailable, the purchase row shows 0: {e:#}"),
     }
     match benilla_formats::load_stable_slot_prices(&mut chain) {
-        Ok(prices) => commands.insert_resource(crate::windows::stable::StableSlotPrices(prices)),
+        Ok(prices) => commands.insert_resource(crate::frames::stable::StableSlotPrices(prices)),
         Err(e) => warn!("stable slot prices unavailable, the purchase row shows 0: {e:#}"),
     }
     match benilla_formats::load_stationery_catalog(&mut chain) {
-        Ok(catalog) => commands.insert_resource(crate::windows::mail::Stationery(catalog)),
+        Ok(catalog) => commands.insert_resource(crate::frames::mail::Stationery(catalog)),
         Err(e) => warn!("stationery catalog unavailable, mail uses the default backdrop: {e:#}"),
     }
     match benilla_formats::load_packages(&mut chain) {
-        Ok(rows) => commands.insert_resource(crate::windows::mail::Packages(rows)),
+        Ok(rows) => commands.insert_resource(crate::frames::mail::Packages(rows)),
         Err(e) => warn!("mail packages unavailable, GetNumPackages answers 0: {e:#}"),
     }
     match benilla_formats::load_mail_templates(&mut chain) {
-        Ok(rows) => commands.insert_resource(crate::windows::mail::MailTemplates(rows)),
+        Ok(rows) => commands.insert_resource(crate::frames::mail::MailTemplates(rows)),
         Err(e) => warn!("mail templates unavailable, a template mail has no text: {e:#}"),
     }
     match benilla_formats::load_page_text_material_catalog(&mut chain) {
-        Ok(catalog) => commands.insert_resource(crate::windows::item_text::PageMaterials(catalog)),
+        Ok(catalog) => commands.insert_resource(crate::frames::item_text::PageMaterials(catalog)),
         Err(e) => warn!("page text materials unavailable, books read on parchment: {e:#}"),
     }
 }

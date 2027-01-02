@@ -10,7 +10,6 @@ use benilla_movement::gather::Gather;
 use benilla_movement::lists::FacetLists;
 use benilla_movement::math::{Bounds, Matrix, Vec2 as MVec2, Vec3 as MVec3};
 use benilla_movement::matrix::{affine_inverse, transform};
-use benilla_movement::object::object_matrix;
 use benilla_movement::query::Mover;
 use benilla_movement::resolve::{Executed, Resolve, StepEvents, Unit};
 use benilla_movement::verbs::Speed;
@@ -80,13 +79,10 @@ pub(super) fn decks(transports: &super::TransportQuery) -> Vec<Deck> {
         .collect()
 }
 
-/// A transport's matrix from its world pose: the turn about the vertical by its facing, then its
-/// position (`0x74b4c0` fills it from the object's own).
+/// A transport's matrix, the frame its riders move in: its turn, pitch and roll, then its position,
+/// as its faces' (`0x74b4c0` -> `0x712ee0`, filled at `0x713608` and `0x713616`).
 pub(crate) fn deck_matrix(t: &Transform) -> Matrix {
-    let [x, y, z] = bevy_to_wow(t.translation);
-    let yaw = super::server_ride::yaw_of(t.rotation);
-    let (s, c) = (yaw * 0.5).sin_cos();
-    object_matrix(MVec3::new(x, y, z), [0.0, 0.0, s, c], 1.0)
+    crate::game_world::facet_objects::world_object_matrix(t)
 }
 
 /// What a move asked of the unit, in the order it asked.
@@ -788,6 +784,33 @@ pub(crate) fn board_stops_swim(b: &mut MoveBlock, target: u64) {
     }
 }
 
+/// Puts a block on the transport `target`, or off any for zero (`0x6ec400`): out of the old one's
+/// frame by its matrix `off` (`0x98c730`), into the new one's by the inverse of `onto`
+/// (`0x98ba20`), each carrying the position, the facing and the move's state, and a swim stopped
+/// on boarding ([`board_stops_swim`]).
+pub(crate) fn change_transport(
+    b: &mut MoveBlock,
+    off: Option<&Matrix>,
+    target: u64,
+    onto: Option<&Matrix>,
+) {
+    if let Some(m) = off {
+        b.change_frame(m, matrix_yaw(m));
+    }
+    if let Some(m) = onto {
+        b.change_frame(&affine_inverse(m), -matrix_yaw(m));
+    }
+    board_stops_swim(b, target);
+    b.transport = target;
+    b.boarded = target != 0;
+    b.update_anchors(false);
+}
+
+/// The facing a transport's matrix turns by.
+pub(crate) fn matrix_yaw(m: &Matrix) -> f32 {
+    m.rows[0][1].atan2(m.rows[0][0])
+}
+
 impl Unit for PlayerUnit<'_> {
     /// `0x6ec7b0`: leaving is refused while the body stands inside its transport's hull
     /// (`0x74b5e0`), which one not read has not; a facet of a transport boards it, any other leaves
@@ -807,19 +830,12 @@ impl Unit for PlayerUnit<'_> {
                 }
             }
         }
-        // Off the old deck (`0x98c730`), then onto the new one (`0x98ba20`), each carrying the
-        // position, the facing and the move's state between the frames.
-        let yaw = |d: &Deck| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]);
-        if let Some(d) = self.deck(b.transport) {
-            b.change_frame(&d.matrix, yaw(d));
-        }
-        if let Some(d) = self.deck(target) {
-            b.change_frame(&affine_inverse(&d.matrix), -yaw(d));
-        }
-        board_stops_swim(b, target);
-        b.transport = target;
-        b.boarded = target != 0;
-        b.update_anchors(false);
+        change_transport(
+            b,
+            self.deck(b.transport).map(|d| &d.matrix),
+            target,
+            self.deck(target).map(|d| &d.matrix),
+        );
         self.asked.transport = Some(target);
         true
     }
@@ -1079,17 +1095,8 @@ impl Driven {
         if target == b.transport {
             return;
         }
-        let yaw = |d: &Deck| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]);
-        if let Some(d) = decks.iter().find(|d| d.guid == b.transport) {
-            b.change_frame(&d.matrix, yaw(d));
-        }
-        if let Some(d) = decks.iter().find(|d| d.guid == target) {
-            b.change_frame(&affine_inverse(&d.matrix), -yaw(d));
-        }
-        board_stops_swim(b, target);
-        b.transport = target;
-        b.boarded = target != 0;
-        b.update_anchors(false);
+        let matrix = |guid| decks.iter().find(|d| d.guid == guid).map(|d| &d.matrix);
+        change_transport(b, matrix(b.transport), target, matrix(target));
         self.lists = FacetLists::default();
     }
 
@@ -1452,6 +1459,27 @@ mod tests {
             })
             .unwrap();
         assert_eq!(guids, vec![0x1fc0_0000_0000_0001]);
+    }
+
+    /// A rider's place on a deck is the same whichever way the deck leans: its frame is the object's
+    /// whole matrix (`0x712ee0`), turn, pitch and roll, the one the carry composes it by.
+    #[test]
+    fn a_leaning_deck_keeps_its_riders_place() {
+        let local = Vec3::new(-7.5, 6.0, 8.5);
+        for (yaw, pitch, roll) in [(0.0, 0.0, 0.0), (2.0, 0.1, 0.0), (-1.0, -0.05, 0.12)] {
+            let boat = Transform::from_xyz(50.0, 3.0, -20.0).with_rotation(Quat::from_euler(
+                EulerRot::YXZ,
+                yaw,
+                pitch,
+                roll,
+            ));
+            let m = deck_matrix(&boat);
+            let back = super::affine_inverse(&m);
+            let [x, y, z] = super::bevy_to_wow(boat * local);
+            let p = benilla_movement::matrix::transform(MVec3::new(x, y, z), &back);
+            let at = super::wow_to_bevy([p.x, p.y, p.z]);
+            assert!(at.distance(local) < 1e-3, "{yaw} {pitch} {roll}: {at}");
+        }
     }
 
     fn runs(flags: u32, event: super::super::move_queue::MoveEvent) -> bool {

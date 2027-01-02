@@ -42,7 +42,7 @@ struct ParticleCensus {
 
 fn fire_particle_census(
     mut probe: ResMut<ParticleCensus>,
-    screen: Res<crate::glue::loading_screen::LoadingScreen>,
+    screen: Res<crate::ui_host::loading_screen::LoadingScreen>,
     time: ProbeClock,
     view: Res<benilla_world::view::ViewDistance>,
     cam: Query<&GlobalTransform, With<benilla_world::view::WorldCamera>>,

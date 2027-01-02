@@ -142,10 +142,10 @@ pub(super) fn update_seen_as(
     )>,
     selves: Query<&ObjectStore, With<SelfPlayer>>,
     names: Option<Res<NameCache>>,
-    spells: Option<Res<crate::windows::action::Spells>>,
+    spells: Option<Res<crate::frames::action::Spells>>,
     factions: Option<Res<Factions>>,
     reputations: Option<Res<Reputations>>,
-    group: Option<Res<crate::windows::party::GroupState>>,
+    group: Option<Res<crate::frames::party::GroupState>>,
     net: Option<Res<NetCommands>>,
     mut moved: MessageReader<VisionMoved>,
     (visuals, mut play_seq, mut pushes, mut moves): VisionKits,
@@ -245,18 +245,16 @@ pub(super) fn update_seen_as(
     }
 }
 
-/// The session's end zeroes the creature (`0x6e45f2`).
-fn end_session_vision(mut vision: ResMut<CreatureVision>) {
-    *vision = CreatureVision::default();
+/// The game's init zeroes the creature (`0x6e45f2`).
+pub(crate) fn start_session_vision(world: &mut World) {
+    if let Some(mut vision) = world.get_resource_mut::<CreatureVision>() {
+        *vision = CreatureVision::default();
+    }
 }
 
 pub(super) fn register(app: &mut App) {
     app.init_resource::<CreatureVision>()
-        .add_message::<VisionMoved>()
-        .add_systems(
-            OnExit(benilla_session::char_select::ClientState::InWorld),
-            end_session_vision,
-        );
+        .add_message::<VisionMoved>();
 }
 
 #[cfg(test)]
