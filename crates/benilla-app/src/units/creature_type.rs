@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use benilla_formats::ShapeshiftForm;
 
+use crate::frames::action::Spells;
 use crate::units::names::NameCache;
-use crate::windows::action::Spells;
 use benilla_session::net::ObjectStore;
 
 /// What the resolver reads beside the unit's own fields: the creature template cache and the
@@ -220,7 +220,7 @@ mod tests {
             forms: Some(&forms),
         };
         let word = |store: &ObjectStore| {
-            crate::windows::unit::snapshot(store, 0, None, 0, false, None, sources)
+            crate::frames::unit::snapshot(store, 0, None, 0, false, None, sources)
                 .creature_type_name
         };
         assert_eq!(word(&store(0, 1, 1)).as_deref(), Some("Beast"), "cat form");

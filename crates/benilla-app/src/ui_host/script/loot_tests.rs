@@ -1010,7 +1010,7 @@ fn a_row_click_takes_rather_than_continues() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
-/// A row awaiting its template: the app never opens on one (`windows::loot` waits), but stock
+/// A row awaiting its template: the app never opens on one (`frames::loot` waits), but stock
 /// `LootFrame_Update` indexes `ITEM_QUALITY_COLORS[quality]` unguarded.
 #[test]
 fn loot_row_awaiting_its_template_opens_clean() {

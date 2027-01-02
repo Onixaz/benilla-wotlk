@@ -101,7 +101,7 @@ fn push_bags(s: &mut UiScript) {
 #[test]
 fn the_stock_backpack_opens_draws_and_takes_clicks() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -190,7 +190,7 @@ fn the_stock_backpack_opens_draws_and_takes_clicks() {
 #[test]
 fn three_free_slots_trigger_the_bags_full_soon_tutorial() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =
@@ -240,7 +240,7 @@ fn backpack_button(s: &UiScript, slot: u32) -> String {
 #[test]
 fn bag_update_repaints_an_already_open_bag() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = open_backpack("bag-update-open");
@@ -282,7 +282,7 @@ fn bag_update_repaints_an_already_open_bag() {
 #[test]
 fn a_bag_and_a_worn_hover_show_the_sell_price_with_no_vendor_open() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = open_backpack("bag-money");
@@ -338,7 +338,7 @@ fn a_bag_and_a_worn_hover_show_the_sell_price_with_no_vendor_open() {
 #[test]
 fn an_item_leaving_the_hovered_slot_leaves_no_empty_tooltip() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = open_backpack("bag-empty-hover");
@@ -408,7 +408,7 @@ fn an_item_leaving_the_hovered_slot_leaves_no_empty_tooltip() {
 #[test]
 fn a_click_place_and_a_drag_each_move_a_bag_item_into_an_empty_slot() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = open_backpack("bag-moves");

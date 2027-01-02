@@ -665,7 +665,7 @@ pub(super) fn feed_vehicle_camera(
         Option<ResMut<CameraControl>>,
         Res<Time<Real>>,
         Query<(&GlobalTransform, &benilla_assets::ModelAnimations)>,
-        Option<ResMut<crate::host::cvars::Cvars>>,
+        Option<ResMut<crate::runtime::cvars::Cvars>>,
         Query<&FlyCam, With<benilla_world::view::WorldCamera>>,
         Option<Res<crate::player::Player>>,
         Query<&crate::units::entities::CollisionHeight>,

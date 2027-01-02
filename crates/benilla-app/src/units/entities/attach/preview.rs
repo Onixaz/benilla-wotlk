@@ -261,7 +261,7 @@ pub(in crate::units::entities) fn build_glue_units(
     glows: Option<Res<ItemGlows>>,
     // The `CreatureFamily` size ramp; without it a pet takes its display's scale, the reference's
     // family-miss fallthrough.
-    families: Option<Res<crate::windows::pet_stats::PetFamilyTables>>,
+    families: Option<Res<crate::frames::pet_stats::PetFamilyTables>>,
     // The ghost kit: its `SpellVisualKit` row, and the world's spell-effect model cache its models
     // load through.
     visuals: Option<Res<crate::units::creature_anim::SpellVisuals>>,
@@ -350,7 +350,7 @@ pub(in crate::units::entities) fn build_glue_units(
 /// sets.
 fn glue_pet(
     creatures: &Creatures,
-    families: Option<&crate::windows::pet_stats::PetFamilyTables>,
+    families: Option<&crate::frames::pet_stats::PetFamilyTables>,
     want: PetLook,
 ) -> GluePetWant {
     GluePetWant {
@@ -782,7 +782,7 @@ mod tests {
             max_scale: 1.5,
             max_scale_level: 60,
         };
-        let families = crate::windows::pet_stats::PetFamilyTables {
+        let families = crate::frames::pet_stats::PetFamilyTables {
             families: benilla_formats::CreatureFamilies::from_rows([(1, wolf)]),
             foods: Default::default(),
         };

@@ -196,7 +196,7 @@ fn a_single_rank_line_paints_gray_with_no_rank_text() {
     assert!(s.errors().is_empty(), "errors: {:?}", s.errors());
 }
 
-/// A level-60 tauren hunter's vmangos skill block, through [`crate::windows::char::skills_row`] and
+/// A level-60 tauren hunter's vmangos skill block, through [`crate::frames::char::skills_row`] and
 /// the real DBCs, lists what the reference lists: four headers and fourteen lines, with no
 /// `Dual Wield`, `Tauren Racial` or `GENERIC (DND)`, though the server sends them.
 #[test]
@@ -236,7 +236,7 @@ fn a_real_hunters_block_lists_exactly_what_the_reference_client_lists() {
                 temp_bonus: 0,
                 perm_bonus: 0,
             };
-            crate::windows::char::skills_row(&slot, &catalog, 6, 3, 60)
+            crate::frames::char::skills_row(&slot, &catalog, 6, 3, 60)
         })
         .collect();
 

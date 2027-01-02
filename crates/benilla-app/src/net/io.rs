@@ -732,7 +732,7 @@ fn world(
 /// Persist `.pub` (`0x5f4aa0`, `0x5f4f10`) and `.url` (`0x5f4b80`, `0x5f7a9c`) files under
 /// `Interface\AddOns\<n>\` from the server's `SMSG_ADDON_INFO` reply.
 fn persist_addon_info_files(records: Option<&[benilla_protocol::messages::AddonInfoRecord]>) {
-    let (Some(records), Some(root)) = (records, crate::host::local_state::addons_dir()) else {
+    let (Some(records), Some(root)) = (records, crate::runtime::local_state::addons_dir()) else {
         return;
     };
     persist_addon_info_under(
@@ -755,7 +755,7 @@ fn persist_addon_info_under(
             bytes.push(rec.info_provided);
             bytes.extend_from_slice(key);
             let path = dir.join(format!("{}.pub", addon.name));
-            if let Err(e) = crate::host::local_state::write_atomic_bytes(&path, &bytes) {
+            if let Err(e) = crate::runtime::local_state::write_atomic_bytes(&path, &bytes) {
                 bevy::log::warn!("addon info: cannot write {}: {e}", path.display());
             }
         }
@@ -765,7 +765,7 @@ fn persist_addon_info_under(
                 let _ = std::fs::remove_file(&path);
             } else {
                 let body = format!("[InternetShortcut]\r\nURL={url}\r\n");
-                if let Err(e) = crate::host::local_state::write_atomic(&path, &body) {
+                if let Err(e) = crate::runtime::local_state::write_atomic(&path, &body) {
                     bevy::log::warn!("addon info: cannot write {}: {e}", path.display());
                 }
             }

@@ -957,7 +957,7 @@ fn the_name_and_creature_answers_release_the_plate() {
         .unwrap()
         .0
         .merge(ObjectFields::from_pairs(&[(2, 0x9)]));
-    crate::windows::tooltip::unit_name_landed(w, MOB);
+    crate::frames::tooltip::unit_name_landed(w, MOB);
     crate::ui_host::script::live::fire_handler_events(w);
     let seen = |w: &World| plate_seen(w.non_send_resource::<benilla_ui::script::UiScript>()).1;
     assert_eq!(seen(w), 1, "the name answer");
@@ -975,10 +975,10 @@ fn the_name_and_creature_answers_release_the_plate() {
         .unwrap()
         .0
         .merge(ObjectFields::from_pairs(&[(3, 7)]));
-    crate::windows::tooltip::creature_landed(w, 8);
+    crate::frames::tooltip::creature_landed(w, 8);
     crate::ui_host::script::live::fire_handler_events(w);
     assert_eq!(seen(w), 1, "another entry's answer");
-    crate::windows::tooltip::creature_landed(w, 7);
+    crate::frames::tooltip::creature_landed(w, 7);
     crate::ui_host::script::live::fire_handler_events(w);
     assert_eq!(seen(w), 2, "the creature answer");
 }

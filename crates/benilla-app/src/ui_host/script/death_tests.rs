@@ -492,7 +492,7 @@ fn corpse_map_position_binding() {
 fn the_3_3_5a_death_dialog_releases_and_honors_the_fall_and_res_gates() {
     super::test_live::lending(&mut super::test_live::View, || {
         benilla_formats::wow_data_or_skip!();
-        let _l = crate::host::local_state::test_env::ENV_LOCK
+        let _l = crate::runtime::local_state::test_env::ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (s, _load_failures) =

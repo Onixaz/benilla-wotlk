@@ -1,4 +1,4 @@
-//! The stock summon confirm, `CONFIRM_SUMMON`, raised by `windows::summon`'s request handler. The
+//! The stock summon confirm, `CONFIRM_SUMMON`, raised by `frames::summon`'s request handler. The
 //! event has no args: the popup reads the summoner, area and time left from engine getters every
 //! tick, so these tests lend the getters fixed answers.
 
