@@ -393,7 +393,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
                 let diameter = 2.0 * view_radius(&model);
-                // A zero slot divides by zero in 12340; the resolved span stands in (DEVIATIONS.md).
+                // A zero slot divides by zero in 12340; the resolved span stands in (docs/deviations/bugs.md).
                 if width > 0.0 && height > 0.0 {
                     // Screen right is world -y, screen up world +x; y over the width (`0x57ee5f`),
                     // x over the height (`0x57ee71`), as 12340 pairs them.

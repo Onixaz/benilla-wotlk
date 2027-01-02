@@ -939,7 +939,7 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
     // bank. A number outside 1..19 (after the chop to 32 bits, so 2^32 + 1 is slot 1) answers
     // no values, as does a call with no active player; a slot name is its last
     // `PaperDollItemFrame.dbc` row's number less one, unbounded, where 12340 keeps the number and
-    // lists the slot after (`0x5e967f`, docs/DEVIATIONS.md); row 0 is refused (`0x5e9696`).
+    // lists the slot after (`0x5e967f`, docs/deviations/bugs.md); row 0 is refused (`0x5e9696`).
     g.set(
         "GetInventoryItemsForSlot",
         lua.create_function(|lua, args: MultiValue| {

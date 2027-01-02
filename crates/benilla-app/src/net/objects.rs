@@ -1104,7 +1104,7 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
         }
         // Nothing runs on a unit that waits for its vehicle's anim (`0x6ef8b5`), and a status
         // received then is queued for a time no one sets (`0x6eb768`, `0x6eda4d`;
-        // docs/DEVIATIONS.md).
+        // docs/deviations/bugs.md).
         if (sc.index.0.get(&guid)).is_some_and(|&e| sc.waits.contains(e)) {
             return;
         }
@@ -2636,7 +2636,7 @@ fn monster_move(
             transport,
             arc,
             facing_fixed,
-            // The unit's own Z; 12340 keeps an older fall start (`0x98838a`, DEVIATIONS.md).
+            // The unit's own Z; 12340 keeps an older fall start (`0x98838a`, docs/deviations/bugs.md).
             falling.then(|| drawn.map_or(start[2], |p| p[2])),
             facing,
             cycle,

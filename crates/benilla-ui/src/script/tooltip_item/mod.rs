@@ -978,7 +978,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // GameTooltip:SetHyperlink(link) (`0x62dae0`), the chat-link tooltip (`ItemRef.lua`): the first
     // link kind the text holds, tried in the reference's order; a shown tooltip clicked on what it
     // holds hides. Any other text raises. Deviation: `dance:` does nothing, as dance studio is left
-    // out (`docs/DEVIATIONS.md`).
+    // out (`docs/deviations/verbs.md`).
     m.set(
         "SetHyperlink",
         lua.create_function(|lua, (this, link): (Table, Value)| {

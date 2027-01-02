@@ -338,7 +338,7 @@ pub(super) fn first_use_enchant(enchants: &[super::EnchantView]) -> Option<u32> 
 }
 
 /// `EquipItemByName`'s target, 0-based: a number less one (`0x51cf23`), and a slot name's doll id
-/// less one too, where 12340 keeps the id and lands a slot higher (`0x51cfb4`, docs/DEVIATIONS.md).
+/// less one too, where 12340 keeps the id and lands a slot higher (`0x51cfb4`, docs/deviations/bugs.md).
 fn equip_slot(lua: &Lua, model: &Model, slot: &Value) -> mlua::Result<u32> {
     const INVALID: &str = "EquipItemByName(): Invalid inventory dstSlot";
     let id = match lua.coerce_number(slot.clone())? {
@@ -698,7 +698,7 @@ mod tests {
     }
 
     /// A name equips to the slot it names, as its number does (`0x51cf23`); 12340 keeps a name's
-    /// id and lands a slot higher (`0x51cfb4`, docs/DEVIATIONS.md).
+    /// id and lands a slot higher (`0x51cfb4`, docs/deviations/bugs.md).
     #[test]
     fn a_slot_name_equips_to_the_slot_its_number_does() {
         let mut s = carrying(25);

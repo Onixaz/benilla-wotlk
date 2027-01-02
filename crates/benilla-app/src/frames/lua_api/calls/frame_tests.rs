@@ -1934,7 +1934,7 @@ fn every_targeting_stop_ends_the_cursors_cast_quietly_then_stops_the_repeat() {
     );
 }
 
-/// A pet cursor's stop runs the finish's selection update only for our pet (`0x805504`, `0x7fe8d0`: our `UNIT_FIELD_CHARM`, else `UNIT_FIELD_SUMMON`); another held caster still has its end signalled (`0x806358`). A caster gone skips both (`0x806345` -> `0x80636e`), the word cleared all the same (a 12340 bug fixed, docs/DEVIATIONS.md), and the repeat stop still runs (`0x806375`).
+/// A pet cursor's stop runs the finish's selection update only for our pet (`0x805504`, `0x7fe8d0`: our `UNIT_FIELD_CHARM`, else `UNIT_FIELD_SUMMON`); another held caster still has its end signalled (`0x806358`). A caster gone skips both (`0x806345` -> `0x80636e`), the word cleared all the same (a 12340 bug fixed, docs/deviations/bugs.md), and the repeat stop still runs (`0x806375`).
 #[test]
 fn a_pet_cursors_stop_updates_the_selection_for_our_pet_alone() {
     let pet = crate::spell::CastCommit::Pet { caster: PET };
@@ -2353,7 +2353,7 @@ fn a_worn_items_use_casts_its_use_enchants_spell() {
 /// The guard on a stop inside a stopped cursor's end: 12340's stop finds the same record still
 /// set (`0x809e41`) and cancels it again (`0x809e5b` -> `0x806200`), whose end signals again
 /// (`0x7fee2c`) and recurses without bound; benilla runs that nested stop unsignalled
-/// (docs/DEVIATIONS.md). The end signals once, the nested call still answers 1 (`0x809e7c`), the
+/// (docs/deviations/bugs.md). The end signals once, the nested call still answers 1 (`0x809e7c`), the
 /// nested stop clears the word (`0x7fee85`) and runs its finish and repeat stop
 /// (`0x806366`, `0x806375`).
 #[test]

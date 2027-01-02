@@ -223,7 +223,7 @@ pub(crate) fn registered_rows() -> impl Iterator<Item = &'static Registered> {
 /// The rows only the Mac build of 12340 registers that its stock UI reads (`MacOptionsFrame.lua`),
 /// with the defaults of the Mac build's register sites (`0x98a498` on, the last two `0x65642b` and
 /// `0x65647c`), each with flags 0. benilla records no movie and drives no music player
-/// (`docs/DEVIATIONS.md`), so nothing but the stock window reads them.
+/// (`docs/deviations/os.md`), so nothing but the stock window reads them.
 pub(crate) const REGISTERED_MAC: &[Registered] = &[
     // "Movie width".
     same("MovieRecordingWidth", "640"),

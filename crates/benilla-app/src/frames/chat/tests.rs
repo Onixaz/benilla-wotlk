@@ -1142,7 +1142,7 @@ fn the_invite_notice_reorders_its_two_names() {
 }
 
 /// The log's `CHAT_<TOKEN>_NOTICE` takes the window's fill, arg8 for `%d` and arg4 for `[%s]`:
-/// 12340's log arm (`0x50aa65`-`0x50aaa9`) passes a buffer's address and the sender (DEVIATIONS.md).
+/// 12340's log arm (`0x50aa65`-`0x50aaa9`) passes a buffer's address and the sender (docs/deviations/bugs.md).
 #[test]
 fn the_log_writes_a_join_and_a_leave_notice_as_the_window_fills_them() {
     let _data = benilla_formats::wow_data_or_skip!();

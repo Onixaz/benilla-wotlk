@@ -266,7 +266,7 @@ pub(crate) fn turn_offset(v: Vec2, turn: f32) -> Vec2 {
 }
 
 /// A stored zoom level to an index: its int, clamped as `SetZoom` clamps (`0x7f3afb`, unsigned
-/// against 5), where 12340's entry copies it raw (docs/DEVIATIONS.md, "Bugs in 12340").
+/// against 5), where 12340's entry copies it raw (docs/deviations/bugs.md).
 fn zoom_index(v: f32) -> u8 {
     (v as i32 as u32).min(u32::from(benilla_ui::widget::MINIMAP_ZOOM_LEVELS - 1)) as u8
 }
@@ -2133,7 +2133,7 @@ mod mask_tests {
     }
 
     /// 12340's entry copies the CVar's int raw (`0x7f695f`), which `0x7f3b90` then reads its tables
-    /// past (docs/DEVIATIONS.md, "Bugs in 12340"): ours clamps it as `SetZoom` does, unsigned
+    /// past (docs/deviations/bugs.md): ours clamps it as `SetZoom` does, unsigned
     /// against 5 (`0x7f3afb`), so -1 lands on 5 as `SetZoom(-1)` does.
     #[test]
     fn a_zoom_cvar_past_the_tables_clamps_as_setzoom_does() {

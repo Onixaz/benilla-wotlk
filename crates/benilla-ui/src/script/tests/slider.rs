@@ -609,7 +609,7 @@ fn a_step_of_zero_stores_the_smallest_step() {
 }
 
 /// The same value set again on a step of 0.001 fires nothing, and a handler that sets its own value
-/// ends (docs/DEVIATIONS.md, "Slider: a value set again").
+/// ends (docs/deviations/bugs.md, "Slider: a value set again").
 #[test]
 fn the_same_value_set_again_fires_nothing_on_the_default_step() {
     let s = script();

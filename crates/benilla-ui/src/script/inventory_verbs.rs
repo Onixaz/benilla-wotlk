@@ -240,7 +240,7 @@ mod tests {
         );
 
         // A slot the reader refuses returns, and a name reads the slot it names (12340 the slot
-        // after, `0x5e7c9e`, docs/DEVIATIONS.md): the back is empty, the main hand worn.
+        // after, `0x5e7c9e`, docs/deviations/bugs.md): the back is empty, the main hand worn.
         s.run("ResetCursor()").unwrap();
         for refused in ["24", "39", "75", "119", "-1", "'BackSlot'"] {
             s.run(&format!("ShowInventorySellCursor({refused})"))

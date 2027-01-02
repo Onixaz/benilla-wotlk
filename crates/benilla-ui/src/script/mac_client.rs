@@ -5,7 +5,7 @@
 //!
 //! Every address in this file is the Mac 12340 build's (its i386 half), not the Windows one's.
 //!
-//! Deviation: benilla records no movie and drives no music player (`docs/DEVIATIONS.md`). The
+//! Deviation: benilla records no movie and drives no music player (`docs/deviations/os.md`). The
 //! recorder verbs answer as the Mac client does on a machine below the recorder's requirements,
 //! where its support test (`0x909f40`) is false; the music player verbs do nothing.
 

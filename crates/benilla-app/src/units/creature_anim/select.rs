@@ -1415,7 +1415,7 @@ fn unify_path(
     let path = path.filter(|p| p.own.is_empty());
     // A falling path falls until it lands, as the fall start the install calls means to set
     // (`0x98c872` -> `0x988370`: FALLING, swim/ascend/descend/fly cleared), though 12340 skips it
-    // there (`0x98838a`; docs/DEVIATIONS.md). A deck path is on a transport, which it refuses.
+    // there (`0x98838a`; docs/deviations/bugs.md). A deck path is on a transport, which it refuses.
     if let Some(s) = spline.filter(|s| s.fall_from.is_some() && s.deck.is_none()) {
         let kept = granted
             & !(move_flags::SWIMMING

@@ -88,7 +88,7 @@ pub(super) enum Requester {
 
 impl Requester {
     /// Whether a token prints its bind line: for the loot source, and for a zero requester at any
-    /// time, where 12340's zero passes only while no loot is open (`0x627f02`, docs/DEVIATIONS.md).
+    /// time, where 12340's zero passes only while no loot is open (`0x627f02`, docs/deviations/bugs.md).
     fn passes_token_bind_gate(self) -> bool {
         match self {
             Self::Object | Self::Merchant { .. } => false,

@@ -579,7 +579,7 @@ fn show_markers(
 
 /// Bakes a unit's seat with its `S/L` (`0x7444e0`) at attach and again as the unit's scale moves
 /// (`0x724e06`, `0x724e4b`), when it changes by more than [`SCALE_STEP`]. 12340 writes nothing for
-/// a result of 1 either (`0x744580`), a bug we do not copy (docs/DEVIATIONS.md, "Bugs in 12340").
+/// a result of 1 either (`0x744580`), a bug we do not copy (docs/deviations/bugs.md).
 ///
 /// Deviation: we wait for the joint to be placed, so the marker is always constant size. The
 /// reference reads the parent's `model+0xbc` as it stands at attach, and a parent still at its

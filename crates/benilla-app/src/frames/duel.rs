@@ -187,7 +187,7 @@ pub(crate) mod net {
     }
 
     /// `SMSG_DUEL_COUNTDOWN` (`0x5cfa50`): the count in whole seconds (`0x5cfa6f`), then the timer's callback for the first line (`0x5cfa75`).
-    /// Two fixes to 12340, both in `docs/DEVIATIONS.md`: zero shows and arms nothing, and a countdown still running is dropped.
+    /// Two fixes to 12340, both in `docs/deviations/bugs.md`: zero shows and arms nothing, and a countdown still running is dropped.
     fn on_countdown(In(ev): In<SessionEvent>, world: &mut World) {
         if let SessionEvent::DuelCountdown { seconds } = ev {
             if let Some(mut duel) = world.get_resource_mut::<DuelState>() {

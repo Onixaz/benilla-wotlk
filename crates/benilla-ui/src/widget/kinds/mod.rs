@@ -1300,7 +1300,7 @@ impl SliderState {
     /// without a range, always the first time, else only on a move of [`SLIDER_EPSILON`]
     /// (`0x96c13c`), which is what ends the scrollbar's `SetVerticalScroll` loop. The span is
     /// derived as the reference computes it. The move is between stored `f32`s, where 12340 takes
-    /// the unrounded value and fires on a repeat (docs/DEVIATIONS.md, "Slider: a value set again").
+    /// the unrounded value and fires on a repeat (docs/deviations/bugs.md, "Slider: a value set again").
     pub fn store_value(&mut self, v: f32) -> Option<f32> {
         if !self.range_valid {
             return None;

@@ -904,7 +904,7 @@ mod tests {
     }
 
     /// An unheld token builds by id with a zero requester (`0x630750`) and shows its bind line with
-    /// a loot window open too, where 12340 drops it (`0x627f02`, docs/DEVIATIONS.md).
+    /// a loot window open too, where 12340 drops it (`0x627f02`, docs/deviations/bugs.md).
     #[test]
     fn an_unheld_token_shows_the_bind_line_whether_or_not_loot_is_open() {
         let (mut s, mut loan_v) = script();

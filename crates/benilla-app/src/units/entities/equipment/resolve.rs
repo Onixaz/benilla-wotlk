@@ -748,7 +748,7 @@ pub(in crate::units::entities) fn resolve_equipment(
             || display_model.is_none_or(|dm| dm.is_character_body);
         // `CreatureModelData.Flags & 0x10` keeps the weapons off the model (`0x72dbd2`, the ranged
         // one `0x72b802`), and with the bow the quiver (`0x72b9ac`). A creature's weapon
-        // field changing skips that test in 12340 (`0x725177`), not here: docs/DEVIATIONS.md.
+        // field changing skips that test in 12340 (`0x725177`), not here: docs/deviations/bugs.md.
         let show_hand_items = char_component
             && !net_entity
                 .display_id

@@ -1,5 +1,5 @@
-//! `docs/DEVIATIONS.md` against the decoder: every incoming 12340 opcode with no parse arm is
-//! listed under "Not decoded" or in [`SESSION_HANDLED`], and each listed one still has none.
+//! `docs/deviations/opcodes.md` against the decoder: every incoming 12340 opcode with no parse arm
+//! is listed under "Not decoded" or in [`SESSION_HANDLED`], and each listed one still has none.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -27,12 +27,12 @@ fn undecoded(opcode: u16) -> bool {
     )
 }
 
-/// The page's opcode rows as `(section, opcode, name)`; the section is the last `### ` heading.
+/// The page's opcode rows as `(section, opcode, name)`; the section is the last `## ` heading.
 fn rows(page: &str) -> Vec<(String, u16, String)> {
     let mut section = String::new();
     let mut out = Vec::new();
     for line in page.lines() {
-        if let Some(h) = line.strip_prefix("### ") {
+        if let Some(h) = line.strip_prefix("## ") {
             section = h.to_string();
         }
         let cells: Vec<&str> = line
@@ -53,7 +53,7 @@ fn the_deviation_page_lists_exactly_the_opcodes_with_no_decoder() {
         .filter(|l| l.starts_with("0x"))
         .map(|l| hex(l.split('\t').next().unwrap()))
         .collect();
-    let page = rows(&repo_file("docs/DEVIATIONS.md"));
+    let page = rows(&repo_file("docs/deviations/opcodes.md"));
 
     for (section, opcode, name) in &page {
         assert!(
@@ -91,6 +91,6 @@ fn the_deviation_page_lists_exactly_the_opcodes_with_no_decoder() {
         .collect();
     assert!(
         missing.is_empty(),
-        "no decoder, no row in docs/DEVIATIONS.md and not session-handled: {missing:?}"
+        "no decoder, no row in docs/deviations/opcodes.md and not session-handled: {missing:?}"
     );
 }

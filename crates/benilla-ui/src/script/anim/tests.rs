@@ -499,7 +499,7 @@ fn scale_floors_at_a_thousandth_and_the_setters_raise_their_usage() {
 }
 
 /// A loop that overran undoes the full apply (`0x49b679`) before the next pass, so the quad is the
-/// new pass's alone, never flipped (`docs/DEVIATIONS.md`, "Bugs in 12340").
+/// new pass's alone, never flipped (`docs/deviations/bugs.md`).
 #[test]
 fn a_scale_loop_overrun_takes_the_full_scale_back() {
     let mut s = icon();

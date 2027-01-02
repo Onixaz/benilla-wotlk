@@ -8,7 +8,7 @@
 //! whose pending line the console's idle runs once a frame ([`console_idle`]).
 //!
 //! The reference's drop-down console screen is not built: output is a system line in chat, and
-//! its thirteen screen commands are not registered (`docs/DEVIATIONS.md`).
+//! its thirteen screen commands are not registered (`docs/deviations/verbs.md`).
 
 use std::collections::BTreeMap;
 

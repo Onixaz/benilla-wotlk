@@ -252,7 +252,7 @@ pub fn cull_scene_anim_list(
     }
     // The stalker model with no model hung on it goes to the left-out list ahead of every test
     // (`0x792e6e`, `0x792e79`, `0x792edb`), and that list's pass stops one whatever hangs on it
-    // (`0x7934d8` -> `0x79354d`). Indoors 12340 draws a bare one once (`docs/DEVIATIONS.md`).
+    // (`0x7934d8` -> `0x79354d`). Indoors 12340 draws a bare one once (`docs/deviations/bugs.md`).
     let as_stalker = |entity: Entity, step: ModelStep| {
         let Some(bare) = stalkers.as_deref().and_then(|s| s.bare(entity)) else {
             return step;
